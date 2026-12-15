@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none">
+<title>VeoVeo</title>
+<rect width="40" height="40" rx="12" fill="#397aff"/>
+<path d="M9 16v-3a4 4 0 014-4h3m8 0h3a4 4 0 014 4v3m0 8v3a4 4 0 01-4 4h-3m-8 0h-3a4 4 0 01-4-4v-3" stroke="white" stroke-linecap="round" stroke-width="2.6"/>
+<circle cx="20" cy="20" r="6" stroke="white" stroke-width="2.6"/>
+<circle cx="20" cy="20" r="2.1" fill="white"/>
+</svg>

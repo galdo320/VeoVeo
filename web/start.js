@@ -1,0 +1,178 @@
+'use strict';
+function settings() {
+  popup(t('Settings','Ajustes'),`<div class="form">
+    <label>${t('Language','Idioma')}<select id="lang">${optionsHtml([['en','English'],['es','Español']],lang)}</select></label>
+    ${transportSetting()}
+    <label class="row spread">${t('Show exclusion zones','Mostrar zonas de exclusión')}<input type="checkbox" id="zones" ${ui.zones?'checked':''}></label>
+    ${demo?`<label class="row spread">${t('Show sample detections','Mostrar detecciones de ejemplo')}<input type="checkbox" id="boxes" ${ui.boxes?'checked':''}></label>
+    <p>${t('Demo uses still images and simulated times, activity and system data. Changes last until reload, except language. The recorder detects motion only.','La demo usa fotos, horas, actividad y datos del sistema simulados. Los cambios duran hasta recargar, salvo el idioma. El grabador solo detecta movimiento.')}</p>
+    ${pill('reset',t('Reset demo','Reiniciar demo'),'refresh-cw')}
+    ${location.protocol==='file:'?'':pill('exit',t('Exit demo','Salir de la demo'),'log-out')}`:
+    `<div class="row spread">VeoVeo ${esc(state.version)} · ${cams().filter(c=>c.recording).length}/${cams().length} ${t('recording','grabando')}</div>
+    <div class="recorderClock row spread"><span>${icon('clock-3',16)}${esc(recorderZone())}</span><time>${timeOf(now(),true)}</time></div>
+    ${pill('preferences',t('Clock and alerts','Reloj y alertas'),'clock-3')}
+    ${pill('updates',t('Updates','Actualizaciones'),'refresh-cw')}
+    ${pill('logs',t('System log','Registro del sistema'),'activity')}${pill('logout',t('Sign out','Cerrar sesión'),'log-out')}`}
+    </div>`);
+  if($('#transport'))$('#transport').onchange=e=>{
+    pref('transport',e.target.value);
+    rtcBackoff.clear();
+    if($('#grid')&&ui.seek===null)drawGrid();
+  };
+  $('#lang').onchange=e=>{changeLanguage(e.target.value);settings();};
+  for(const field of ['zones','boxes'])if($('#'+field))$('#'+field).onchange=e=>{
+    ui[field]=e.target.checked;if($('#grid'))drawGrid();
+  };
+}
+function changeLanguage(value) {
+  lang=value;pref('lang',lang);
+  if(authenticated)render(); else loginView();
+}
+async function dispatch(el) {
+  const [name,id]=el.dataset.do.split(':');
+  const c=cam(id);
+  const findEvent=()=>events.find(e=>String(e.id)===id);
+  switch(name) {
+    case 'nav':return navigate(id);
+    case 'close':return modal.close();
+    case 'language':return dropdown(el,[['lang:en','English','',lang==='en'],['lang:es','Español','',lang==='es']]);
+    case 'lang':return changeLanguage(id);
+    case 'settings':case 'demo':return settings();
+    case 'preferences':return openPreferences();
+    case 'alerts':return showAlarms();
+    case 'diagnose':return openDiagnostics(id);
+    case 'findTime':return findRecording();
+    case 'nextVideo':return nextRecording();
+    case 'protectVideo':return holdRecording(id);
+    case 'updates':return openUpdates();
+    case 'reset':return location.reload();
+    case 'exit':return location.assign('./');
+    case 'logout':await api('logout',{});return location.reload();
+    case 'logs':{
+      const log=await api('log');
+      return popup(t('System log','Registro del sistema'),'<div class="log">'+log.map(r=>`<div><small>${timeOf(r.ts_ms,true)} · ${esc(r.source)}</small><p>${esc(r.message)} ${esc(r.detail)}</p></div>`).join('')+'</div>',true);
+    }
+    case 'layout':
+      if(ui.mode===id)return;
+      if(id==='single'&&ui.sound)ui.primary=ui.sound;
+      ui.mode=id;return render();
+    case 'wall':ui.wall=!ui.wall;return render();
+    case 'hideSide':ui.hideSide=!ui.hideSide;return render();
+    case 'watch':
+      ui.page='live';ui.seek=ui.end=null;
+      ui.playing=false;ui.mode='single';ui.primary=id;return refresh(true);
+    case 'enlarge':return enlargeCamera(el.closest('.feed'));
+    case 'exitZoom':return exitZoom();
+    case 'zoomIn':return adjustZoom(.5);
+    case 'zoomOut':return adjustZoom(-.5);
+    case 'zoomReset':return adjustZoom(0);
+    case 'zoom':
+      if(enlarged){
+        if(enlarged.moved){enlarged.moved=false;return;}
+        return adjustZoom(enlarged.scale>1?0:1);
+      }
+      if(cams().length===1)return enlargeCamera(el.closest('.feed'));
+      if(ui.sound!==id)ui.sound='';
+      if(ui.mode==='focus'&&id!==ui.primary){ui.primary=id;return render();}
+      ui.primary=id;ui.mode=ui.mode==='grid'?'single':'grid';return render();
+    case 'more':return dropdown(el,[
+      ...(!demo&&ui.seek!==null&&ui.page==='live'?[[ 'protectVideo:'+id,
+        tracks[id]?.holds?.some(([a,b])=>a<=ui.seek&&ui.seek<b)?t('Release segment','Quitar protección'):t('Protect segment · 60 days','Proteger segmento · 60 días'),'lock']]:[]),
+      ...(!demo?[['diagnose:'+id,t('Diagnostics','Diagnóstico'),'activity']]:[]),
+      ['watch:'+id,t('Live view','En vivo'),'radio'],
+      ['edit:'+id,t('Camera settings','Ajustes de cámara'),'settings-2'],
+      ['history:'+id,t('View events','Ver eventos'),'history'],
+      ['export:'+id,t('Export clip','Exportar clip'),'download'],
+      ...(demo?[['simulate:'+id,t('Simulate motion','Simular movimiento'),'activity']]:
+        [['streams:'+id,t('Change streams','Cambiar flujos'),'radio'],['reconnect:'+id,t('Reconnect','Reconectar'),'refresh-cw']]),
+      ['remove:'+id,t('Remove camera','Quitar cámara'),'trash-2']]);
+    case 'simulate':
+      if(!c.motion.enabled)return toast(t('Motion is disabled','Detección desactivada'));
+      allSamples.unshift({id:Date.now(),cam:id,kind:'motion',start_ms:now()-100,dur:7});
+      ui.primary=id;ui.activityFilter='all';ui.hideSide=false;ui.page='live';ui.wall=false;
+      ui.seek=ui.end=null;ui.playing=false;ui.mode='grid';
+      await refresh(true);$('[data-cam="'+id+'"]')?.classList.add('alert');
+      return toast(t('Motion detected · ','Movimiento detectado · ')+(c.name||samples()[c.sample]));
+    case 'reconnect':await api('cameras/'+id+'/reconnect',{});toast(t('Reconnecting…','Reconectando…'));return refresh(true);
+    case 'remove':
+      if(!confirm(t('Remove this camera? Its recordings will leave this view. Existing files remain subject to retention.','¿Quitar la cámara? Sus grabaciones saldrán de esta vista. Los archivos siguen sujetos a la política de retención.')))return;
+      if(demo)state.cameras=cams().filter(item=>item!==c);
+      else await api('cameras/'+id,{},'DELETE');
+      ui.camFilter=ui.activityFilter='all';ui.mode='grid';
+      return refresh(true);
+    case 'add':return addCamera();
+    case 'export':return exportDialog(id);
+    case 'inventory':return exportInventory();
+    case 'streams':return addCamera(c);
+    case 'edit':return editCamera(c);
+    case 'sound':return toggleAudio(id);
+    case 'snapshot':return saveFrame(id);
+    case 'filter':return dropdown(el,[['all',t('All cameras','Todas las cámaras')],...cams().map(item=>[item.id,item.name||samples()[item.sample]])].map(([key,title])=>['feed:'+key,title,'',ui.activityFilter===key]));
+    case 'clearSide':case 'feed':ui.activityFilter=id||'all';return refresh();
+    case 'clearEvents':ui.activityFilter='all';return navigate('events');
+    case 'history':ui.activityFilter=id;return navigate('events');
+    case 'event':return eventDetail(findEvent());
+    case 'lock':return lockEvent(findEvent());
+    case 'hold':return lockEvent(openedEvent);
+    case 'jump':
+      modal.close();
+      ui.page='live';ui.mode='focus';ui.primary=openedEvent.cam;
+      ui.seek=openedEvent.start_ms;ui.playing=true;
+      ui.end=Math.min(now(),ui.seek+ui.span*.6);
+      window.scrollTo(0,0);return refresh(true);
+    case 'play':
+      if(ui.seek===null)return fromLive(120,true);
+      if(!ui.playing&&players.length&&players.every(p=>p.error||p.finished))return goTo(ui.seek,true);
+      ui.playing=!ui.playing;players.forEach(syncPlayback);timelineControls();return paintTracks();
+    case 'skip':return ui.seek===null?fromLive(10,false):goTo(ui.seek+Number(id)*1000,ui.playing);
+    case 'live':return goTo(null);
+    case 'hour':return goTo((ui.seek??now())+Number(id)*ui.span);
+    case 'speed':return dropdown(el,[.5,1,1.5,2,4].map(v=>['rate:'+v,v+'×','',v===ui.speed]));
+    case 'rate':ui.speed=Number(id);timelineControls();return paintTracks();
+    case 'scale':
+      ui.span=spans[spans.indexOf(ui.span)-Number(id)]||ui.span;
+      if(ui.seek!==null)ui.end=Math.min(now(),ui.seek+ui.span*.55);
+      timelineControls();return updateTimeline();
+  }
+}
+document.addEventListener('click',e=>{
+  menu.hidden=true;
+  if(e.target===modal) {
+    const r=modal.getBoundingClientRect();
+    if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)modal.close();
+  }
+  const el=e.target.closest('[data-do]');
+  if(el)dispatch(el).catch(err=>toast(err.message));
+});
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){
+    if(!menu.hidden){menu.hidden=true;return;}
+    if(modal.open)return;
+    if(enlarged)return exitZoom();
+    if(ui.wall){ui.wall=false;render();}
+    else if(ui.mode!=='grid'&&ui.page==='live'&&authenticated){ui.mode='grid';render();}
+  }
+});
+window.addEventListener('resize',()=>menu.hidden=true);
+window.addEventListener('scroll',()=>menu.hidden=true);
+let polling=false;
+if(demo)seedDemo();
+refresh(true);
+setInterval(tick,200);
+setInterval(()=>{if(authenticated && !document.hidden && !dragging && menu.hidden && !polling) {polling=true;refresh().finally(()=>polling=false);}},demo?30000:6500);
+function resumeFeeds(){
+  if(document.hidden||!authenticated)return;
+  for(const p of [...players])p.resumeLive?.();
+  refresh();
+}
+document.addEventListener('visibilitychange',resumeFeeds);
+window.addEventListener('online',resumeFeeds);
+window.addEventListener('pagehide',()=>{
+  for(const p of players)if(p.lease){
+    fetch('/api/cameras/'+p.c.id+'/preview',{method:'POST',keepalive:true,
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({quality:p.quality,viewer:tabId,release:true})}).catch(()=>{});
+    p.lease=false;
+  }
+  disposePlayers();
+});
+window.addEventListener('pageshow',e=>{if(e.persisted&&authenticated)refresh(true);});

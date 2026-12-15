@@ -1,0 +1,841 @@
+"""Web API and static UI host (standard library only).
+
+Serves: the app, live HLS from RAM, snapshots, motion thumbnails, recorded
+clips built on demand with stream copy, and the JSON the UI needs.
+Only explicit update requests contact the configured public release source.
+"""
+import hashlib, json, mimetypes, os, re, secrets, subprocess, tempfile, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+from . import common as C, first_run
+from . import protection, storage, onboarding, update_client, monitor, bookmarks, record_health, preview, realtime
+
+VERSION = '0.8.0'
+SESSIONS = {}
+SESSION_TTL = 30 * 86400
+WEB_DIR = os.environ.get('NVR_WEB', os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'web'))
+CLIP_CACHE_BYTES = 400 * 1024 * 1024
+_clip_lock = threading.Lock()
+_stats_lock = threading.Lock()
+_cpu_sample = None
+_net_sample = None
+
+
+# ───────────────────────────── helpers ─────────────────────────────
+def bootstrap_user():
+    first_run.bootstrap(WEB_DIR)
+
+
+def system_stats():
+    """Sample Linux CPU counters and RX bytes. A first sample has no delta."""
+    global _cpu_sample, _net_sample
+    cpu = rate = mem_used = mem_total = None
+    try:
+        with _stats_lock, open('/proc/stat') as f:
+            ticks = [int(v) for v in f.readline().split()[1:9]]
+            total, idle = sum(ticks), ticks[3] + ticks[4]
+            if _cpu_sample and total > _cpu_sample[0]:
+                fraction = (idle - _cpu_sample[1]) / (total - _cpu_sample[0])
+                cpu = min(100, max(0, round(100 * (1 - fraction))))
+            _cpu_sample = total, idle
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        info = {}
+        with open('/proc/meminfo') as f:
+            for line in f:
+                k, v = line.split(':')
+                info[k] = int(v.strip().split()[0]) * 1024
+        mem_total = info['MemTotal']
+        mem_used = mem_total - info['MemAvailable']
+    except (OSError, ValueError, KeyError, IndexError):
+        pass
+    try:
+        with _stats_lock, open('/proc/net/dev') as f:
+            rx = 0
+            for line in f.readlines()[2:]:
+                name, rest = line.split(':')
+                if name.strip() != 'lo':
+                    rx += int(rest.split()[0])
+            now = time.monotonic()
+            if _net_sample and now > _net_sample[0] and rx >= _net_sample[1]:
+                rate = int((rx - _net_sample[1]) * 8 / (now - _net_sample[0]))
+            _net_sample = now, rx
+    except (OSError, ValueError, IndexError):
+        pass
+    return {'cpu': cpu, 'mem_used': mem_used, 'mem_total': mem_total, 'net_bps': rate}
+
+
+def fresh_output(path):
+    try:
+        stat = os.stat(path)
+        return stat.st_size > 0 and 0 <= time.time() - stat.st_mtime < 15
+    except OSError:
+        return False
+
+
+def picture_path(cid, cam=None):
+    """Only the active H.264 producer can supply the optional TS preview."""
+    path = os.path.join(C.live_dir(cid, 'picture'), 'index.m3u8')
+    if not os.path.isfile(path):
+        return None
+    if cam is None:
+        cam = C.db().execute('SELECT enabled, video_codec FROM cameras WHERE id=?', (cid,)).fetchone()
+    if cam and cam['enabled'] and (cam['video_codec'] or '').lower() in ('h264', 'avc'):
+        return path
+    return None
+
+
+def playlist_metrics(path):
+    """Read timing tags from one generated HLS manifest, never its URLs or media."""
+    try:
+        with open(path, 'rb') as f:
+            # FFmpeg atomically replaces the playlist. Measure the same version we read.
+            info = os.fstat(f.fileno())
+            if not 0 < info.st_size <= 16 * 1024:
+                return None
+            lines = f.read(info.st_size).splitlines()
+    except OSError:
+        return None
+    if not lines or lines[0] != b'#EXTM3U':
+        return None
+    target = segment = None
+    for line in lines:
+        if line.startswith(b'#EXT-X-TARGETDURATION:'):
+            match = re.fullmatch(rb'#EXT-X-TARGETDURATION:([0-9]{1,6})', line)
+            target = int(match[1]) if match else None
+        elif line.startswith(b'#EXTINF:'):
+            match = re.match(rb'#EXTINF:([0-9]{1,6}(?:[.][0-9]{1,9})?)(?:,|$)', line)
+            segment = float(match[1]) if match else None
+    return {'age_s': round(max(0, time.time() - info.st_mtime), 3),
+            'target_s': target or None, 'segment_s': segment or None}
+
+
+def camera_state(cam, states):
+    rec = states.get((cam['id'], 'recorder'))
+    mo = states.get((cam['id'], 'motion'))
+    state, detail, since = 'starting', '', cam['added_ms'] or C.now_ms()
+    if rec:
+        state, detail, since = rec['state'], rec['detail'] or '', rec['since_ms']
+    live, playlists = {}, {}
+    for quality in ('main', 'sub'):
+        path = os.path.join(C.live_dir(cam['id'], quality), 'index.m3u8')
+        live[quality] = bool(cam['enabled']) and fresh_output(path)
+        if cam['enabled'] and (timing := playlist_metrics(path)):
+            playlists[quality] = timing
+    if picture := picture_path(cam['id'], cam):
+        live['picture'] = fresh_output(picture)
+        if timing := playlist_metrics(picture):
+            playlists['picture'] = timing
+    live['snapshot'] = bool(cam['enabled']) and fresh_output(
+        os.path.join(C.LIVE_DIR, 'live', cam['id'], 'snapshot.jpg'))
+    health = record_health.read(cam['id'])
+    if cam['enabled']:
+        live.update(preview.status(cam['id']))
+    recording = bool(cam['enabled'] and cam['recording'] and health.get('valid'))
+    if not cam['enabled']:
+        status = 'offline'
+    elif recording or any(live.values()):
+        status = 'online'
+    elif state == 'starting' and C.now_ms() - since < 30000:
+        status = 'starting'
+    else:
+        status = 'offline' if C.now_ms() - since > 120000 else 'reconnecting'
+    motion_state = mo['state'] if mo else 'unknown'
+    if motion_state == 'running' and not (live['snapshot'] or live['sub']):
+        motion_state = 'starting' if C.now_ms() - mo['since_ms'] < 15000 else 'reconnecting'
+    last = C.db().execute('SELECT start_ms + dur_ms AS e FROM segments WHERE cam=? ORDER BY start_ms DESC LIMIT 1', (cam['id'],)).fetchone()
+    return {
+        'id': cam['id'], 'name': cam['name'], 'host': C.redact_streams(cam['host']),
+        'status': status, 'recording': recording,
+        'recording_enabled': bool(cam['recording']), 'audio': bool(cam['audio']), 'detail': C.redact_streams(detail),
+        'live': live, 'playlists': playlists, 'diagnostics': health,
+        'enabled': bool(cam['enabled']), 'worker_state': state,
+        'since_ms': since, 'last_recording_ms': last['e'] if last else None, 'added_ms': cam['added_ms'],
+        'video_codec': cam['video_codec'], 'audio_codec': cam['audio_codec'],
+        'width': cam['width'], 'height': cam['height'],
+        'motion': {'enabled': bool(cam['motion_enabled']), 'sensitivity': cam['sensitivity'],
+                   'min_duration': cam['min_duration'], 'cooldown': cam['cooldown'],
+                   'zones': json.loads(cam['zones'] or '[]'),
+                   'worker': motion_state},
+        'streams': json.loads(C.setting('stream_meta_' + cam['id'], 'null')),
+        'url_main': C.mask_url(cam['url_main']), 'url_sub': C.mask_url(cam['url_sub']),
+    }
+
+
+def camera_states():
+    states = {(r['cam'], r['role']): r for r in C.db().execute('SELECT * FROM worker_state')}
+    return [camera_state(c, states) for c in C.db().execute('SELECT * FROM cameras ORDER BY sort, added_ms')]
+
+
+def full_state():
+    cams = camera_states()
+    prefs = monitor.preferences()
+    st = storage.usage()
+    day0 = monitor.start_of_day(prefs)
+    motion_today = C.db().execute('SELECT COUNT(*) AS n FROM events WHERE start_ms >= ?', (day0,)).fetchone()['n']
+    workers_ok = sum(1 for c in cams if c['recording'])
+    conn_ok = sum(1 for c in cams if c['status'] == 'online')
+    issues = [c['name'] for c in cams if c['status'] in ('offline', 'reconnecting') or
+              (c['status'] == 'online' and c['recording_enabled'] and not c['recording'])]
+    if not st['available'] or st.get('status') in ('low','blocked','stale'):
+        issues.append('storage')
+    return {
+        'now': C.now_ms(), 'version': VERSION, 'webrtc': realtime.enabled(), 'cameras': cams, 'storage': st,
+        'motion_today': motion_today, 'alerts': list(monitor.alarms.active.values()),
+        'health': {'ok': not issues, 'issues': issues, 'workers_ok': workers_ok, 'workers_total': len(cams),
+                   'connections_ok': conn_ok, 'system': system_stats()},
+        'settings': {'root': C.setting('root'), 'roots': C.allowed_root_choices(),
+                     **storage.settings(), **prefs, 'segment_seconds': C.SEGMENT_SECONDS},
+    }
+
+
+def merge_intervals(rows, tolerance=2500):
+    out = []
+    for r in rows:
+        s, e = r['start_ms'], r['start_ms'] + (r['dur_ms'] or 0)
+        if out and s - out[-1][1] <= tolerance:
+            out[-1][1] = max(out[-1][1], e)
+        else:
+            out.append([s, e])
+    return out
+
+
+def timeline(cam, start, end):
+    segs = C.db().execute('SELECT start_ms, dur_ms FROM segments WHERE cam=? AND start_ms + dur_ms > ? AND start_ms < ? '
+                          'ORDER BY start_ms', (cam, start, end)).fetchall()
+    gaps = C.db().execute('SELECT start_ms, end_ms FROM gaps WHERE cam=? AND start_ms < ? AND '
+                          'COALESCE(end_ms, ?) > ? ORDER BY start_ms', (cam, end, C.now_ms(), start)).fetchall()
+    evs = C.db().execute('SELECT id, start_ms, end_ms FROM events WHERE cam=? AND start_ms >= ? AND start_ms < ? '
+                         'ORDER BY start_ms', (cam, start, end)).fetchall()
+    raw_gaps = [[g['start_ms'], g['end_ms'] or C.now_ms()] for g in gaps]
+    merged_gaps = []
+    for a, b in raw_gaps:
+        if merged_gaps and a - merged_gaps[-1][1] <= 2000:
+            merged_gaps[-1][1] = max(merged_gaps[-1][1], b)
+        else:
+            merged_gaps.append([a, b])
+    return {
+        'segments': merge_intervals(segs),
+        'holds': [list(r) for r in C.db().execute(
+            'SELECT start_ms,end_ms FROM event_protection WHERE event_id<0 AND cam=? AND until_ms>? '
+            'AND start_ms<? AND end_ms>?', (cam,C.now_ms(),end,start))],
+        'gaps': [g for g in merged_gaps if g[1] - g[0] >= 3000],
+        'events': [{'id': e['id'], 'cam': cam, 'start_ms': e['start_ms'],
+                    'dur': round(max(0, (e['end_ms'] or e['start_ms']) - e['start_ms']) / 1000, 1)} for e in evs],
+    }
+
+
+# ───────────────────────────── clip building ─────────────────────────────
+def build_clip(cam, start_ms, dur_ms):
+    """Export only the contiguous recording at the requested timestamp."""
+    dur_ms = max(1000, min(dur_ms, 15 * 60 * 1000))
+    db = C.db()
+    if not _clip_lock.acquire(timeout=8):
+        return None
+    token = secrets.token_hex(12)
+    try:
+        # Keep FIFO from removing the selected source while FFmpeg reads it.
+        # No database write lock is held during remuxing. Crashes age out.
+        now = C.now_ms()
+        db.execute('DELETE FROM segment_readers WHERE until_ms <= ?', (now,))
+        db.execute('INSERT INTO segment_readers VALUES(?,?,?,?,?)',
+                   (cam, start_ms, start_ms+dur_ms, now+150000, token))
+        return _remux(cam, start_ms, dur_ms)
+    finally:
+        try:
+            db.execute('DELETE FROM segment_readers WHERE token=?', (token,))
+        finally:
+            _clip_lock.release()
+
+
+def _remux(cam,start_ms,dur_ms):
+    candidates = C.db().execute('SELECT path, start_ms, dur_ms, size FROM segments WHERE cam=? AND start_ms + dur_ms > ? '
+                                'AND start_ms < ? ORDER BY start_ms', (cam, start_ms, start_ms + dur_ms))
+    rows, end = [], start_ms
+    for r in candidates:
+        if r['start_ms'] > end + (2500 if rows else 0):
+            break
+        path = r['path']
+        if not C.root_ok(path) or not os.path.isfile(path) or '\n' in path or '\r' in path:
+            break
+        rows.append(r)
+        end = max(end, r['start_ms'] + r['dur_ms'])
+    if not rows:
+        return None
+    # Include the actual extent so a near-live clip can grow as more segments close.
+    dur_ms = min(dur_ms, end - start_ms)
+    key = hashlib.sha256(('seek2|%s|%d|%d' % (cam, start_ms, dur_ms)).encode()).hexdigest()[:20]
+    out = os.path.join(C.CACHE_DIR, 'clip_%s.mp4' % key)
+    try:
+        if os.path.isfile(out) and os.path.getsize(out):
+            os.utime(out, None)
+            return out
+        # Clip generation must leave headroom for the live ring buffers.
+        # Use a conservative upper bound for all input segments touched.
+        estimate = sum(row['size'] or 0 for row in rows)
+        headroom = 96 * 1024**2
+        if C.disk_usage(C.CACHE_DIR)[1] < estimate + headroom:
+            trim_cache(None, target=0)
+            if C.disk_usage(C.CACHE_DIR)[1] < estimate + headroom:
+                C.log('web','Insufficient clip cache space','Request a shorter clip.','warn')
+                return None
+        # Readers only see complete files; clean up failures and timeouts.
+        with tempfile.TemporaryDirectory(dir=C.CACHE_DIR) as tmp:
+            listfile = os.path.join(tmp, 'segments.txt')
+            part = os.path.join(tmp, 'output.mp4')
+            offset = (start_ms - rows[0]['start_ms']) / 1000.0
+            with open(listfile, 'w') as f:
+                for i, r in enumerate(rows):
+                    f.write("file '%s'\n" % os.path.abspath(r['path']).replace("'", "'\\''"))
+                    # Seek the first MP4 directly. The concat demuxer itself
+                    # may not be seekable and can drop the first keyframe.
+                    if i == 0 and offset:
+                        f.write('inpoint %.3f\n' % offset)
+            # inpoint can return packets from the previous keyframe. Keep
+            # their negative timestamps so the MP4 edit list hides that
+            # preroll instead of presenting the keyframe at the requested time.
+            cmd = [C.FFMPEG, '-hide_banner', '-loglevel', 'error', '-nostdin', '-copyts',
+                   '-f', 'concat', '-safe', '0',
+                   '-i', listfile, '-t', '%.3f' % (dur_ms / 1000.0),
+                   '-c', 'copy', '-avoid_negative_ts', 'disabled', '-use_editlist', '1',
+                   '-movflags', '+faststart', '-y', part]
+            p = subprocess.run(cmd, capture_output=True, timeout=120)
+            if p.returncode != 0 or not os.path.getsize(part):
+                C.log('web', 'Could not build the clip', p.stderr.decode(errors='replace')[-200:], 'warn')
+                return None
+            os.replace(part, out)
+        trim_cache(out)
+        return out
+    except (OSError, subprocess.TimeoutExpired):
+        C.log('web', 'Could not build the clip', 'Check available cache space and FFmpeg.', 'warn')
+        return None
+
+
+def trim_cache(current, target=CLIP_CACHE_BYTES):
+    files = []
+    for n in os.listdir(C.CACHE_DIR):
+        if not re.fullmatch(r'clip_[a-f0-9]{20}\.mp4', n):
+            continue
+        p = os.path.join(C.CACHE_DIR, n)
+        try:
+            files.append((os.path.getmtime(p), os.path.getsize(p), p))
+        except OSError:
+            pass
+    total = sum(f[1] for f in files)
+    for mtime, size, p in sorted(files):
+        if total <= target:
+            break
+        if p == current:
+            continue
+        try:
+            os.remove(p)
+            total -= size
+        except OSError:
+            pass
+
+
+# ───────────────────────────── HTTP ─────────────────────────────
+class Handler(BaseHTTPRequestHandler):
+    timeout = 35
+    server_version = 'VeoVeo/' + VERSION
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, *a):
+        pass
+
+    def handle(self):
+        try:
+            BaseHTTPRequestHandler.handle(self)
+        except (ConnectionResetError, BrokenPipeError, TimeoutError):
+            self.close_connection = True
+        finally:
+            C.close_db()
+
+    def send_error_safe(self):
+        self.close_connection = True
+
+    # -- plumbing --
+    def send_json(self, obj, code=200, headers=None):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(body)
+
+    def send_error_json(self, code, message):
+        return self.send_json({'error': message}, code)
+
+    def body_json(self):
+        n = int(self.headers.get('Content-Length') or 0)
+        if not n:
+            return {}
+        try:
+            result = json.loads(self.rfile.read(n).decode())
+            return result if isinstance(result, dict) else {}
+        except ValueError:
+            return {}
+
+    def session(self):
+        m = re.search(r'nvrsid=([A-Za-z0-9_\-]+)', self.headers.get('Cookie', ''))
+        if not m:
+            return None
+        token = m.group(1)
+        s = SESSIONS.get(token)
+        if s and s['expires'] > time.time():
+            return s
+        row = C.db().execute('SELECT user, expires_ms FROM sessions WHERE token=?',
+                             (hashlib.sha256(token.encode()).hexdigest(),)).fetchone()
+        if row and row['expires_ms'] > C.now_ms():
+            SESSIONS[token] = {'user': row['user'], 'expires': row['expires_ms'] / 1000}
+            return SESSIONS[token]
+        SESSIONS.pop(token, None)
+        return None
+
+    def send_file(self, path, ctype=None, cache='no-store', download=None):
+        # Open once so rolling HLS output and cache eviction cannot change the
+        # file between our Content-Length calculation and the actual transfer.
+        try:
+            f = open(path, 'rb')
+        except OSError:
+            return self.send_error_json(404, 'not found')
+        with f:
+            self.stream_file(f, path, ctype, cache, download)
+
+    def stream_file(self, f, path, ctype, cache, download):
+        size = os.fstat(f.fileno()).st_size
+        ctype = ctype or mimetypes.guess_type(path)[0] or 'application/octet-stream'
+        rng = self.headers.get('Range')
+        start, end = 0, size - 1
+        code = 200
+        if rng:
+            m = re.match(r'bytes=(\d*)-(\d*)', rng)
+            if m:
+                if m.group(1):
+                    start = int(m.group(1))
+                    end = int(m.group(2)) if m.group(2) else size - 1
+                elif m.group(2):
+                    start = max(0, size - int(m.group(2)))
+                end = min(end, size - 1)
+                code = 206
+        if code == 206 and (start >= size or end < start):
+            self.send_response(416)
+            self.send_header('Content-Range', 'bytes */%d' % size)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+        length = max(0, end - start + 1)
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(length))
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('Cache-Control', cache)
+        if code == 206:
+            self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, end, size))
+        if download:
+            self.send_header('Content-Disposition', 'attachment; filename="%s"' % download)
+        self.end_headers()
+        if self.command == 'HEAD':
+            return
+        f.seek(start)
+        left = length
+        while left > 0:
+            chunk = f.read(min(65536, left))
+            if not chunk:
+                self.close_connection = True
+                break
+            self.wfile.write(chunk)
+            left -= len(chunk)
+
+    # -- routing --
+    def do_GET(self):
+        u = urlparse(self.path)
+        path, q = u.path, parse_qs(u.query)
+        if path.startswith('/api/') or path.startswith('/live/'):
+            if path != '/api/login' and not self.session():
+                if path == '/api/state' and first_run.pending():
+                    return self.send_json({'error': 'sign in required', 'setup_required': True}, 401)
+                return self.send_error_json(401, 'sign in required')
+            return self.api_get(path, q)
+        return self.static(path)
+
+    do_HEAD = do_GET
+
+    def updates(self, data=None):
+        if self.session()['user'] != 'admin':
+            return self.send_error_json(403, 'Administrator access required.')
+        try:
+            if data is None:
+                return self.send_json(update_client.rpc({'action': 'status'}))
+            if (self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json'
+                    or self.headers.get('Sec-Fetch-Site', 'same-origin') not in ('same-origin', 'none')):
+                return self.send_error_json(403, 'Use the VeoVeo update panel.')
+            response = update_client.action(data)
+            C.log('updates', 'Update request accepted', data['action'])
+            return self.send_json(response)
+        except update_client.UpdateError as exc:
+            return self.send_json({'error': str(exc), 'code': str(exc)}, exc.code)
+
+    def api_get(self, path, q):
+        one = lambda k, d=None: (q.get(k) or [d])[0]
+        if path == '/api/state':
+            return self.send_json(full_state())
+        if path == '/api/updates':
+            return self.updates()
+        if path == '/api/me':
+            return self.send_json({'user': self.session()['user']})
+        if path == '/api/filmstrip':
+            from . import filmstrip
+            return filmstrip.serve(self, q)
+        if path == '/api/ready':
+            cid = one('cam', '')
+            if not C.SAFE_ID.fullmatch(cid):
+                return self.send_error_json(400, 'Select a camera.')
+            ready = {q:fresh_output(os.path.join(C.live_dir(cid, q), 'index.m3u8'))
+                     for q in ('main', 'sub')}
+            if picture := picture_path(cid):
+                ready['picture'] = fresh_output(picture)
+            return self.send_json(ready)
+        if path == '/api/next':
+            cam = one('cam')
+            stamp = int(one('start', 0))
+            row = C.db().execute('SELECT start_ms FROM segments WHERE cam=? AND start_ms>? '
+                                 'ORDER BY start_ms LIMIT 1', (cam, stamp)).fetchone()
+            return self.send_json({'start_ms': row[0] if row else None})
+        if path == '/api/timeline':
+            cam = one('cam')
+            start, end = int(one('start', 0)), int(one('end', 0))
+            if not cam or not end:
+                return self.send_error_json(400, 'cam, start and end are required')
+            return self.send_json(timeline(cam, start, end))
+        if path == '/api/events':
+            cam, limit = one('cam'), min(500, int(one('limit', 100)))
+            start, end = int(one('start', 0)), int(one('end', C.now_ms()))
+            sql = ('SELECT e.*, c.name, COALESCE(p.until_ms, 0) AS protected_until_ms '
+                   'FROM events e JOIN cameras c ON c.id = e.cam '
+                   'LEFT JOIN event_protection p ON p.event_id = e.id AND p.until_ms > ? '
+                   'WHERE e.start_ms >= ? AND e.start_ms < ?')
+            args = [C.now_ms(), start, end]
+            if one('protected') == '1':
+                sql += ' AND p.event_id IS NOT NULL'
+            if cam and cam != 'all':
+                sql += ' AND e.cam=?'
+                args.append(cam)
+            sql += ' ORDER BY e.start_ms DESC LIMIT ?'
+            args.append(limit)
+            rows = C.db().execute(sql, args).fetchall()
+            return self.send_json([{'id': r['id'], 'cam': r['cam'], 'camera': r['name'], 'start_ms': r['start_ms'],
+                                    'dur': round(max(0, (r['end_ms'] or r['start_ms']) - r['start_ms']) / 1000, 1),
+                                    'thumb': bool(r['thumb']), 'protected_until_ms': r['protected_until_ms']} for r in rows])
+        if path == '/api/log':
+            rows = C.db().execute('SELECT * FROM log ORDER BY id DESC LIMIT 120').fetchall()
+            entries = []
+            for row in rows:
+                entry = dict(row)
+                for key in ('source', 'message', 'detail'):
+                    entry[key] = C.redact_streams(entry[key])
+                if entry['message'] == 'Created the first user':
+                    entry['detail'] = 'admin'  # earlier versions logged the initial password
+                entries.append(entry)
+            return self.send_json(entries)
+        if path == '/api/storage':
+            return self.send_json(storage.usage())
+        if path.startswith('/api/thumb/'):
+            ev = C.db().execute('SELECT thumb FROM events WHERE id=?', (path.split('/')[-1].split('.')[0],)).fetchone()
+            if not ev or not ev['thumb'] or not C.root_ok(ev['thumb']):
+                return self.send_error_json(404, 'no thumbnail')
+            return self.send_file(ev['thumb'], 'image/jpeg', 'private, max-age=3600')
+        if path.startswith('/api/snapshot/'):
+            cam = path.split('/')[-1].split('.')[0]
+            if not C.SAFE_ID.match(cam):
+                return self.send_error_json(400, 'bad camera')
+            return self.send_file(os.path.join(C.LIVE_DIR, 'live', cam, 'snapshot.jpg'), 'image/jpeg')
+        if path == '/api/clip.mp4':
+            cam, start, dur = one('cam'), int(one('start', 0)), int(one('dur', 300000))
+            if not cam or not C.SAFE_ID.fullmatch(cam) or not 0 < start <= C.now_ms():
+                return self.send_error_json(400, 'cam and start are required')
+            clip = build_clip(cam, start, dur)
+            if not clip:
+                return self.send_error_json(404, 'no recording for that time')
+            return self.send_file(clip, 'video/mp4',
+                                  download=one('download') and monitor.filename(cam, start))
+        if path.startswith('/live/'):
+            parts = path.split('/')          # /live/<cam>/<quality>/<file>
+            if len(parts) != 5 or not C.SAFE_ID.fullmatch(parts[2]):
+                return self.send_error_json(404, 'not found')
+            if parts[3] == 'picture':
+                picture = picture_path(parts[2])
+                if (not picture or not fresh_output(picture) or
+                        not re.fullmatch(r'index[.]m3u8|s[0-9]+[.]ts', parts[4])):
+                    return self.send_error_json(404, 'not found')
+            elif parts[3] not in ('main', 'sub') and not preview.allowed(parts[2], parts[3]):
+                return self.send_error_json(404, 'not found')
+            fname = os.path.basename(parts[4])
+            if not re.match(r'^[A-Za-z0-9_.-]+$', fname):
+                return self.send_error_json(400, 'bad name')
+            fpath = os.path.join(C.live_dir(parts[2], parts[3]), fname)
+            ctype = ('application/vnd.apple.mpegurl' if fname.endswith('.m3u8') else
+                     'video/mp2t' if fname.endswith('.ts') else
+                     'video/iso.segment' if fname.endswith('.m4s') else 'video/mp4')
+            return self.send_file(fpath, ctype)
+        return self.send_error_json(404, 'unknown endpoint')
+
+    def sign_in(self, user):
+        token = secrets.token_urlsafe(24)
+        for old, session in list(SESSIONS.items()):
+            if session['expires'] <= time.time():
+                SESSIONS.pop(old, None)
+        SESSIONS[token] = {'user': user, 'expires': time.time() + SESSION_TTL}
+        C.db().execute('INSERT OR REPLACE INTO sessions(token, user, expires_ms) VALUES (?,?,?)',
+                       (hashlib.sha256(token.encode()).hexdigest(), user,
+                        C.now_ms() + SESSION_TTL * 1000))
+        C.db().execute('DELETE FROM sessions WHERE expires_ms < ?', (C.now_ms(),))
+        secure = '; Secure' if self.headers.get('X-Forwarded-Proto') == 'https' else ''
+        return self.send_json({'ok': True, 'user': user}, headers={
+            'Set-Cookie': 'nvrsid=%s; HttpOnly; SameSite=Strict; Path=/; Max-Age=%d%s' % (token, SESSION_TTL, secure)})
+
+    def setup_account(self):
+        origin = self.headers.get('Origin')
+        host = self.headers.get('Host', '').lower()
+        if (self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json'
+                or self.headers.get('Sec-Fetch-Site', 'same-origin') not in ('same-origin', 'none')
+                or (origin and origin.lower() not in ('http://' + host, 'https://' + host))):
+            self.close_connection = True
+            return self.send_error_json(403, 'Use the VeoVeo setup page.')
+        length = self.headers.get('Content-Length', '')
+        if not re.fullmatch('[0-9]{1,5}', length) or not 0 < int(length) <= 8192:
+            self.close_connection = True
+            return self.send_error_json(413, 'Invalid setup request size.')
+        error = first_run.claim(self.body_json())
+        if error:
+            return self.send_json({'ok': False, 'code': error}, 409 if error == 'closed' else 400)
+        return self.sign_in('admin')
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        path = u.path
+        if path == '/api/setup':
+            return self.setup_account()
+        if path.endswith('/webrtc') and int(self.headers.get('Content-Length') or 0) > 65536:
+            self.close_connection = True
+            return self.send_error_json(413, 'Offer too large.')
+        # HTTP/1.1 reuses this connection. Even a body containing only {}
+        # must be consumed before the browser requests its next page.
+        data = self.body_json()
+        if path == '/api/login':
+            row = C.db().execute('SELECT * FROM users WHERE name=?', (str(data.get('user', 'admin')),)).fetchone()
+            time.sleep(0.35)
+            if not row or not C.check_password(str(data.get('password', '')), row['hash'], row['salt']):
+                return self.send_error_json(401, 'Wrong user name or password.')
+            return self.sign_in(row['name'])
+        if not self.session():
+            return self.send_error_json(401, 'sign in required')
+        if path == '/api/updates':
+            return self.updates(data)
+        rtc = re.fullmatch(r'/api/cameras/([a-z0-9_-]{1,32})/webrtc', path)
+        if rtc:
+            if (self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json'
+                    or self.headers.get('Sec-Fetch-Site', 'same-origin') not in ('same-origin', 'none')):
+                return self.send_error_json(403, 'Use the VeoVeo player.')
+            status, result = realtime.request(rtc[1], self.session(), data)
+            return self.send_json(result if status==200 else {'ok':False,'code':result}, status)
+        if path == '/api/logout':
+            realtime.logout(self.session())
+            m = re.search(r'nvrsid=([A-Za-z0-9_\-]+)', self.headers.get('Cookie', ''))
+            if m:
+                SESSIONS.pop(m.group(1), None)
+                C.db().execute('DELETE FROM sessions WHERE token=?', (hashlib.sha256(m.group(1).encode()).hexdigest(),))
+            return self.send_json({'ok': True}, headers={'Set-Cookie': 'nvrsid=; Path=/; Max-Age=0'})
+        if path in ('/api/cameras/discover', '/api/cameras/profiles'):
+            try:
+                if path.endswith('/discover'):
+                    return self.send_json(onboarding.devices(self.session()))
+                return self.send_json(onboarding.profile_list(data, self.session()))
+            except onboarding.SetupError as exc:
+                return self.send_json({'ok': False, 'code': exc.code}, 400)
+        extension = re.fullmatch(r'/api/cameras/([a-z0-9_-]{1,32})/(preview|refresh-profiles|hold)', path)
+        if extension:
+            cid, action = extension.groups()
+            try:
+                if action == 'preview':
+                    viewer = data.get('viewer', '')
+                    if not isinstance(viewer, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{0,64}',viewer):
+                        raise ValueError('Invalid viewer ID.')
+                    return self.send_json(preview.request(cid,data.get('quality'),self.session(),
+                                                          bool(data.get('release')),viewer=viewer))
+                if action == 'hold':
+                    return self.send_json(bookmarks.change(cid, data))
+                return self.send_json(onboarding.refresh_profiles(cid))
+            except onboarding.SetupError as exc:
+                return self.send_json({'ok':False,'code':exc.code},400)
+            except ValueError as exc:
+                return self.send_error_json(400,str(exc))
+        match = re.fullmatch(r'/api/cameras/([a-z0-9_-]{1,32})/streams', path)
+        if match:
+            return self.connect_camera(data, create=True, replace=match.group(1))
+        if path == '/api/cameras/test':
+            return self.connect_camera(data)
+        if path == '/api/cameras':
+            return self.connect_camera(data, create=True)
+        if re.match(r'^/api/cameras/[^/]+/reconnect$', path):
+            cam_id = path.split('/')[3]
+            if not C.db().execute('SELECT id FROM cameras WHERE id=?', (cam_id,)).fetchone():
+                return self.send_error_json(404, 'no such camera')
+            C.set_setting('reconnect_' + cam_id, C.now_ms())
+            C.log('web', 'Reconnect requested', cam_id)
+            return self.send_json({'ok': True})
+        if path == '/api/retention/run':
+            # Only the storage worker mounts the volume read/write for cleanup.
+            C.set_setting('request_cleanup', C.now_ms())
+            return self.send_json({'ok':True, 'queued':True, 'interval_seconds':storage.INTERVAL})
+        return self.send_error_json(404, 'unknown endpoint')
+
+    def do_PATCH(self):
+        data = self.body_json()
+        if not self.session():
+            return self.send_error_json(401, 'sign in required')
+        path = urlparse(self.path).path
+        m = re.fullmatch(r'/api/events/([0-9]{1,18})', path)
+        if m:
+            return protection.patch(self, int(m.group(1)), data)
+        if path == '/api/settings':
+            db = C.db()
+            try:
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    if 'root' in data:
+                        choice = str(data['root'])
+                        if choice not in C.allowed_root_choices():
+                            raise ValueError('Choose a recording folder mounted on this server.')
+                        if choice != C.recording_root():
+                            if db.execute('SELECT 1 FROM cameras UNION ALL SELECT 1 FROM segments LIMIT 1').fetchone():
+                                return self.send_error_json(409, 'Choose the recording folder before adding cameras.')
+                            C.set_setting('root', choice)
+                            C.log('web', 'Recording folder changed', choice)
+                    monitor.apply_settings(data)
+                    storage.apply_settings(data)
+            except (ValueError, TypeError, OverflowError) as exc:
+                return self.send_error_json(400, str(exc))
+            return self.send_json(full_state()['settings'])
+        m = re.match(r'^/api/cameras/([^/]+)$', path)
+        if m:
+            return self.update_camera(m.group(1), data)
+        return self.send_error_json(404, 'unknown endpoint')
+
+    def do_DELETE(self):
+        self.body_json()
+        if not self.session():
+            return self.send_error_json(401, 'sign in required')
+        m = re.match(r'^/api/cameras/([^/]+)$', urlparse(self.path).path)
+        if not m:
+            return self.send_error_json(404, 'unknown endpoint')
+        cam_id = m.group(1)
+        row = C.db().execute('SELECT name FROM cameras WHERE id=?', (cam_id,)).fetchone()
+        if not row:
+            return self.send_error_json(404, 'no such camera')
+        C.db().execute('DELETE FROM cameras WHERE id=?', (cam_id,))
+        C.db().execute('DELETE FROM settings WHERE k=?', ('stream_meta_' + cam_id,))
+        preview.stop_camera(cam_id)
+        realtime.stop_camera(cam_id)
+        C.log('web', 'Camera removed', '%s (recordings kept)' % row['name'])
+        return self.send_json({'ok': True})
+
+    # -- camera operations --
+    def connect_camera(self, data, create=False, replace=None):
+        try:
+            main, sub, source, profiles = onboarding.resolve(data, self.session())
+        except onboarding.SetupError as exc:
+            return self.send_json({'ok': False, 'code': exc.code}, 400)
+        except ValueError as e:
+            return self.send_json({'ok': False, 'error': str(e), 'code': 'invalid_url'}, 400)
+        stream = 'main'
+        try:
+            info = C.stream_info(main, timeout=20)
+            if not info['width'] or not info['height']:
+                raise RuntimeError('missing resolution')
+            stream = 'sub'
+            sub_info = C.stream_info(sub, timeout=15) if sub else None
+            if sub_info and (not sub_info['width'] or not sub_info['height']):
+                raise RuntimeError('missing resolution')
+        except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError, KeyError) as e:
+            if isinstance(e, subprocess.TimeoutExpired):
+                code, message = 'timeout', 'The camera did not answer in time.'
+            elif '401' in str(e) or 'unauthorized' in str(e).lower():
+                code, message = 'credentials', 'The camera rejected the RTSP user name or password.'
+            else:
+                code, message = 'unavailable', 'Could not read the camera stream. Check its RTSP URL.'
+            # FFprobe diagnostics may contain the whole URL, including credentials.
+            return self.send_json({'ok': False, 'error': message, 'code': code, 'stream': stream},
+                                  400 if create else 200)
+        if not create:
+            return self.send_json({'ok': True, 'info': info, 'sub_info': sub_info})
+        try:
+            result = onboarding.save(data, main, sub, info, sub_info, source, replace, profiles)
+            if replace:
+                realtime.stop_camera(replace)
+            return self.send_json(result)
+        except onboarding.SetupError as exc:
+            return self.send_json({'ok': False, 'code': exc.code}, 409)
+
+    def update_camera(self, cam_id, data):
+        cam = C.db().execute('SELECT * FROM cameras WHERE id=?', (cam_id,)).fetchone()
+        if not cam:
+            return self.send_error_json(404, 'no such camera')
+        sets, args = [], []
+        def put(col, val):
+            sets.append('%s=?' % col)
+            args.append(val)
+        if 'name' in data and str(data['name']).strip():
+            put('name', str(data['name']).strip()[:60])
+        for col in ('recording', 'audio', 'motion_enabled', 'enabled'):
+            if col in data:
+                put(col, 1 if data[col] else 0)
+        for col, lo, hi in (('sensitivity', 0, 100), ('min_duration', 1, 60), ('cooldown', 0, 600)):
+            if col in data:
+                put(col, max(lo, min(hi, int(data[col]))))
+        if 'zones' in data:
+            zones = [{'x': float(z['x']), 'y': float(z['y']), 'w': float(z['w']), 'h': float(z['h']),
+                      'label': str(z.get('label', 'Ignore zone'))[:40]}
+                     for z in list(data['zones'])[:12]]
+            put('zones', json.dumps(zones))
+        if not sets:
+            return self.send_json({'ok': True})
+        args.append(cam_id)
+        C.db().execute('UPDATE cameras SET %s WHERE id=?' % ','.join(sets), args)
+        if 'audio' in data or 'enabled' in data:
+            realtime.stop_camera(cam_id)
+        if 'recording' in data:
+            C.log(cam['name'], 'Recording turned %s' % ('on' if data['recording'] else 'off'))
+        return self.send_json({'ok': True})
+
+    # -- static UI --
+    def static(self, path):
+        rel = path.lstrip('/') or 'index.html'
+        root = os.path.realpath(WEB_DIR)
+        full = os.path.realpath(os.path.join(root, rel))
+        if os.path.commonpath((root, full)) != root or not os.path.isfile(full):
+            full = os.path.join(root, 'index.html')
+        cache = 'no-cache' if full.endswith(('.html', '.css', '.js')) else 'max-age=600'
+        return self.send_file(full, cache=cache)
+
+
+def main():
+    C.init_db()
+    C.ensure_dirs()
+    bootstrap_user()
+    srv = ThreadingHTTPServer(('0.0.0.0', C.PORT), Handler)
+    srv.daemon_threads = True
+    update_client.ready()
+    C.log('web', 'Web interface started', 'http://0.0.0.0:%d · UI %s' % (C.PORT, WEB_DIR))
+    monitor.start(camera_states, storage)
+    try:
+        srv.serve_forever()
+    finally:
+        realtime.shutdown()
+        preview.shutdown()
+        srv.server_close()

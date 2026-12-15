@@ -1,0 +1,130 @@
+# VeoVeo Desktop. Default listeners are available only on this computer.
+# For a NAS use the generated LAN project from the offline setup assistant.
+x-runtime: &runtime
+  build: .
+  restart: unless-stopped
+  stop_grace_period: 25s
+  security_opt: ["no-new-privileges:true"]
+  environment: &clock
+    TZ: "${VEOVEO_TZ:-Etc/UTC}"
+
+x-media: &media
+  network_mode: service:web
+  depends_on:
+    - web
+  restart: unless-stopped
+  user: "65534:65534"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  web:
+    <<: *runtime
+    environment:
+      <<: *clock
+      VEO_WEBRTC: "1"
+      VEO_SETUP_DIR: /setup
+    ports:
+      - "${VEOVEO_BIND:-127.0.0.1}:${VEOVEO_PORT:-8099}:8099/tcp"
+      - "${VEO_LAN_IP:-127.0.0.1}:8189:18189/udp"
+    volumes:
+      - ./setup:/setup
+      - config:/config
+      - ./recordings:/recordings:ro
+      - live:/live
+      - releases:/updates:ro
+      - update_bus:/control:ro
+      - discovery_bus:/discovery
+    healthcheck:
+      test: ["CMD", "python3", "-IB", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8099/',timeout=3).close()"]
+      interval: 25s
+      timeout: 5s
+      retries: 4
+      start_period: 35s
+
+  recorder:
+    <<: *runtime
+    command: ["python3", "-B", "-m", "nvr.supervisor", "recorder"]
+    cpu_shares: 2048
+    volumes:
+      - config:/config
+      - ./recordings:/recordings
+      - live:/live
+      - releases:/updates:ro
+
+  motion:
+    <<: *runtime
+    command: ["python3", "-B", "-m", "nvr.supervisor", "motion"]
+    cpu_shares: 512
+    volumes:
+      - config:/config
+      - ./recordings:/recordings
+      - live:/live
+      - releases:/updates:ro
+
+  storage:
+    <<: *runtime
+    command: ["python3", "-B", "-m", "nvr.supervisor", "storage"]
+    cpu_shares: 256
+    volumes:
+      - config:/config
+      - ./recordings:/recordings
+      - releases:/updates:ro
+
+  discovery:
+    <<: *runtime
+    command: ["python3", "-B", "-m", "nvr.supervisor", "discovery"]
+    read_only: true
+    cap_drop: [ALL]
+    volumes:
+      - releases:/updates:ro
+      - discovery_bus:/discovery
+
+  updater:
+    <<: *runtime
+    command: ["python3", "-B", "-m", "nvr.updater"]
+    environment:
+      VEO_CHANNEL: preview
+      VEO_PUBLISHER: galdo320/VeoVeo
+      VEO_KEY_SHA256: "cba60f9dbf626463dd968e754eaaa20691e325cf6bab7219b836c2c65e4a17c5"
+    networks: [updates]
+    read_only: true
+    cap_drop: [ALL]
+    tmpfs: ["/tmp:size=64m"]
+    volumes:
+      - releases:/updates
+      - update_bus:/control
+
+  realtime:
+    <<: *media
+    image: bluenviron/mediamtx@sha256:6f34ff2cb70de9822abf090b51e9a99cebf90f763b764e2364931df9cc27219a
+    volumes:
+      - ./deploy/mediamtx.yml:/mediamtx.yml:ro
+    environment:
+      MTX_WEBRTCADDITIONALHOSTS: "${VEO_LAN_IP:-127.0.0.1}"
+
+  localmedia:
+    <<: *media
+    image: python:3.12-slim-bookworm
+    command: ["python3", "-IBu", "/lan_proxy.py"]
+    volumes:
+      - ./deploy/lan_proxy.py:/lan_proxy.py:ro
+    environment:
+      VEO_LAN_IP: "${VEO_LAN_IP:-127.0.0.1}"
+      VEO_LAN_CIDR: "${VEO_LAN_CIDR:-loopback}"
+
+volumes:
+  config:
+  releases:
+  discovery_bus:
+  update_bus:
+  live:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=512m"
+
+networks:
+  updates:

@@ -1,0 +1,302 @@
+"""Traditional motion detection — frame differencing on the low-resolution stream.
+
+No AI of any kind: this compares each frame with a slowly adapting background
+and measures how much of the picture changed. It never identifies people,
+vehicles, animals or packages.
+
+The worker generates snapshots and, when configured, low-resolution HLS.
+Without a working substream it reads the recorder's local main HLS instead
+of competing for another full-resolution connection.
+
+This process is deliberately separate from the recorder: if it crashes,
+recording is untouched.
+"""
+import os, select, shutil, subprocess, threading, time
+import numpy as np
+from . import common as C, record_health
+from .record import clear_playlist, end_process, fresh_playlist, hls_output
+
+W, H, FPS = 320, 180, 4
+END_GAP = 2.0            # seconds of stillness that close an event
+
+
+def zone_mask(zones):
+    m = np.ones((H, W), dtype=bool)
+    for z in zones or []:
+        try:
+            x0 = int(max(0.0, min(1.0, float(z['x']))) * W)
+            y0 = int(max(0.0, min(1.0, float(z['y']))) * H)
+            x1 = int(max(0.0, min(1.0, float(z['x']) + float(z['w']))) * W)
+            y1 = int(max(0.0, min(1.0, float(z['y']) + float(z['h']))) * H)
+            m[y0:y1, x0:x1] = False
+        except (KeyError, TypeError, ValueError):
+            continue
+    return m
+
+
+def thresholds(sensitivity):
+    """sensitivity 0-100 → (pixel difference threshold, fraction of picture)."""
+    s = max(0, min(100, int(sensitivity))) / 100.0
+    return 42 - 30 * s, 0.020 - 0.0165 * s
+
+
+class MotionWorker(threading.Thread):
+    role = 'motion'
+
+    def __init__(self, cam):
+        super().__init__(daemon=True, name='mo-' + cam['id'])
+        self.cam_id = cam['id']
+        self.stop_flag = threading.Event()
+        self.proc = None
+
+    def cam(self):
+        return C.db().execute('SELECT * FROM cameras WHERE id=?', (self.cam_id,)).fetchone()
+
+    def build_cmd(self, cam, local=False):
+        main, sub = C.cam_urls(cam)
+        local = local or not sub or sub == main
+        clear_playlist(self.cam_id, 'sub')
+        snap = os.path.join(C.LIVE_DIR, 'live', self.cam_id, 'snapshot.jpg')
+        cmd = [C.FFMPEG, '-hide_banner', '-loglevel', 'warning', '-threads', '1', '-filter_threads', '1']
+        if local:
+            cmd += ['-nostdin', '-re', '-live_start_index', '-1', '-m3u8_hold_counters', '8',
+                    '-analyzeduration', '1000000', '-i', os.path.join(C.live_dir(self.cam_id, 'main'), 'index.m3u8')]
+        else:
+            cmd += C.input_args(sub)
+        cmd += ['-map', '0:v:0', '-vf', 'fps=%d,scale=%d:%d' % (FPS, W, H), '-pix_fmt', 'gray',
+                '-threads', '1', '-f', 'rawvideo', 'pipe:1']
+        cmd += ['-map', '0:v:0', '-vf', 'fps=1,scale=640:-2', '-q:v', '6',
+                '-threads', '1', '-f', 'image2', '-update', '1', '-atomic_writing', '1', '-y', snap]
+        if not local:
+            import json
+            streams = json.loads(C.setting('stream_meta_' + self.cam_id, '{}') or '{}') or {}
+            cmd += ['-map', '0:v:0', '-c:v', 'copy', '-an']
+            if (streams.get('sub') or {}).get('video_codec') in ('hevc', 'h265'):
+                cmd += ['-tag:v', 'hvc1']
+            cmd += hls_output(self.cam_id, 'sub')
+        return cmd
+
+    def run(self):
+        try:
+            self.supervise()
+        finally:
+            C.close_db()
+
+    def main_receiving(self, cam):
+        if not cam['url_sub']:
+            return False
+        sample = record_health.read(self.cam_id)
+        return (sample['state'] in ('starting','recording','streaming') and
+                sample['last_frame_ms'] >= sample['started_ms'] and
+                0 <= C.now_ms() - sample['last_frame_ms'] < 3000)
+
+    def supervise(self):
+        backoff = 2
+        retry_sub_at = 0
+        sub_backoff = 30
+        waiting = False
+        while not self.stop_flag.is_set():
+            cam = self.cam()
+            if not cam or not cam['enabled']:
+                break
+            # The recorder always gets the first camera session.
+            if not fresh_playlist(self.cam_id) and not self.main_receiving(cam):
+                if not waiting:
+                    C.set_worker_state(self.cam_id, self.role, 'waiting')
+                    waiting = True
+                self.stop_flag.wait(.25 if cam['url_sub'] else .5)
+                continue
+            waiting = False
+            started = time.monotonic()
+            try:
+                main, sub = C.cam_urls(cam)
+                separate = bool(sub and sub != main)
+                local = started < retry_sub_at or not separate
+                self.proc = C.spawn(self.build_cmd(cam, local), stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, bufsize=0)
+                C.set_worker_state(self.cam_id, self.role, 'starting')
+                self.detect_loop(retry_sub_at if separate and local else 0)
+                if self.stop_flag.is_set():
+                    break
+                if not local:
+                    if time.monotonic() - started > 60:
+                        sub_backoff = 30
+                    retry_sub_at = time.monotonic() + sub_backoff
+                    sub_backoff = min(sub_backoff * 2, 300)
+                    C.log(cam['name'], 'Substream disconnected, using local main video for motion', '', 'warn')
+                elif separate and time.monotonic() >= retry_sub_at:
+                    # A healthy fallback must not suppress the native grid stream forever.
+                    backoff = 2
+                    continue
+            except Exception as e:
+                C.log(cam['name'], 'Motion detection error (recording not affected)', type(e).__name__, 'warn')
+            finally:
+                end_process(self.proc)
+                if self.proc:
+                    self.proc.stdout.close()
+            if self.stop_flag.is_set():
+                break
+            C.set_worker_state(self.cam_id, self.role, 'reconnecting')
+            self.stop_flag.wait(backoff)
+            backoff = 2 if time.monotonic() - started > 60 else min(backoff * 2, 60)
+
+    def read_exact(self, n):
+        """A pipe read can return a partial frame; keep reading until we have one."""
+        buf = bytearray()
+        deadline = time.monotonic() + 15
+        while len(buf) < n and not self.stop_flag.is_set():
+            if time.monotonic() >= deadline:
+                C.log(self.cam_id, 'Motion frame timeout', '', 'warn')
+                return None
+            if not select.select([self.proc.stdout], [], [], .5)[0]:
+                continue
+            chunk = os.read(self.proc.stdout.fileno(), n - len(buf))
+            if not chunk:
+                return None
+            buf.extend(chunk)
+        return buf if len(buf) == n else None
+
+    def detect_loop(self, retry_sub_at=0):
+        size = W * H
+        bg = None
+        mask, mask_key = None, None
+        in_event = False
+        cand_since = None
+        last_motion = 0.0
+        peak = 0.0
+        event_start = 0
+        cooldown_until = 0.0
+        settings_checked = 0
+        previous, changed_at, static = None, time.monotonic(), False
+        cam = self.cam()
+        while not self.stop_flag.is_set():
+            buf = self.read_exact(size)
+            if buf is None:
+                break
+            now = time.time()
+            if now - settings_checked > 3:
+                cam = self.cam()
+                settings_checked = now
+                if not cam or not cam['enabled']:
+                    break
+                if retry_sub_at and time.monotonic() >= retry_sub_at and not in_event:
+                    break
+                key = (cam['zones'], cam['sensitivity'])
+                if key != mask_key:
+                    import json
+                    mask = zone_mask(json.loads(cam['zones'] or '[]'))
+                    mask_key = key
+            # A camera can repeat the same frame while its PTS advances.
+            # Report prolonged exact duplicates, never reboot a static scene.
+            if previous != buf:
+                changed_at = time.monotonic()
+                previous = buf
+            same = time.monotonic() - changed_at >= 120
+            if same != static:
+                static = same
+                C.set_worker_state(self.cam_id, self.role, 'static' if same else 'running')
+                C.log(cam['name'], 'Preview unchanged for two minutes' if same else
+                      'Preview frames changing again', '', 'warn' if same else 'info')
+            frame = np.frombuffer(buf, dtype=np.uint8).reshape(H, W).astype(np.float32)
+            if bg is None:
+                bg = frame.copy()
+                C.set_worker_state(self.cam_id, self.role, 'running', 'analysing %dx%d @ %d fps' % (W, H, FPS))
+                continue
+            if not cam['motion_enabled'] and not in_event:
+                bg = frame.copy()
+                cand_since = None
+                continue
+            diff = np.abs(frame - bg)
+            pix_thr, area_thr = thresholds(cam['sensitivity'])
+            changed = (diff > pix_thr) & mask
+            # 4x4 block vote: ignores single-pixel sensor noise
+            blocks = changed.reshape(H // 4, 4, W // 4, 4).sum(axis=(1, 3))
+            ratio = float((blocks >= 6).sum()) / blocks.size
+            moving = cam['motion_enabled'] and ratio > area_thr and now > cooldown_until
+            # adapt the background slowly, and much more slowly while something moves
+            bg += (frame - bg) * (0.01 if (moving or in_event) else 0.06)
+
+            if moving:
+                last_motion = now
+                peak = max(peak, ratio)
+                if cand_since is None:
+                    cand_since = now
+                elif not in_event and now - cand_since >= max(1, cam['min_duration']):
+                    in_event = True
+                    event_start = int((cand_since) * 1000)
+                    self.save_thumb(event_start)
+            else:
+                cand_since = None if not in_event else cand_since
+                if in_event and now - last_motion > END_GAP:
+                    self.close_event(cam, event_start, int(last_motion * 1000), peak)
+                    in_event, cand_since, peak = False, None, 0.0
+                    cooldown_until = now + max(0, cam['cooldown'])
+
+        if in_event and cam:
+            self.close_event(cam, event_start, int(last_motion * 1000), peak)
+
+    def save_thumb(self, start_ms):
+        self.pending_thumb = None
+        src = os.path.join(C.LIVE_DIR, 'live', self.cam_id, 'snapshot.jpg')
+        dst_dir = os.path.join(C.recording_root(), C.THUMB_DIRNAME, self.cam_id)
+        if not C.root_ok(dst_dir):
+            return
+        dst = os.path.join(dst_dir, '%d.jpg' % start_ms)
+        try:
+            if not os.path.isdir(C.recording_root()):
+                return
+            os.makedirs(dst_dir, exist_ok=True)
+            shutil.copyfile(src, dst)
+            self.pending_thumb = dst
+        except OSError:
+            self.pending_thumb = None
+
+    def close_event(self, cam, start_ms, end_ms, peak):
+        if end_ms - start_ms < 500:
+            return
+        thumb = getattr(self, 'pending_thumb', None)
+        C.db().execute('INSERT INTO events(cam, start_ms, end_ms, peak, thumb) VALUES (?,?,?,?,?)',
+                       (self.cam_id, start_ms, end_ms, round(peak, 4), thumb))
+        C.log(cam['name'], 'Motion · %.1f s' % ((end_ms - start_ms) / 1000),
+              'changed area %.1f%%' % (peak * 100))
+
+    def stop(self):
+        self.stop_flag.set()
+        if self.proc and self.proc.poll() is None:
+            self.proc.kill()
+        self.join(timeout=3)
+
+
+def main():
+    C.init_db()
+    stale = C.kill_stale(os.path.join(C.LIVE_DIR, 'live'), 'sub')
+    if stale:
+        C.log('motion', 'Cleaned up %d leftover ffmpeg processes' % stale)
+    C.log('motion', 'Motion service started', 'frame differencing · %dx%d @ %d fps' % (W, H, FPS))
+    workers = {}
+    config = {}
+    from . import update_client
+    update_client.ready()
+    while True:
+        cams = {r['id']: r for r in C.db().execute('SELECT * FROM cameras WHERE enabled=1')}
+        for cid, cam in cams.items():
+            revision = (C.setting('reconnect_' + cid), C.setting('sub_revision_' + cid))
+            if cid in workers and revision != config[cid]:
+                workers[cid].stop()
+                if workers[cid].is_alive() is True:
+                    continue
+                workers.pop(cid)
+            if cid not in workers or not workers[cid].is_alive():
+                config[cid] = revision
+                w = MotionWorker(cam)
+                workers[cid] = w
+                w.start()
+        for cid in list(workers):
+            if cid not in cams:
+                workers[cid].stop()
+                if workers[cid].is_alive() is True:
+                    continue
+                workers.pop(cid)
+                config.pop(cid, None)
+                C.set_worker_state(cid, 'motion', 'stopped')
+        time.sleep(2)

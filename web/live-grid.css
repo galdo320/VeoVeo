@@ -1,0 +1,126 @@
+/* Keep larger installations navigable without scaling every feed to a thumbnail. */
+.liveToolbar h1{white-space:nowrap}
+.cameraPager,.pageArrows{display:flex;align-items:center}
+.cameraPager{gap:8px;margin-left:auto}
+.pageArrows,#cameraPageSize{background:#181c23;border:1px solid #2d333f;border-radius:10px}
+.pageArrows{padding:2px}
+.pageArrows span{min-width:76px;text-align:center;font-size:12.5px;font-weight:550;font-variant-numeric:tabular-nums}
+.pageArrows .icon{height:31px;color:#c9d4e4}
+#cameraPageSize{font-size:12px;color:#c9d4e4;padding-inline:8px 4px}
+.liveToolbar .tools{flex-shrink:0}
+#grid.grid:has(.feed:nth-child(7)){gap:9px}
+.monitor:has(.feed:nth-child(7)){--row:13px;--tl:207px}
+.monitor:has(.feed:nth-child(7)) #timeline{padding-block:11px 14px}
+.monitor:has(.feed:nth-child(7)) .chart{margin-top:8px}
+#grid.grid:has(.feed:nth-child(3):last-child) .feed:last-child{grid-column:1/-1;width:calc((100% - 12px)/2);justify-self:center}
+@media(max-width:1120px){
+  .liveToolbar{gap:8px}
+  .liveToolbar .heading{gap:9px}
+  .cameraPager{gap:5px}
+  .pageArrows span{min-width:69px;font-size:12px}
+}
+@media(min-width:801px) and (max-width:980px){
+  .liveToolbar:has(.cameraPager) .tools .add{width:37px;padding:0}
+  .liveToolbar:has(.cameraPager) .tools .add span{display:none}
+}
+@media(max-width:800px){
+  .liveToolbar:has(.cameraPager){padding-block:10px;column-gap:7px}
+  .liveToolbar .heading{gap:8px}
+}
+@media(max-width:759px){
+  .liveToolbar:has(.cameraPager){display:grid;grid-template-columns:1fr auto;row-gap:7px}
+  .liveToolbar:has(.cameraPager) .tools{grid-column:2;grid-row:1}
+  .cameraPager{grid-column:1/-1;grid-row:2;justify-content:center;margin:0}
+  .pageArrows{width:100%;justify-content:space-between;padding:0 3px;border-radius:9px}
+  .pageArrows .icon{width:44px;height:36px}
+  .pageArrows span{font-size:13px}
+  #grid.grid:has(.feed:nth-child(3):last-child) .feed:last-child{width:calc((100% - 7px)/2)}
+}
+@media(max-width:650px){
+  .liveToolbar .heading{flex-direction:column;align-items:flex-start;gap:2px}
+  .liveToolbar .heading h1{font-size:19px}
+  .liveToolbar .heading .status{font-size:11px}
+  .liveToolbar .tools .btn,.liveToolbar .tools .add{height:37px;width:37px}
+  .liveToolbar .segment button{height:31px;width:33px}
+  .liveToolbar .tools select{height:37px}
+  .liveToolbar .tools:has(select){flex-shrink:1}
+  #grid .feed .glass{min-width:32px;min-height:30px}
+  #grid.focus .feed:not(:first-child) .feedTop{right:5px;top:4px}
+}
+@media(max-width:415px){
+  .liveToolbar .segment button{width:29px}
+  .liveToolbar .tools .btn,.liveToolbar .tools .add{width:33px}
+  .liveToolbar .heading h1{font-size:17px}
+}
+@media(max-width:359px){
+  .liveToolbar .heading h1{font-size:16px}
+  .liveToolbar .tools .btn,.liveToolbar .tools .add{width:30px}
+  .liveToolbar .tools select{max-width:34vw}
+}
+
+/* Let users change live quality even if a player has not decoded its first frame. */
+.recorderClock{font-size:12px;color:#b9c8dc;gap:10px;min-width:0}
+.recorderClock>span{display:flex;align-items:center;gap:7px;min-width:0;overflow-wrap:anywhere}
+.recorderClock time{font-variant-numeric:tabular-nums;color:#e0ebfa}
+.system:has(.recorderClock){gap:5px;padding-block:13px}
+.system:has(.recorderClock) .stats{margin-top:4px;padding-top:10px}
+.qualityPicker{position:relative;display:inline-flex;align-items:center;gap:4px;margin-left:auto;margin-right:7px;
+  color:white;background:#090f1dd9;border:1px solid #d8e6ff38;border-radius:9px;min-height:33px;
+  padding:5px 8px;pointer-events:auto;backdrop-filter:blur(9px)}
+.qualityPicker .viewQuality{margin:0;padding:0;font-size:12px;display:inline;background:none;white-space:nowrap}
+.qualityPicker:focus-within{outline:2px solid #84baff}
+select.liveQuality{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%;font-size:16px}
+.playerStatus{position:absolute;z-index:1;max-width:94%;display:flex;align-items:center;justify-content:center;
+  gap:6px;background:#060c18e8;border-radius:12px;border:1px solid #ffffff2a;padding:3px}
+.playerNotice,.playerAlternative{padding:8px 10px;color:#dce9ff;font-size:13px;white-space:normal;text-align:center}
+.playerAlternative{border-radius:9px;background:#205dc5;color:#fff;flex:none}
+.playerAlternative:hover{background:#2772e8}
+.media>img{object-fit:contain}
+.playerStatus button{pointer-events:auto;min-height:42px}
+.camInfo:has(.streamSettings)>.row{flex-wrap:wrap}
+@media(pointer:coarse){.qualityPicker{min-height:38px}}
+@container (width < 275px){
+ .qualityPicker{gap:1px;padding:2px 5px;min-height:29px;margin-right:3px}
+ .qualityPicker .viewQuality{font-size:10px;max-width:66px;text-overflow:ellipsis;overflow:hidden}
+ .playerNotice,.playerAlternative{font-size:10px;padding:4px}
+ .playerStatus button{min-height:32px}
+ .playerStatus{gap:0}
+ .feedTop:has(.qualityPicker) .rec{display:none}
+}
+@container (width < 132px){
+ .playerAlternative{display:none}
+ .qualityPicker .viewQuality{max-width:36px}
+ .qualityPicker{padding-inline:3px}
+}
+
+/* Expanded player stays in the document, including on iOS browsers. */
+html:has(.feed.enlarged),body:has(.feed.enlarged){overflow:hidden;overscroll-behavior:none}
+#grid .feed.enlarged{
+ position:fixed;inset:0;z-index:18;grid-area:auto;width:100%;height:100%;border-radius:0;
+ background:#030406;min-height:0;isolation:isolate;touch-action:none}
+.enlarged .feedAction{touch-action:none;cursor:zoom-in}
+.enlarged.zoomed .feedAction{cursor:grab}
+.enlarged.zoomed .feedAction:active{cursor:grabbing}
+.enlarged .media video,.enlarged .media>img,.enlarged .zoneFrame{transform:var(--camera-transform)}
+.enlarged .media>img{object-fit:contain}
+.enlarged .sampleFrame{transform:translate(-50%,-50%) var(--camera-transform);width:min(100cqw,177.68cqh)}
+#grid .feed.enlarged .feedTools,#grid .feed.enlarged .feedTools button,#grid .feed.enlarged .rec{display:flex}
+#grid .feed.enlarged .feedTop{top:max(12px,env(safe-area-inset-top));left:max(14px,env(safe-area-inset-left));right:max(14px,env(safe-area-inset-right))}
+#grid .feed.enlarged .feedBottom{bottom:max(14px,env(safe-area-inset-bottom));left:max(14px,env(safe-area-inset-left));right:max(14px,env(safe-area-inset-right))}
+.enlarged .feedBottom .icon,.enlarged .feedTop .glass,.zoomControls button{width:42px;height:42px}
+.zoomControls{display:flex;align-items:center;gap:3px;position:absolute;bottom:max(13px,env(safe-area-inset-bottom));
+ left:50%;transform:translateX(-50%);padding:3px 5px;border:1px solid #ffffff2b;background:#101623df;color:#fff;
+ backdrop-filter:blur(15px);border-radius:15px}
+.zoomControls .zoomReadout{font-size:13px;font-variant-numeric:tabular-nums;width:53px;border-radius:9px;color:#bfd9ff}
+.zoomControls button:hover{background:#ffffff16}
+.enlarged .feedName{max-width:calc(50% - 122px)}
+@media(max-width:670px){
+ .zoomControls{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 52px)}
+ .enlarged .feedName{max-width:calc(100% - 146px)}
+}
+@media(max-width:380px){
+ .dates>.icon{display:flex;width:24px}
+ .dates .dateBtn{padding-inline:5px;gap:3px}
+ .dates .dateBtn svg:last-of-type,.liveBtn .dot{display:none}
+ .range .icon{width:21px}
+}

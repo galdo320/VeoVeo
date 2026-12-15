@@ -1,0 +1,26 @@
+# Shared network namespace. Only the separate LAN relay receives published UDP.
+# Compose sets MTX_WEBRTCADDITIONALHOSTS to the published IPv4 address.
+logLevel: warn
+rtspAddress: 127.0.0.1:18554
+rtspTransports: [tcp]
+webrtcAddress: 127.0.0.1:18889
+webrtcLocalUDPAddress: 127.0.0.1:8189
+webrtcIPsFromInterfaces: false
+webrtcICEServers2: []
+rtmp: false
+srt: false
+hls: false
+moq: false
+api: false
+metrics: false
+pprof: false
+playback: false
+authInternalUsers:
+  - user: any
+    ips: [127.0.0.1]
+    permissions:
+      - action: publish
+      - action: read
+paths:
+  "~^veo_[0-9a-f]{24}$":
+    overridePublisher: false

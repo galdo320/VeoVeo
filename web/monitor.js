@@ -1,0 +1,256 @@
+'use strict';
+function cameraStatus(c) {
+  if(c.recording)return t('Recording','Grabando');
+  if(c.worker_state==='blocked'||state.storage?.available===false&&c.recording_enabled)return t('Storage unavailable','Almacenamiento no disponible');
+  if(c.status==='starting'||c.worker_state==='starting'&&c.status==='online')return t('Connecting','Conectando');
+  if(c.status==='offline')return t('Offline','Sin conexión');
+  if(c.status==='reconnecting'||c.worker_state==='reconnecting')return t('Reconnecting','Reconectando');
+  if(c.recording_enabled)return t('Recording interrupted','Grabación interrumpida');
+  return t('Online','En línea');
+}
+function alarmLabel(kind) {
+  return ({
+    offline:t('Camera offline','Cámara sin conexión'),
+    recording:t('Recording interrupted','Grabación interrumpida'),
+    repeated:t('Repeated reconnects','Reconexiones repetidas'),
+    storage:t('Check storage','Revisar almacenamiento')
+  })[kind]||'';
+}
+function refreshMonitor() {
+  const banner=$('#alarms'), alerts=state.alerts||[];
+  if(banner){
+    banner.hidden=!alerts.length;
+    const top=alerts[0];
+    if(top){
+      const label=alarmLabel(top.kind)+(top.cam?' · '+top.name:'')+' · '+timeOf(top.since_ms,true);
+      banner.innerHTML=icon('activity',16)+'<span>'+esc(label)+(alerts.length>1?' +'+(alerts.length-1):'')+'</span>'+icon('chevron-right',15);
+    }
+  }
+  const panel=$('#diagnostics');
+  if(panel&&modal.open)drawDiagnostics(panel);
+}
+function showAlarms(){
+  popup(t('Recorder alerts','Alertas del grabador'),'<div class="form">'+(state.alerts||[]).map(a=>
+    '<button class="btn" data-do="'+(a.cam?'diagnose:'+esc(a.cam):'nav:storage')+'">'+
+    esc(alarmLabel(a.kind)+(a.cam?' · '+a.name:'')+' · '+timeOf(a.since_ms,true))+'</button>').join('')+
+    pill('preferences',t('Alert settings','Ajustes de alertas'),'settings')+'</div>');
+}
+function openPreferences(){
+  const s=state.settings;
+  const toggle=(id,text)=>'<label class="row spread">'+text+'<input type="checkbox" name="'+id+'" '+(s[id]?'checked':'')+'></label>';
+  const zones=new Set([s.host_zone,s.display_zone,'UTC','America/Puerto_Rico',...(Intl.supportedValuesOf?.('timeZone')||[])]);
+  popup(t('Clock and alerts','Reloj y alertas'),`<form id="preferences" class="form">
+    <div class="recorderClock row spread"><span>${icon('clock-3',18)}${esc(recorderZone())}</span><time>${timeOf(now(),true)}</time></div>
+    <label>${t('Time format','Formato de hora')}<select name="time_format">${optionsHtml([['12','12 h · 2:30 PM'],['24','24 h · 14:30']],s.time_format||'24')}</select></label>
+    <label>${t('Time zone','Zona horaria')}<select name="display_zone">${optionsHtml([['',t('Automatic · NAS','Automática · NAS')+(s.host_zone?' · '+esc(s.host_zone):'')],...[...zones].filter(Boolean).sort().map(z=>[z,esc(z.replaceAll('_',' '))])],s.display_zone||'')}</select></label>
+    <p>${t('Applies to all viewers. Recording timestamps stay unchanged.','Se aplica a todos los usuarios. Las marcas de grabación se conservan.')}</p>
+    ${toggle('allow_fallback',t('Try another stream if manual quality fails','Probar otro flujo si falla la calidad manual'))}
+    <fieldset><legend>${t('Recorder alerts','Alertas del grabador')}</legend>
+    ${['recording','offline','repeated','storage'].map(k=>toggle('alert_'+k,alarmLabel(k))).join('')}
+    <label>${t('Alert after (seconds)','Alertar después de (segundos)')}<input name="alert_delay" type="number" required min="5" max="3600" value="${s.alert_delay||30}"></label></fieldset>
+    <p>${t('Alerts appear here and in the system log. Three reconnects within 10 minutes trigger the repeated reconnects alert.','Las alertas aparecen aquí y en el registro. Tres reconexiones en 10 minutos activan el aviso de reconexiones repetidas.')}</p>
+    <div class="actions">${pill('settings',t('Back','Atrás'))}<button class="btn primary">${t('Save changes','Guardar cambios')}</button></div>
+  </form>`);
+  $('#preferences').onsubmit=async e=>{
+    e.preventDefault();
+    const form=e.target, data=Object.fromEntries(new FormData(form));
+    for(const input of $$('input[type=checkbox]',form))data[input.name]=input.checked;
+    data.alert_delay=Number(data.alert_delay);
+    try{
+      state.settings=await api('settings',data,'PATCH');
+      modal.close();
+      if(ui.page==='live'&&$('#timeline')){timelineControls();paintTracks();}
+      await refresh(ui.page!=='live');
+      toast(saved());
+    }catch(err){toast(err.message);}
+  };
+}
+// Use current camera and player signals. A historical error alone never
+// changes the recorder's status or triggers a recording restart.
+function cameraAdvice(c,p,failure,audioTrack){
+  const notes=[], h=c.diagnostics||{}, storage=state.storage||{};
+  const age=ms=>ms?Math.max(0,(now()-ms)/1000):null;
+  const warn=(title,detail,kind='warn')=>notes.push({title,detail,kind});
+  const active=p?.ready&&!p.error;
+  const fresh=p?.frameAt!=null&&performance.now()-p.frameAt<4500;
+  const lastFailure=failure&&age(failure.stamp)<120;
+  const offline=['offline','reconnecting'].includes(c.status);
+  if(!c.enabled){
+    warn(t('Camera disabled','Cámara desactivada'),t('Open Camera settings and enable this camera.','Abre Ajustes de cámara y activa esta cámara.'));
+  }else if(offline){
+    warn(t('Connection interrupted','Conexión interrumpida'),
+      t('Check power and the network cable or Wi-Fi. If the address or login changed, open Change streams.',
+        'Revisa la corriente y el cable de red o wifi. Si cambió la dirección o el acceso, abre Cambiar flujos.'));
+  }else if(c.status==='starting'&&!active){
+    warn(t('Connecting to the camera','Conectando con la cámara'),
+      t('Waiting for the first video frame.','Esperando el primer cuadro de video.'),'info');
+  }
+  if(c.recording_enabled&&c.enabled){
+    if(!storage.available||c.worker_state==='blocked'||['blocked','stale'].includes(storage.status)){
+      warn(t('Recording storage unavailable','Almacenamiento no disponible'),
+        t('Open Storage and verify the recording volume is mounted, writable and has free space.',
+          'En Almacenamiento, verifica que el volumen esté montado y tenga espacio y permiso de escritura.'));
+    }else if(!offline&&c.status!=='starting'&&!c.recording){
+      warn(t('Recording interrupted','Grabación interrumpida'),
+        t('Check the recording folder and free space in Storage. If they are available, check the main stream in Cameras.',
+          'Revisa la carpeta y el espacio en Almacenamiento. Si están disponibles, verifica el flujo principal en Cámaras.'));
+    }else if(c.recording&&age(c.last_recording_ms)>Math.max(40,(state.settings.segment_seconds||60)*2.5)
+      &&age(h.started_ms)>Math.max(40,(state.settings.segment_seconds||60)*2.5)){
+      warn(t('New recordings are delayed','Nuevas grabaciones atrasadas'),
+        t('Check free space and the system log, then play the last two minutes to confirm the latest file.',
+          'Revisa el espacio y el registro del sistema. Reproduce los dos minutos más recientes para comprobar el último archivo.'));
+    }
+  }else if(c.enabled){
+    warn(t('Live view only','Solo vista en vivo'),t('Enable recording in Camera settings to keep new footage.',
+      'Activa la grabación en Ajustes de cámara si quieres conservar video nuevo.'),'info');
+  }
+  if(!offline&&p&&(p.error||(!document.hidden&&p.ready&&p.frameAt&&!fresh&&performance.now()-p.frameAt>9500))){
+    warn(t('Viewer stalled','Visor detenido'),(c.recording?t('Recording continues. ','La grabación sigue. '):'')+
+      t('Retry the player or choose a lighter live stream. This leaves recording quality unchanged.',
+        'Reintenta o elige un flujo más ligero en el visor. La calidad de grabación se mantiene.'));
+  }else if(active&&fresh&&lastFailure){
+    const rtc=failure.engine==='WebRTC';
+    warn(rtc?t('Playing on HLS','Reproduciendo por HLS'):t('Playback recovered','Reproducción recuperada'),
+      rtc?t('Check the local WebRTC bridge, UDP 8189 and the H.264 profile if you need lower latency.',
+        'Si necesitas menor demora, verifica el puente WebRTC local, UDP 8189 y el perfil H.264.'):
+      t('The player recovered automatically. If this repeats, try another live quality or check the connection.',
+        'El visor se recuperó automáticamente. Si vuelve a ocurrir, prueba otra calidad o revisa la conexión.'),'info');
+  }
+  if(c.enabled&&!offline){
+    if(!c.audio)warn(t('Camera audio is off','Audio desactivado'),
+      t('To include sound, enable audio in Camera settings. This also affects new recordings.',
+        'Para incluir sonido, activa el audio en Ajustes de cámara. Esto también afecta las nuevas grabaciones.'),'info');
+    else if(p&&p.quality!=='main')warn(t('Secondary stream','Flujo secundario'),
+      t('Choose Main in the quality menu for camera audio.','Elige Principal en el menú de calidad para escuchar la cámara.'),'info');
+    else if(active&&p.media.querySelector('.audioResume'))warn(t('Sound needs a tap','Toca para activar el sonido'),
+      t('Close this panel and tap Restore sound on the video.','Cierra este panel y toca Recuperar audio sobre el video.'),'info');
+    else if(active&&!audioTrack&&!c.audio_codec)warn(t('No audio track detected','No se detectó audio'),
+      t('Check the camera microphone, enable audio on its main stream and verify it under Change streams.',
+        'Revisa el micrófono, activa el audio del flujo principal y compruébalo en Cambiar flujos.'));
+    else if(active&&p.video.muted&&audioTrack)warn(t('Player muted','Visor silenciado'),
+      t('Tap the speaker on this camera to listen.','Toca el altavoz de esta cámara para escuchar.'),'info');
+  }
+  if(!notes.length&&active&&fresh&&c.recording)warn(t('Live video and recording active','Video en vivo y grabación activos'),
+    t('Recent video frames are reaching this viewer.','El visor está recibiendo video reciente.'),'ok');
+  return notes;
+}
+function adviceMarkup(notes){
+  if(!notes.length)return '';
+  return '<div class="advice">'+notes.map(n=>'<div class="adviceItem '+n.kind+'">'+
+    icon(n.kind==='ok'?'circle-check':n.kind==='warn'?'activity':'info',17)+
+    '<div><b>'+esc(n.title)+'</b><p>'+esc(n.detail)+'</p></div></div>').join('')+'</div>';
+}
+
+function openDiagnostics(id) {
+  popup(t('Diagnostics','Diagnóstico'),'<div class="form">'+cameraSelect('diagnosticCam',id,false)+'<section id="diagnostics"></section></div>',true);
+  $('#diagnosticCam').onchange=()=>drawDiagnostics($('#diagnostics'));
+  drawDiagnostics($('#diagnostics'));
+}
+function drawDiagnostics(panel) {
+  const c=cam($('#diagnosticCam').value);
+  if(!c)return;
+  const health=c.diagnostics||{},active=players.find(p=>p.c.id===c.id&&p.base===null);
+  const sample=recentFeed.get(c.id),last=active&&sample?.quality!==active.quality?null:sample;
+  const failure=liveFailures.get(c.id);
+  const delivery=active?.delivery||last?.delivery;
+  const playlist=c.playlists?.[delivery||active?.quality||last?.quality];
+  const chosen=liveProfiles(c).find(item=>item.id===(active?.quality||last?.quality));
+  const unit=(n,suffix)=>n&&isFinite(n)?Number(n).toLocaleString(locale(),{maximumFractionDigits:2})+' '+suffix:'—';
+  const age=stamp=>{
+    if(!stamp)return '—';
+    const sec=Math.max(0,Math.floor((now()-stamp)/1000));
+    return sec<60?sec+' s':Math.floor(sec/3600)+'h '+pad(Math.floor(sec/60)%60)+'m '+pad(sec%60)+'s';
+  };
+  const row=(a,b)=>'<div class="diagLine"><span>'+esc(a)+'</span><strong>'+esc(b)+'</strong></div>';
+  const rate=state.storage?.per_camera?.find(v=>v.id===c.id)?.bitrate;
+  const surface=active||last;
+  const when=active?.frameAt||last?.stamp;
+  const ranges=active?.video?.buffered;
+  const lag=ranges?.length?ranges.end(ranges.length-1)-active.video.currentTime:active?null:last?.buffer;
+  // Report only audio the browser actually observes, independently of the
+  // camera's configured codec. Muted players can still receive AAC segments.
+  const media=active?.video;
+  const audioTrack=active?.audioCodec||active?.audioAt||media?.audioTracks?.length||media?.webkitAudioDecodedByteCount;
+  const audioState=!media||active.error?'—':!audioTrack?
+    (active.quality!=='main'||!c.audio?t('Off','Desactivado'):t('No track detected','Sin pista detectada')):
+    [media.muted?t('Muted','Silenciado'):t('Enabled','Activado'),
+      /^mp4a[.]40[.]2$/i.test(active.audioCodec)?'AAC-LC':active.audioCodec].filter(Boolean).join(' · ');
+  const audioAhead=active?.audioEnd!=null&&!active.error?Math.max(0,active.audioEnd-media.currentTime):null;
+  panel.innerHTML=`<div class="diagHeader">${dot(c.recording?'green':'red')}${cameraStatus(c)}</div>
+    ${adviceMarkup(cameraAdvice(c,active,failure,audioTrack))}
+    <div class="diagCols"><section><h3>${t('Recorder','Grabador')}</h3>
+    ${row(t('Configured stream','Flujo configurado'),describeStream(c.streams?.main||c))}
+    ${row(t('Write rate','Tasa de escritura'),unit(health.bitrate_bps/1e6,'Mb/s'))}
+    ${row(t('Average bitrate','Bitrate promedio'),unit(rate/1e6,'Mb/s'))}
+    ${row(t('Frame rate','Cuadros por segundo'),unit(health.fps,'fps'))}
+    ${row(t('Last frame','Último cuadro'),age(health.last_frame_ms))}
+    ${row(t('Last write','Última escritura'),age(health.last_write_ms))}
+    ${row(t('Last complete fragment','Último fragmento completo'),age(health.last_validated_ms))}
+    ${row(t('Last indexed video','Último video indexado'),age(c.last_recording_ms))}
+    ${row(t('Connected for','Tiempo conectado'),age(health.started_ms))}
+    ${row(t('Reconnects','Reconexiones'),health.reconnects??'—')}
+    ${row(t('Last recorder error','Último error del grabador'),health.last_error||c.detail||'—')}
+    </section><section><h3>${t('Live view · This device','En vivo · Este dispositivo')}</h3>
+    ${row(t('Stream','Flujo'),chosen?describeStream(chosen):'—')}
+    ${row(t('Player','Reproductor'),surface?.engine||'—')}
+    ${row(t('Live format','Formato en vivo'),delivery==='rtc'?'WebRTC · H.264':delivery==='picture'?'MPEG-TS':delivery?'fMP4':'—')}
+    ${row(t('Audio','Audio'),audioState)}
+    ${audioAhead==null?'':row(t('Audio buffered','Audio en búfer'),audioAhead.toFixed(2)+' s')}
+    ${media?.webkitAudioDecodedByteCount>0?row(t('Decoded audio','Audio decodificado'),bytes(media.webkitAudioDecodedByteCount)):''}
+    ${delivery==='rtc'?row(t('Network round trip','Ida y vuelta de red'),active?.rttMs!=null?active.rttMs+' ms':'—')+
+      row(t('Average jitter buffer','Espera media en búfer'),active?.jitterMs!=null?active.jitterMs+' ms':'—'):`
+    ${row(t('Latest HLS segment','Último segmento HLS'),unit(playlist?.segment_s,'s'))}
+    ${row(t('Playlist age','Edad de la lista HLS'),playlist?.age_s!=null?playlist.age_s.toFixed(1)+' s':'—')}
+    ${row(t('HLS delay · estimate','Demora HLS · estimado'),active&&!active.ready?'—':unit(last?.latency,'ms'))}
+    ${row(t('Buffered ahead','Video en búfer'),Number.isFinite(lag)?Math.max(0,lag).toFixed(2)+' s':'—')}
+    `}
+    ${row(t('First frame','Primer cuadro'),unit(surface?.firstMs,'ms'))}
+    ${row(t('Last displayed frame','Último cuadro mostrado'),when?Math.max(0,(performance.now()-when)/1000).toFixed(1)+' s':'—')}
+    ${row(t('Retries','Reintentos'),surface?.attempt??'—')}
+    ${row(t('Recovery','Recuperación'),active?.error||health.state==='reconnecting'?t('Retrying','Reintentando'):t('Automatic','Automática'))}
+    ${row(t('Preview','Vista previa'),c.motion.worker==='static'?t('Unchanged for 2 min','Sin cambios por 2 min'):(active?.error?t('Stream unavailable','Flujo no disponible'):c.motion.worker||'—'))}
+    ${row(t('Last playback error','Último error de reproducción'),failure?[timeOf(failure.stamp,true),qualityName(failure.quality),failure.engine,failure.reason].filter(Boolean).join(' · '):'—')}
+    </section></div>
+    <p>${t('Buffer time measures video ready to play. It excludes delays inside the camera. Live measurements come from the latest view on this device.','El búfer indica el video listo para reproducir. Excluye la demora interna de la cámara. Las mediciones provienen de la última vista en este dispositivo.')}</p>`;
+}
+function findRecording(){
+  const when=ui.seek??now();
+  popup(t('Find recording','Buscar grabación'),`<form class="form" id="findRecording">
+    <label>${t('Camera','Cámara')}${cameraSelect('findCam',ui.primary,false)}</label>
+    <label>${esc(recorderZone())}<input name="stamp" type="datetime-local" step="1" required value="${recorderStamp(when)}" max="${recorderStamp(now())}"></label>
+    <output></output><div class="actions">${pill('nextVideo',t('Next recording','Próxima grabación'),'chevron-right')}
+    <button class="btn primary">${t('Go to time','Ir a la hora')}</button></div></form>`);
+  const form=$('#findRecording');
+  form.oninput=()=>{
+    const ts=recorderTime(form.stamp.value,when);
+    $('output',form).textContent=Number.isFinite(ts)?dayLabel(ts)+' · '+timeOf(ts,true):'—';
+  };
+  form.oninput();
+  form.onsubmit=e=>{
+    e.preventDefault();
+    const ts=recorderTime(form.stamp.value,when);
+    if(!Number.isFinite(ts))return toast(t('Choose a valid time','Elige una hora válida'));
+    ui.primary=form.findCam.value;
+    modal.close();goTo(ts);
+  };
+}
+async function nextRecording(){
+  const form=$('#findRecording');
+  const ts=recorderTime(form.stamp.value,ui.seek??now());
+  if(!Number.isFinite(ts))return;
+  const id=form.findCam.value;
+  const target=demo?Math.max(state.storage.oldest_ms,ts):(await api('next?'+new URLSearchParams({cam:id,start:ts}))).start_ms;
+  if(!target||target>=now()){
+    $('output',form).textContent=t('No later recording found','No se encontraron grabaciones posteriores');
+    return;
+  }
+  ui.primary=id;modal.close();goTo(target,true);
+}
+async function holdRecording(id){
+  const protect=!tracks[id]?.holds?.some(([a,b])=>a<=ui.seek&&ui.seek<b);
+  if(!protect&&!confirm(t('Remove protection from this segment?','¿Quitar la protección del segmento?')))return;
+  const result=await api('cameras/'+id+'/hold',{protected:protect,start_ms:ui.seek});
+  await updateTimeline();
+  toast((protect?t('Protected for 60 days','Protegido por 60 días'):t('Protection removed','Protección eliminada'))+
+    ' · '+timeOf(result.start_ms,true)+' – '+timeOf(result.end_ms,true));
+}

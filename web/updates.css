@@ -1,0 +1,31 @@
+#updates{gap:14px;overflow-wrap:anywhere}
+#updates p{font-size:13px;color:#bcc6d8}
+#updates .error:not(:empty){font-size:13px;padding:12px 14px;background:#f0787818;border-radius:10px}
+#updates .btn{height:auto;min-height:44px;white-space:normal;padding-block:8px}
+#updates .btn:not(.primary){border-color:#39414e}
+.updateBanner{display:flex;align-items:center;gap:13px;padding:15px;border-radius:13px;box-shadow:inset 0 0 0 1px #404e675e;background:linear-gradient(112deg,#223450,#1b2534)}
+.updateBanner>span{display:grid;place-items:center;flex:none;width:44px;height:44px;border-radius:12px;background:#70a5ff21;color:#95beff}
+.updateBanner strong,.updateBanner small{display:block}
+.updateBanner strong{font-size:16px;font-weight:620}
+.updateBanner small{font-size:12px;color:#c1cce0;margin-bottom:2px;font-variant-numeric:tabular-nums}
+.updateBanner.success{background:linear-gradient(112deg,#1c3d39,#1d2931)}
+.updateBanner.success>span{color:#7ee7c9;background:#46d7a11c}
+.updateBanner.problem{background:#27252d}
+.updateBanner.problem>span{color:#ffba9f;background:#f3946f1c}
+#updates details{border-top:1px solid #333b48;padding-top:6px}
+#updates summary{display:flex;align-items:center;gap:8px;min-height:42px;font-size:13px;color:#bfd2ef;cursor:pointer}
+#updates summary::-webkit-details-marker{display:none}
+#updates summary svg:last-child{margin-left:auto}
+#updates details[open] summary svg:last-child{transform:rotate(180deg)}
+.updateKey{padding:14px;background:#12161d;border:1px solid #323945;border-radius:11px}
+.updateKey small{display:block;font-size:12px;margin:10px 0 4px}
+.updateKey code{display:block;user-select:all;-webkit-user-select:all;font-size:13px;color:#c9deff}
+.updateConfirm{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.45fr);gap:9px}
+@media(max-width:380px){
+  #updates .updateBanner{padding:12px;gap:10px}
+  #updates .updateBanner strong{font-size:15px}
+  #updates .btn{padding-inline:7px}
+}
+
+#updates .updateTrack{display:flex;align-items:center;gap:10px;background:rgba(95,168,255,.10);border-radius:10px;padding:12px 14px;line-height:1.45;color:var(--text)}
+#updates .updateTrack svg{flex-shrink:0}

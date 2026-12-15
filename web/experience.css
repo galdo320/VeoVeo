@@ -1,0 +1,13 @@
+.transportSetting {padding:14px;background:#141c29;border:1px solid #28394f;border-radius:14px}
+.transportSetting select {width:100%}
+.transportSetting p {margin:8px 0 0;line-height:1.45}
+.feed[data-transport=rtc] .viewQuality:before {content:"RTC";font-size:9px;color:#7ff2d0;letter-spacing:.06em;margin-right:6px}
+@container (width < 345px){.feed[data-transport=rtc] .viewQuality:before{display:none}}
+.feed .audioResume{pointer-events:auto;position:absolute;z-index:8;bottom:58px;left:50%;transform:translateX(-50%);background:#0f1b2fed;color:#e6f1ff;border:1px solid #52759e;border-radius:24px;display:flex;align-items:center;gap:8px;padding:11px 15px;white-space:nowrap;font-size:13px}
+.advice {margin:12px 0 18px;display:grid;gap:8px}
+.adviceItem {background:#14222e;color:#e0ecf9;display:flex;align-items:flex-start;gap:12px;border-radius:12px;padding:13px 15px;line-height:1.4}
+.adviceItem.warn {background:#33261f;color:#ffd8af}
+.adviceItem.ok {background:#102924;color:#97f2d3}
+.adviceItem svg {flex-shrink:0;margin-top:2px}
+.adviceItem b{font-size:13px;font-weight:600}
+.adviceItem p{font-size:12px;color:inherit;line-height:1.45;margin:3px 0 0}

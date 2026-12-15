@@ -1,0 +1,66 @@
+/* Names and positions only. Opening the editor never requests more streams. */
+#layoutTools span{display:none}
+@media(min-width:1200px){
+ #layoutTools{width:auto;padding-inline:12px}
+ #layoutTools span{display:inline}
+}
+.layoutEditor{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.layoutEditor .link{font-size:13px;min-height:32px}
+.layoutEditor p{margin-top:-6px}
+#layoutSlots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;max-height:33dvh;overflow:auto;padding:3px}
+#layoutSlots button{background:#161a21;border:1px solid #343b48;border-radius:10px;min-height:50px;
+  justify-content:flex-start;padding:8px 10px;cursor:grab;font-size:13px;font-weight:530}
+#layoutSlots button.inView{background:#222c3d;border-color:#354a68}
+#layoutSlots button[aria-pressed=true]{background:#244577;border-color:var(--blue)}
+#layoutSlots .layoutGrip{flex:none;min-width:28px;line-height:28px;background:#0b111b73;border-radius:7px;font-size:12px;color:#a5c9ff;
+ touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+#layoutSlots .layoutSource .layoutGrip{color:#fff;background:var(--accent)}
+.layoutDragTag{position:fixed;z-index:1;pointer-events:none;max-width:min(70vw,250px);overflow:hidden;white-space:nowrap;
+ text-overflow:ellipsis;transform:translate(-50%,-100%);background:#215fc7;color:#fff;border:1px solid #8cb8ff;
+ padding:8px 14px;border-radius:10px;font-size:13px;font-weight:600;box-shadow:0 5px 16px #0006}
+#layoutSlots span,#layoutFavorites span{overflow-wrap:anywhere;text-align:left;white-space:normal}
+#layoutSlots i{width:12px;height:18px;margin-left:auto;flex:none;background:radial-gradient(#99a9c0 1px,transparent 1.7px) 0 0 / 6px 6px}
+#saveLayout{display:grid;gap:8px;border-top:1px solid #363e4b;padding-top:16px;font-weight:540}
+#saveLayout input{flex:1;background:#10141b}
+#layoutStatus{margin-top:-6px;font-size:12px}
+#layoutFavorites{display:grid;gap:8px}
+#layoutFavorites .row{background:#12161c;border-radius:12px;padding:3px;gap:0}
+#layoutFavorites button{min-height:44px;border-radius:9px;min-width:0}
+#layoutFavorites [data-load-layout]{flex:1;padding:7px 10px;font-weight:520;justify-content:flex-start}
+#layoutFavorites [data-load-layout] svg{color:var(--blue)}
+#layoutFavorites small{margin-left:auto;font-size:12px}
+#layoutFavorites .icon{width:44px}
+#layoutFavorites .icon:hover{color:#ff9d9d}
+#layoutFavorites [data-load-layout]:hover,#layoutSlots button:hover{background:#2b394e}
+#layoutSlots button.layoutTarget{background:#244577;border-color:var(--blue);box-shadow:inset 0 0 0 1px var(--blue)}
+.layoutEditor:has(+ .layoutDragTag)>p{visibility:hidden}
+.layoutSource{opacity:.68}
+#grid .layoutTarget{outline:3px solid var(--blue);outline-offset:-3px}
+#grid .enlarged .feedAction{-webkit-user-drag:none}
+/* Preserve centered third tile when CSS order differs from DOM order. */
+#grid.grid:has(.feed:nth-child(3):last-child):has(.layoutLast) .feed:last-child:not(.layoutLast){grid-column:auto;width:100%}
+#grid.grid:has(.feed:nth-child(3):last-child) .feed.layoutLast:not(.enlarged){grid-column:1/-1;width:calc((100% - 12px)/2);justify-self:center}
+@media(max-width:1050px){
+ .liveToolbar:has(.cameraPager) .tools .add{width:37px;padding:0}
+ .liveToolbar:has(.cameraPager) .tools .add span{display:none}
+}
+@media(max-width:759px){
+ #grid.grid:has(.feed:nth-child(3):last-child) .feed.layoutLast:not(.enlarged){width:calc((100% - 7px)/2)}
+}
+@media(max-width:650px){
+ #saveLayout input{font-size:16px}
+ #saveLayout .btn,#saveLayout input,.layoutEditor>.btn{height:44px}
+ #layoutSlots button{padding:6px;gap:6px}
+ #layoutSlots i{display:none}
+ #layoutFavorites [data-load-layout]{padding:6px;font-size:13px}
+ #layoutFavorites small{font-size:11px}
+ .liveToolbar .tools select#singleCam{flex:1;min-width:0}
+}
+@media(max-width:415px){
+ .liveToolbar .tools{gap:4px}
+}
+@media(any-pointer:coarse){
+ #layoutSlots button{padding:4px 6px 4px 4px;gap:7px;cursor:pointer}
+ #layoutSlots .layoutGrip{min-width:44px;line-height:44px;font-size:14px;cursor:grab}
+ #layoutSlots i{display:none}
+}

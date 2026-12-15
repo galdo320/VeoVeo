@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">
+<title>VeoVeo · Synology setup</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#090d13;color:#f5f7fd;font:15px/1.55 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif}
+main{max-width:990px;margin:auto;padding:28px 26px 60px}
+header,.brand,.badge{display:flex;align-items:center;gap:10px}
+header{justify-content:space-between;margin-bottom:52px}
+.brand{font-size:23px;font-weight:720;letter-spacing:-.9px}
+.badge{border:1px solid #263440;border-radius:30px;padding:5px 13px;color:#bdd0e5;font-size:13px}
+.badge:before{content:'';width:7px;height:7px;background:#51deb1;border-radius:50%}
+h1,h2,p{margin:0}
+h1{font-size:clamp(27px,4.5vw,40px);line-height:1.15;letter-spacing:-.048em}
+p,small,li{color:#b3c0d1}
+h1+p{margin:12px 0 28px;max-width:680px}
+.cols{display:grid;grid-template-columns:1.15fr 1fr;gap:22px}
+section,form{border-radius:19px;background:#111823;border:1px solid #253040;padding:26px;min-width:0}
+form{background:linear-gradient(155deg,#142034,#101722 70%)}
+h2{font-size:19px;letter-spacing:-.4px;margin-bottom:19px}
+label{display:block;font-weight:570;font-size:14px}
+input,select,button{font:inherit;border:1px solid #38475b;border-radius:10px;padding:12px;width:100%;min-height:47px;margin-top:6px}
+input,select{font-size:16px;color:#f4f8ff;background:#0b111a}
+input::placeholder{color:#8091a7}
+small{display:block;font-size:13px;margin-top:6px}
+.pair{display:grid;grid-template-columns:1.5fr 1fr;gap:14px;margin:19px 0 0}
+.pair label{position:relative;min-width:0}
+#mask{-webkit-appearance:none;appearance:none;display:block;height:51px;padding-right:32px}
+.pair label:first-child:after{content:'';position:absolute;right:16px;bottom:23px;pointer-events:none;
+ width:7px;height:7px;border:solid #bdd0e5;border-width:0 2px 2px 0;transform:rotate(45deg)}
+button{border:0;background:#2768ec;color:white;font-weight:620;cursor:pointer;margin:19px 0 6px}
+button:hover{background:#3279ff}
+:focus-visible{outline:3px solid #7cc5ff;outline-offset:3px}
+output{display:block;color:#8ec9ff;font-size:14px;margin-top:12px;overflow-wrap:anywhere}
+output.bad{color:#ffb2a9}
+ol{list-style:none;padding:0;counter-reset:n;margin:0}
+li{position:relative;padding-left:38px;counter-increment:n;font-size:14px}
+li+li{margin-top:19px}
+li:before{content:counter(n);position:absolute;left:0;top:0;display:grid;place-items:center;width:26px;height:26px;border-radius:50%;background:#1e3454;color:#91c9ff;font-weight:650}
+strong{color:#f4f7fe}
+code{color:#a8d5ff;font-size:.92em;overflow-wrap:anywhere}
+aside{padding-top:18px;border-top:1px solid #273342;margin-top:20px;font-size:14px;overflow-wrap:anywhere}
+aside a{color:#8ac9ff}
+footer{color:#96a9bf;margin-top:24px;font-size:13px}
+@media(max-width:725px){main{padding:18px 15px 40px}.cols{display:block}section,form{padding:19px;margin-bottom:16px}header{margin-bottom:32px}.badge{font-size:12px}}
+@media(max-width:445px),(min-width:726px) and (max-width:895px){.pair{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+<header><div class="brand"><img width="36" height="36" src="@@ICON@@" alt="">VeoVeo</div><span class="badge">Offline setup</span></header>
+<h1>Set up your Synology</h1>
+<p>Prepare a project for Container Manager. All settings stay in this browser. Your NAS creates a private setup code when it starts.</p>
+<div class="cols">
+<form id="project">
+<h2>Local network</h2>
+<label>NAS address<input id="host" inputmode="decimal" autocomplete="off" placeholder="192.168.1.20" required maxlength="15"></label>
+<small>In DSM, open Control Panel → Network → Network Interface. Use the IPv4 address of your active LAN.</small>
+<div class="pair">
+<label>Subnet mask<select id="mask"></select></label>
+<label>Web port<input id="port" type="number" min="1024" max="65535" value="8099" required></label>
+</div>
+<small>Match the subnet mask shown in DSM. WebRTC uses UDP 8189 on this address.</small>
+<output id="scope" aria-live="polite"></output>
+<button type="submit">Download docker-compose.yml</button>
+<small>Keep this project on a trusted LAN. Leave port forwarding off.</small>
+</form>
+<section>
+<h2>Install in DSM</h2>
+<ol>
+<li>Extract the <strong>Synology ZIP</strong> into a private folder. In File Station, find the folder containing <code>Dockerfile</code>.</li>
+<li>Open <strong>Container Manager → Project → Create</strong>. Name it <code>veoveo</code> and choose that folder.</li>
+<li>Choose <strong>Upload</strong> and select the file you just downloaded. Leave Web Station off. Build and start the project.</li>
+<li>Read <code>setup/VeoVeo-Setup.txt</code> in File Station. Use the code once to create your VeoVeo account.</li>
+</ol>
+<aside id="visit">Your local address will appear here.</aside>
+</section>
+</div>
+<footer>Already recording? Read MIGRATION.md in your kit before creating the project. Keep your original recordings and configuration separate.</footer>
+</main>
+<script>
+'use strict';
+const template = /*COMPOSE*/"";
+const get = id=>document.getElementById(id);
+const mask=n=>(0xffffffff << (32-n))>>>0;
+const ip=n=>[24,16,8,0].map(b=>(n>>>b)&255).join('.');
+for(let n=16;n<=30;n++)get('mask').add(new Option(ip(mask(n))+' /'+n,String(n),n===24,n===24));
+function values(){
+  const host=get('host').value.trim(), bits=Number(get('mask').value), port=Number(get('port').value);
+  const parts=host.split('.'),nums=parts.map(Number);
+  if(parts.length!==4||parts.some((v,i)=>!/^(0|[1-9][0-9]{0,2})$/.test(v)||nums[i]>255)||
+      !(nums[0]===10||nums[0]===192&&nums[1]===168||nums[0]===172&&nums[1]>=16&&nums[1]<=31))
+    throw Error('Enter the private IPv4 address of your NAS.');
+  if(!Number.isInteger(bits)||bits<16||bits>30)throw Error('Choose the subnet shown in DSM.');
+  const value=nums.reduce((a,b)=>a*256+b,0), base=(value&mask(bits))>>>0;
+  if(value===base||value===base+2**(32-bits)-1)throw Error('Choose the address of the NAS within this subnet.');
+  if(!Number.isInteger(port)||port<1024||port>65535)throw Error('Use a web port from 1024 to 65535.');
+  const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||'Etc/UTC';
+  return {host,lan:ip(base)+'/'+bits,port,zone:/^[A-Za-z0-9_+/.-]+$/.test(zone)?zone:'Etc/UTC'};
+}
+function draw(){
+  const scope=get('scope'),visit=get('visit');
+  visit.textContent='Your local address will appear here.';
+  try{
+    const data=values(),link=document.createElement('a');
+    scope.textContent='WebRTC clients · '+data.lan;
+    scope.className='';
+    link.href='http://'+data.host+':'+data.port+'/';link.textContent=link.href;
+    link.rel='noreferrer noopener';link.target='_blank';
+    visit.replaceChildren('After startup, open ',link);
+    return data;
+  }catch(error){scope.textContent=get('host').value?error.message:'';scope.className='bad'}
+}
+get('project').addEventListener('input',draw);
+get('project').onsubmit=event=>{
+  event.preventDefault();
+  const data=draw(); if(!data)return;
+  if(!template){get('scope').textContent='Open the generated setup page from the VeoVeo release.';return}
+  const yaml=template.replace(/@(HOST|LAN|PORT|ZONE)@/g,(_,k)=>data[k.toLowerCase()]);
+  const link=document.createElement('a');
+  link.download='docker-compose.yml';
+  link.href=URL.createObjectURL(new Blob([yaml],{type:'application/yaml'}));
+  document.body.append(link);link.click();link.remove();
+  setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+};
+</script>
+</body>
+</html>

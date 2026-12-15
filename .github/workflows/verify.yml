@@ -1,0 +1,71 @@
+name: Verify VeoVeo
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  recorder:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python -m pip install numpy==2.2.6 PyYAML
+      - name: Exercise the recorder and build all kits
+        run: |
+          python -B -m unittest discover -s testlab -q
+          python -B tools/release.py
+      - name: Switch signed builds and simulate a failed worker
+        env:
+          VEO_CHANNEL: preview
+        run: |
+          python -B -m testlab.update_lab
+          python -B -m testlab.update_lab --fail-worker
+
+  project:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start the project and check readiness
+        env:
+          VEO_CI_RUNNER: ${{ runner.environment }}
+        run: bash testlab/compose_smoke.sh
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run the launcher with a test Docker command
+        run: python -B testlab/windows_smoke.py
+
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run the launcher with a test Docker command
+        run: python3 -B -m unittest testlab.test_desktop

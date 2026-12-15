@@ -1,0 +1,25 @@
+#alarms{display:flex;gap:9px;align-items:center;justify-content:flex-start;width:100%;padding:9px var(--pad);background:#472a20;color:#ffdec0;font-size:13px;white-space:normal;text-align:left}
+#alarms span{overflow-wrap:anywhere}
+#alarms svg:last-child{margin-left:auto}
+#preferences fieldset{display:grid;gap:12px;min-width:0;padding:14px;border:1px solid #424a59;border-radius:12px;margin:0}
+#preferences legend{padding:0 5px;font-weight:600}
+#preferences select{max-width:100%}
+.diagCols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;margin-bottom:14px}
+.diagHeader{display:flex;gap:8px;align-items:center;font-weight:600}
+.diagCols h3{font-size:13px;color:#8cbbff}
+.diagLine{display:flex;align-items:center;font-size:12px;line-height:1.5;gap:12px;justify-content:space-between;padding-block:8px;border-bottom:1px solid #303743}
+.diagLine span{color:var(--low)}
+.diagLine strong{font-weight:540;max-width:57%;overflow-wrap:anywhere;text-align:right;font-variant-numeric:tabular-nums}
+.track i.noVideo{background:repeating-linear-gradient(125deg,#793634 0 2px,#481f21 2px 5px)}
+.track i.manualHold{background:#eabe52;height:3px;inset-block:auto 1px}
+.track i.mark{cursor:pointer}
+.rec .recSize{font-size:10px;color:#d2ddf0;letter-spacing:0}
+.rec span{max-width:22ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.searchTime{color:var(--blue)}
+#needle span{font-variant-numeric:tabular-nums;width:max-content;white-space:nowrap}
+.when small,.recorderClock time,.rec time{white-space:nowrap}
+#exportWhen,#findRecording output{color:#a5c9ff;font-variant-numeric:tabular-nums;font-size:13px}
+@container (width < 430px){.rec .recSize{display:none}.rec span{max-width:11ch}}
+@container (width < 275px){#grid .feed .feedTop:has(.qualityPicker) .rec:not(:empty){display:inline-flex;padding:4px;gap:0;font-size:0}#grid .feed .rec span{display:none}}
+@media(max-width:680px){.diagCols{grid-template-columns:1fr;gap:0}.dates{gap:1px}.dates .searchTime{display:flex;width:27px}.dates>.icon{min-width:0}}
+@media(max-width:400px){.dates .searchTime{width:22px}.dates{gap:0}.dates .dateBtn{gap:3px;padding-inline:5px}.dates .dateBtn svg:last-of-type{display:none}}
