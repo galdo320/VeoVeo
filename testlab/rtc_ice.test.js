@@ -10,6 +10,35 @@ const scripts = ['realtime.js','monitor.js'].map(name =>
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const answer = 'v=0\r\na=candidate:private-sdp 1 udp 1 192.0.2.9 8189 typ host\r\n';
 
+test('WebKit RTC presentation counter advances even with a zero media clock',()=>{
+  const ctx=vm.createContext({});
+  scripts[0].runInContext(ctx);
+  const p={delivery:'rtc'};
+  const sample=(presentedFrames,mediaTime=0)=>ctx.frameAdvanced(p,{mediaTime,presentedFrames});
+  assert.equal(sample(1),true);
+  assert.equal(sample(2),true);
+  assert.equal(sample(2),false);
+  assert.equal(sample(2,1),true);
+  assert.equal(sample(undefined,1),false);
+  assert.equal(sample(undefined,2),true);
+  p.delivery='picture';
+  assert.equal(sample(4,2),false);
+  assert.equal(sample(4,3),true);
+});
+
+test('a connected but undecodable direct feed may reuse a fresh preview only once',()=>{
+  const ctx=vm.createContext({});
+  scripts[0].runInContext(ctx);
+  const p={ready:false,recovery:{},ice:{source:'camera',state:'connected'},
+    videoPackets:50,decodedFrames:0,c:{live:{picture:true}}};
+  assert.equal(ctx.retryFromRecorder(p),true);
+  for(const patch of [{ready:true},{decodedFrames:1},{videoPackets:0},{c:{live:{}}},
+      {ice:{state:'failed',source:'camera'}},{ice:{state:'connected',source:'recorder'}},
+      {recovery:{recorderOnce:true}}]){
+    assert.equal(ctx.retryFromRecorder({...p,...patch}),false);
+  }
+});
+
 async function session({ok=true,result={},report,local=true}={}){
   const timers=new Map(), c={id:'gate',enabled:true,recording:true,motion:{},video_codec:'h264'};
   const players=[], liveFailures=new Map();

@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlparse
 from . import common as C, first_run
 from . import protection, storage, onboarding, update_client, monitor, bookmarks, record_health, preview, realtime
 
-VERSION = '0.8.2'
+VERSION = '0.8.3'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
 WEB_DIR = os.environ.get('NVR_WEB', os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'web'))

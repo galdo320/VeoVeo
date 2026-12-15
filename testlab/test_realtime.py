@@ -108,6 +108,18 @@ class RealtimeTests(unittest.TestCase):
         self.spawn.assert_called_once()
         self.assertNotIn('rtsp://lab.invalid/video', self.spawn.call_args.args[0])
 
+    def test_recorder_request_keeps_active_source_then_replaces_idle_camera(self):
+        request = dict(self.request, source='recorder')
+        first = self.post(self.path, self.request)[1]
+        second = self.post(self.path, request)[1]
+        self.assertEqual(second['source'], 'camera')
+        self.spawn.assert_called_once()
+        for viewer in (first, second):
+            self.assertEqual(self.post(self.path,dict(viewer=viewer['viewer'],action='close'))[0],200)
+        with patch.object(rt, 'fresh_playlist', return_value=True):
+            self.assertEqual(self.post(self.path, request)[1]['source'], 'recorder')
+        self.assertEqual(self.spawn.call_count, 2)
+
     def test_no_archive_fallback_or_retries(self):
         self.spawn.return_value.poll.return_value=1
         with patch.object(rt, 'fresh_playlist', return_value=False):

@@ -363,6 +363,22 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       rtcFailures.set(c.id,failure);
       for(const map of [rtcFailures,rtcBackoff,liveFailures])
         if(map.size>128)map.delete(map.keys().next().value);
+      if(retryFromRecorder(p)){
+        // Close this viewer before offering a new one. Keep the audio focus
+        // and the main profile. Other viewers keep their shared source.
+        recovery.recorderOnce=true;
+        rtcBackoff.delete(c.id);
+        p.error=true;
+        clearInterval(p.watch);
+        const retry=()=>replaceFeed(p,quality,recovery);
+        p.retry=setTimeout(retry,1500);
+        Promise.resolve(p.closePeer?.()).then(()=>{
+          if(p.dead)return;
+          clearTimeout(p.retry);
+          retry();
+        });
+        return;
+      }
       return replaceFeed(p,quality,recovery);
     }
     clearTimeout(p.checkReady);
@@ -432,7 +448,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   if(!historical&&video.requestVideoFrameCallback){
     const sample=(stamp,meta)=>{
       if(!active())return;
-      if(meta.mediaTime!==p.mediaTime){measuredFrame(stamp);p.mediaTime=meta.mediaTime;}
+      if(frameAdvanced(p,meta))measuredFrame(stamp);
       p.frameToken=video.requestVideoFrameCallback(sample);
     };
     p.frameToken=video.requestVideoFrameCallback(sample);

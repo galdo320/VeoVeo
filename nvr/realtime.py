@@ -204,6 +204,10 @@ def request(cid, session, data):
         if sum(len(s.viewers) for s in _pool.values()) >= MAX_VIEWERS:
             return 503, 'busy'
         src = _pool.get(cid)
+        # A browser can retry a direct feed immediately after closing its
+        # last viewer. Do not reuse that idle source for a recorder request.
+        if src and data.get('source') == 'recorder' and src.origin == 'camera' and not src.viewers:
+            src.done.set()
         if not src or src.done.is_set():
             if len(_pool)>=MAX_CAMERAS:
                 return 503, 'busy'

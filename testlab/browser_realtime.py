@@ -305,6 +305,14 @@ def main():
         assert page.evaluate('!players[0].video.muted')
         check_tone(page,'after restore')
         assert page.evaluate('originalToneVideo===players[0].video')
+        # Exercise the frame watchdog twice. A short test can miss WebKit
+        # switching to HLS ten seconds after its first RTC frame.
+        for _ in range(12):
+            page.wait_for_timeout(1200)
+            assert page.evaluate("""()=>{const p=players[0];
+              return p.video===originalToneVideo && p.ready && !p.video.muted &&
+                p.delivery==='rtc' && performance.now()-p.frameAt<1500}""")
+        check_tone(page,'sustained playback')
         assert relay.peers
         print('PASS relay active',len(relay.peers))
         page.wait_for_function('players[0].videoPackets>0 && players[0].audioPackets>0',timeout=10000)

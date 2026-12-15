@@ -2,6 +2,21 @@
 // Only the recorder knows camera addresses. This browser is a receive-only peer.
 const rtcBackoff=new Map();
 const rtcFailures=new Map();
+function frameAdvanced(p,meta){
+  // WebKit can report mediaTime = 0 for an entire live MediaStream.
+  // Count actual presentations, never a timer or inbound packet activity.
+  const presented=p.delivery==='rtc'&&Number.isFinite(meta.presentedFrames);
+  const advanced=meta.mediaTime!==p.mediaTime||
+    (presented&&meta.presentedFrames!==p.presentedFrames);
+  p.mediaTime=meta.mediaTime;
+  if(presented)p.presentedFrames=meta.presentedFrames;
+  return advanced;
+}
+function retryFromRecorder(p){
+  return !p.ready&&!p.recovery.recorderOnce&&p.ice?.source==='camera'&&
+    ['connected','completed'].includes(p.ice.state)&&p.videoPackets>0&&
+    p.decodedFrames===0&&!!p.c.live?.picture;
+}
 const rtcAvailable=()=>!demo&&state?.webrtc&&typeof RTCPeerConnection==='function';
 function rtcEligible(p){
   const c=p.c;
@@ -120,7 +135,7 @@ function openPeer(p,play,fail){
     pc.close();
     stream.getTracks().forEach(track=>track.stop());
     p.video.srcObject=null;
-    if(viewer)closeViewer(viewer);
+    if(viewer)return closeViewer(viewer);
   };
   pc.ontrack=({track})=>{
     if(closed)return;
