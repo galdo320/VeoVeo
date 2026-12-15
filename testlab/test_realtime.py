@@ -108,17 +108,86 @@ class RealtimeTests(unittest.TestCase):
         self.spawn.assert_called_once()
         self.assertNotIn('rtsp://lab.invalid/video', self.spawn.call_args.args[0])
 
-    def test_recorder_request_keeps_active_source_then_replaces_idle_camera(self):
+    def test_recorder_retry_keeps_other_live_viewers_and_reuses_each_feed(self):
         request = dict(self.request, source='recorder')
+        direct_browser = self.browser
         first = self.post(self.path, self.request)[1]
-        second = self.post(self.path, request)[1]
-        self.assertEqual(second['source'], 'camera')
-        self.spawn.assert_called_once()
-        for viewer in (first, second):
+        direct_path = self.exchange.call_args.args[1]
+        self.browser = {'user':'admin'}
+        with patch.object(rt, 'fresh_playlist', return_value=True) as fresh:
+            second = self.post(self.path, request)[1]
+            recorder_path = self.exchange.call_args.args[1]
+            third = self.post(self.path, request)[1]
+            self.assertEqual(self.exchange.call_args.args[1], recorder_path)
+        fresh.assert_called_once_with('lab','picture')
+        self.assertNotEqual(recorder_path, direct_path)
+        self.assertEqual([v['source'] for v in (first,second,third)], ['camera','recorder','recorder'])
+        self.assertNotEqual(second['viewer'], third['viewer'])
+        self.assertEqual(self.spawn.call_count, 2)
+        cmd = self.spawn.call_args.args[0]
+        self.assertIn('libopus', cmd)
+        self.assertEqual(cmd[cmd.index('-c:v')+1], 'copy')
+        self.assertTrue(cmd[cmd.index('-i')+1].endswith('/lab/picture/index.m3u8'))
+        self.assertNotIn('rtsp://lab.invalid/video', cmd)
+        self.assertEqual(self.post(self.path,dict(viewer=first['viewer'],action='close'))[0],404)
+        recorder_browser = self.browser
+        self.browser = direct_browser
+        fourth = self.post(self.path, self.request)[1]
+        self.assertEqual(fourth['source'], 'camera')
+        self.assertEqual(self.exchange.call_args.args[1], direct_path)
+        self.assertEqual(self.post(self.path,dict(viewer=second['viewer'],action='renew'))[0],404)
+        for viewer in (first, fourth):
+            self.assertEqual(self.post(self.path,dict(viewer=viewer['viewer'],action='renew'))[0],200)
             self.assertEqual(self.post(self.path,dict(viewer=viewer['viewer'],action='close'))[0],200)
+        self.assertEqual(rt._pool['lab'].origin, 'recorder')
+        self.assertEqual(self.post(self.path,self.request)[1]['source'], 'recorder')
+        self.assertEqual(self.exchange.call_args.args[1], recorder_path)
+        self.assertEqual(self.spawn.call_count, 2)
+        self.browser = recorder_browser
+        for viewer in (second, third):
+            self.assertEqual(self.post(self.path,dict(viewer=viewer['viewer'],action='renew'))[0],200)
+            self.assertEqual(self.post(self.path,dict(viewer=viewer['viewer'],action='close'))[0],200)
+
+    def test_unavailable_recorder_retry_never_returns_direct_feed(self):
+        first = self.post(self.path, self.request)[1]
+        with patch.object(rt, 'fresh_playlist', return_value=False):
+            result = self.post(self.path, dict(self.request, source='recorder'))
+        self.assertEqual(result, (503, {'ok':False,'code':'media_unavailable'}))
+        self.spawn.assert_called_once()
+        self.assertEqual(self.post(self.path,dict(viewer=first['viewer'],action='renew'))[0],200)
+
+    def test_closing_recorder_first_keeps_direct_process(self):
+        camera, preview = (Mock(**{'poll.return_value':None}) for _ in range(2))
+        self.spawn.side_effect = [camera, preview]
+        direct = self.post(self.path,self.request)[1]
         with patch.object(rt, 'fresh_playlist', return_value=True):
+            recorder = self.post(self.path,dict(self.request,source='recorder'))[1]
+        worker = rt._pool['lab','recorder']
+        self.assertEqual(self.post(self.path,dict(viewer=recorder['viewer'],action='close'))[0],200)
+        worker.join(timeout=2)
+        preview.terminate.assert_called_once()
+        camera.terminate.assert_not_called()
+        self.assertEqual(self.post(self.path,dict(viewer=direct['viewer'],action='renew'))[0],200)
+        self.assertEqual(self.post(self.path,self.request)[1]['source'], 'camera')
+        self.assertEqual(self.spawn.call_count, 2)
+
+    def test_parallel_publisher_respects_limit_then_replaces_idle_camera(self):
+        request = dict(self.request, source='recorder')
+        with patch.object(rt, 'MAX_CAMERAS', 1), patch.object(rt, 'fresh_playlist', return_value=True):
+            first = self.post(self.path, self.request)[1]
+            self.assertEqual(self.post(self.path, request)[1]['code'], 'busy')
+            self.spawn.assert_called_once()
+            self.assertEqual(self.post(self.path,dict(viewer=first['viewer'],action='close'))[0],200)
             self.assertEqual(self.post(self.path, request)[1]['source'], 'recorder')
         self.assertEqual(self.spawn.call_count, 2)
+
+    def test_stop_camera_ends_both_feeds(self):
+        direct = self.post(self.path,self.request)[1]
+        with patch.object(rt, 'fresh_playlist', return_value=True):
+            recorder = self.post(self.path,dict(self.request,source='recorder'))[1]
+        rt.stop_camera('lab')
+        for viewer in (direct, recorder):
+            self.assertEqual(self.post(self.path,dict(viewer=viewer['viewer'],action='renew'))[0],404)
 
     def test_no_archive_fallback_or_retries(self):
         self.spawn.return_value.poll.return_value=1

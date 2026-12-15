@@ -146,7 +146,7 @@ async function dispatch(el) {
       if(ui.seek===null)return fromLive(120,true);
       if(!ui.playing&&players.length&&players.every(p=>p.error||p.finished))return goTo(ui.seek,true);
       ui.playing=!ui.playing;players.forEach(syncPlayback);timelineControls();return paintTracks();
-    case 'skip':return ui.seek===null?fromLive(10,false):goTo(ui.seek+Number(id)*1000,ui.playing);
+    case 'skip':return ui.seek===null?fromLive(10):goTo(ui.seek+Number(id)*1000);
     case 'live':return goTo(null);
     case 'hour':return goTo((ui.seek??now())+Number(id)*ui.span);
     case 'speed':return dropdown(el,[.5,1,1.5,2,4].map(v=>['rate:'+v,v+'×','',v===ui.speed]));

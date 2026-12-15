@@ -13,9 +13,13 @@ function frameAdvanced(p,meta){
   return advanced;
 }
 function retryFromRecorder(p){
-  return !p.ready&&!p.recovery.recorderOnce&&p.ice?.source==='camera'&&
-    ['connected','completed'].includes(p.ice.state)&&p.videoPackets>0&&
-    p.decodedFrames===0&&!!p.c.live?.picture;
+  // This is called only on failure. A camera can stall long after decoding
+  // its first frames. A lease failure can also precede the next stats sample.
+  // The server checks freshness because the last /state may be out of date.
+  if(p.recovery.recorderOnce||p.ice?.source==='recorder')return false;
+  if(!p.c.live?.picture&&!p.c.recording)return false;
+  return p.ice?.source==='camera'||
+    ['source_unavailable','publisher_unavailable','media_unavailable'].includes(p.ice?.code);
 }
 const rtcAvailable=()=>!demo&&state?.webrtc&&typeof RTCPeerConnection==='function';
 function rtcEligible(p){
@@ -33,8 +37,8 @@ function transportSetting(){
   const hint=!state.webrtc?t('HLS is active. Check that the recorder is running the full VeoVeo project with WebRTC enabled.',
     'HLS activo. Comprueba que el proyecto de VeoVeo esté completo y tenga WebRTC activado.'):
     !enabled?t('This browser can use HLS.','Este navegador puede usar HLS.'):
-    t('WebRTC uses the main H.264 stream on your local network. HLS takes over if needed.',
-      'WebRTC usa el flujo H.264 principal en la red local. Si hace falta, cambia a HLS.');
+    t('WebRTC tries the main H.264 stream directly, then uses the recorder if the camera feed fails. HLS is the final fallback.',
+      'WebRTC intenta primero el flujo H.264 principal. Si falla, usa la señal del grabador y, como último recurso, HLS.');
   return '<div class="transportSetting"><label>'+label+'<select id="transport" '+(enabled?'':'disabled')+'>'+
     optionsHtml([['auto',t('Automatic · WebRTC first','Automático · Preferir WebRTC')],['hls',t('Standard · HLS','Estándar · HLS')]],
       !enabled||pref('transport')==='hls'?'hls':'auto')+'</select></label><p>'+hint+'</p></div>';
@@ -125,7 +129,7 @@ function openPeer(p,play,fail){
   p.closePeer=()=>{
     if(closed)return;
     iceState();
-    // live.js records the failure before replacing this player with HLS.
+    // Keep the reason for switching to the recorder or to HLS.
     const failure=rtcFailures.get(p.c.id);
     if(failure&&failure!==previous)failure.ice={...ice};
     closed=true;
@@ -169,6 +173,8 @@ function openPeer(p,play,fail){
     const result=await response.json();
     if(!response.ok){
       switch(result?.code){
+        case 'source_unavailable':
+          stage=t('WebRTC source unavailable','Fuente WebRTC no disponible');break;
         case 'publisher_unavailable':
           stage=t('WebRTC publisher unavailable','Emisor WebRTC no disponible');break;
         case 'media_unavailable':

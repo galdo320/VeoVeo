@@ -17,6 +17,8 @@ PUBLISH_PORT = 18554
 LEASE = 25
 MAX_CAMERAS = 9
 MAX_VIEWERS = 32
+# The default publisher lives at cid. While it still serves direct viewers,
+# a parallel recorder retry uses (cid, 'recorder') and counts toward the cap.
 _pool = {}
 _lock = threading.Lock()
 
@@ -85,9 +87,10 @@ def _publish(args, path, audio):
 
 class Source(threading.Thread):
     """Share a publisher and allow one startup recovery from the live preview."""
-    def __init__(self, row, preview=None):
+    def __init__(self, row, slot, preview=None):
         super().__init__(daemon=True)
         self.cid = row['id']
+        self.slot = slot
         self.path = 'veo_' + secrets.token_hex(12)
         self.viewers = {}
         self.audio = bool(row['audio'] and row['audio_codec'])
@@ -97,15 +100,28 @@ class Source(threading.Thread):
         cmd = _publish(preview, self.path, self.audio) if preview else _command(row, self.path)
         self.proc = C.spawn(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def retire(self):
+        # Under _lock. Preserve the remaining viewers, WHEP path and process
+        # when a parallel recorder feed becomes the only publisher.
+        self.done.set()
+        if _pool.get(self.slot) is self:
+            del _pool[self.slot]
+            if self.slot == self.cid:
+                other = _pool.pop((self.cid, 'recorder'), None)
+                if other:
+                    other.slot = self.cid
+                    _pool[self.cid] = other
+
     def publishing(self):
         # Called by the reaper and any concurrent viewers. Never replace a
         # working publisher, or restart one after it has served a viewer.
         with _lock:
-            if self.done.is_set() or not self.viewers or _pool.get(self.cid) is not self:
+            if self.done.is_set() or not self.viewers or _pool.get(self.slot) is not self:
+                self.retire()
                 return False
             if self.proc.poll() is None:
                 return True
-            if self.established or self.origin != 'camera':
+            if self.established or self.origin != 'camera' or (self.cid, 'recorder') in _pool:
                 return False
             args = _preview_input(self.cid)
             if not args:
@@ -133,9 +149,7 @@ class Source(threading.Thread):
                     _drop(uri)
         finally:
             with _lock:
-                self.done.set()
-                if _pool.get(self.cid) is self:
-                    del _pool[self.cid]
+                self.retire()
                 paths = [uri for _, _, uri in self.viewers.values()]
                 self.viewers.clear()
             end_process(self.proc)
@@ -173,7 +187,7 @@ def _renew(cid, key, session, release):
     if not isinstance(key, str):
         return False
     with _lock:
-        src = _pool.get(cid)
+        src = next((s for s in _pool.values() if s.cid == cid and key in s.viewers), None)
         viewer = src and src.viewers.get(key)
         if not viewer or viewer[0] is not session or src.done.is_set():
             return False
@@ -181,6 +195,8 @@ def _renew(cid, key, session, release):
             src.viewers[key] = (session, time.monotonic()+LEASE, viewer[2])
             return True
         del src.viewers[key]
+        if not src.viewers and (cid, 'recorder') in _pool:
+            src.retire()
     _drop(viewer[2])
     return release
 
@@ -203,24 +219,33 @@ def request(cid, session, data):
             return 409, 'unsupported'
         if sum(len(s.viewers) for s in _pool.values()) >= MAX_VIEWERS:
             return 503, 'busy'
+        recorder = data.get('source') == 'recorder'
+        slot = cid
         src = _pool.get(cid)
-        # A browser can retry a direct feed immediately after closing its
-        # last viewer. Do not reuse that idle source for a recorder request.
-        if src and data.get('source') == 'recorder' and src.origin == 'camera' and not src.viewers:
-            src.done.set()
+        if src and src.done.is_set():
+            src.retire()
+            src = _pool.get(cid)
+        if recorder and src and src.origin == 'camera':
+            # A stalled browser must never get the same direct publisher
+            # back. Leave it running only for the viewers still using it.
+            if src.viewers:
+                slot = (cid, 'recorder')
+            else:
+                src.retire()
+            src = _pool.get(slot)
         if not src or src.done.is_set():
-            if len(_pool)>=MAX_CAMERAS:
+            if sum(not s.done.is_set() for s in _pool.values()) >= MAX_CAMERAS:
                 return 503, 'busy'
             try:
                 preview = None
-                if data.get('source') == 'recorder':
+                if recorder:
                     preview = _preview_input(cid)
                     if not preview:
                         return 503, 'media_unavailable'
-                src = Source(row, preview)
+                src = Source(row, slot, preview)
             except (OSError, ValueError, subprocess.SubprocessError):
                 return 503, 'source_unavailable'
-            _pool[cid] = src
+            _pool[slot] = src
             src.start()
         src.viewers[key] = (session, time.monotonic()+LEASE, None)
     try:
@@ -235,8 +260,9 @@ def request(cid, session, data):
 
 def stop_camera(cid):
     with _lock:
-        if cid in _pool:
-            _pool[cid].done.set()
+        for src in _pool.values():
+            if src.cid == cid:
+                src.done.set()
 
 
 def logout(session):

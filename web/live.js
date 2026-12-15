@@ -295,7 +295,8 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       else updateQuality();
     };
   }
-  if(!historical&&quality!=='main'&&ui.sound===c.id)ui.sound='';
+  // Audio focus belongs to the camera, never to a tile position or a URL.
+  if(ui.sound===c.id&&(!c.audio||!c.audio_codec||(!historical&&quality!=='main')))ui.sound='';
   video.playsInline=true;
   video.defaultMuted=ui.sound!==c.id;
   setPlayerSound(p,ui.sound===c.id);
@@ -389,6 +390,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
         recovery.recorderOnce=true;
         rtcBackoff.delete(c.id);
         p.error=true;
+        indicator(t('Reconnecting via recorder…','Reconectando con el grabador…'));
         clearInterval(p.watch);
         const retry=()=>replaceFeed(p,quality,recovery);
         p.retry=setTimeout(retry,1500);
@@ -503,15 +505,23 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     if(continuation?.next&&!video.error){
       if(video.readyState>=2)video.dispatchEvent(new Event('loadeddata'));
     }else video.src=clip(c.id,p.base,windowMs);
+    // Use the seek gesture while it is still active. Waiting for loadeddata
+    // before an audible play() can lose the browser's user activation.
+    if(ui.playing&&ui.sound===c.id&&video.paused)playRecording(p);
     return;
   }
-  indicator(c.live.snapshot?t('Preview · Connecting…','Vista previa · Conectando…'):t('Connecting…','Conectando…'));
+  indicator(recovery.recorderOnce&&wantsRTC(p)?t('Connecting via recorder…','Conectando con el grabador…'):
+    c.live.snapshot?t('Preview · Connecting…','Vista previa · Conectando…'):t('Connecting…','Conectando…'));
   // Starting playback cannot depend on loadeddata. Some mobile players wait
   // for play() before fetching a first frame. Check progress after it too.
   const moving=()=>{
-    if(!active()||!video.videoWidth||video.paused||video.readyState<2||video.currentTime===position)return;
+    if(!active()||!video.videoWidth||video.paused||video.readyState<2)return;
     if(video.requestVideoFrameCallback&&!p.frameAt)return;
-    position=video.currentTime;
+    // A live MediaStream can keep a fixed currentTime on WebKit. A new
+    // presentation counts as progress even when the media clock stays at 0.
+    const next=p.delivery==='rtc'&&video.requestVideoFrameCallback?p.frameAt:video.currentTime;
+    if(next===position)return;
+    position=next;
     if(!video.requestVideoFrameCallback)measuredFrame(performance.now());
     progress=performance.now();
     if(!p.ready||blocked){
@@ -645,6 +655,16 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   }
 }
 const windowMs=45000;
+function playRecording(p){
+  p.video.play().catch(err=>{
+    // A fast seek, pause or disposal can reject the previous play promise.
+    // Only an actual autoplay refusal should ask the listener for another tap.
+    if(err.name!=='NotAllowedError'||p.dead||p.error||p.finished||!ui.playing||
+       ui.seek===null||ui.sound!==p.c.id||p.video.muted)return;
+    audioBlocked(p);
+    if(p.video.paused)playRecording(p);
+  });
+}
 function syncPlayback(p) {
   if(!p.ready||p.error||p.dead||p.finished||ui.seek===null)return;
   const v=p.video, goal=(ui.seek-p.base)/1000;
@@ -669,7 +689,7 @@ function syncPlayback(p) {
   }
   if(Math.abs(v.currentTime-goal)>.45) v.currentTime=Math.max(0,goal);
   v.playbackRate=ui.speed;
-  if(ui.playing && v.paused) v.play().catch(()=>{if(!p.dead) v.muted=true;});
+  if(ui.playing && v.paused)playRecording(p);
   else if(!ui.playing && !v.paused)v.pause();
 }
 function advanceWindow(p){
@@ -792,7 +812,7 @@ function toggleAudio(id) {
   });
 }
 const spans=[5*60000,15*60000,hour,6*hour,day];
-function fromLive(seconds,play){
+function fromLive(seconds,play=!!ui.sound){
   const segments=tracks[primary()?.id]?.segments;
   const last=segments?.[segments.length-1];
   let when=now()-seconds*1000;
@@ -850,26 +870,25 @@ function timelineControls() {
     if(!dragging)return;
     dragging=false;
     const stamp=markedTime && Math.abs(e.clientX-initialX)<4 ? markedTime : pick(e);
-    goTo(stamp>=now()-1000?null:stamp,false,true);
+    goTo(stamp>=now()-1000?null:stamp,undefined,true);
   };
   ruler.onpointercancel=()=>{dragging=false;};
   ruler.onkeydown=e=>{
     if(['ArrowLeft','ArrowRight'].includes(e.key)) {
       e.preventDefault();
       if(ui.seek===null){
-        if(e.key==='ArrowLeft')fromLive(10,false);
+        if(e.key==='ArrowLeft')fromLive(10);
       }else goTo(ui.seek+(e.key==='ArrowLeft'?-10000:10000));
       $('.ruler').focus();
     }
   };
   bindFilmstrip(ruler,pick);
 }
-function goTo(ms,play=false,retain=false) {
+function goTo(ms,play=ui.seek===null?!!ui.sound:ui.playing,retain=false) {
   ui.seek=ms===null||ms>=now()?null:Math.round(ms);
   ui.playing=ui.seek!==null&&play;
   ui.end=ui.seek===null?null:retain&&ui.seek>=anchor-ui.span&&ui.seek<=anchor?
     anchor:Math.min(now(),ui.seek+ui.span*.55);
-  ui.sound='';
   if(!$('#timeline'))return;
   $('h1').textContent=ui.seek===null?pages().live[0]:t('Playback','Reproducción');
   drawGrid(); timelineControls(); updateTimeline();

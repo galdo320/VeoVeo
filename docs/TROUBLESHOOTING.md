@@ -18,6 +18,8 @@ Select **Diagnostics → Check recording** from the camera menu. The report coun
 
 ## The tile shows a still picture or falls back to HLS
 
+The automatic player first tries a direct WebRTC feed. If it stops, the browser makes one WebRTC attempt using the recorder’s live preview. This avoids opening another camera connection. The relay can add delay. **Diagnostics → WebRTC · Current → Source** shows **Direct camera** or **Recorder relay**. A previous failure may remain visible even after playback recovers. If the recorder feed is missing or the second WebRTC attempt fails, VeoVeo uses HLS.
+
 1. Check the recording timeline and open a recent clip. A healthy recording can coexist with a failed live session.
 2. In the camera menu, check live format, resolution and connection status. Select the main H.264 stream for WebRTC. Enable **Automatic · WebRTC first** in settings.
 3. On Synology, compare the configured NAS address and mask with DSM. Use the same private subnet. Verify that **realtime** and **localmedia** are running and UDP 8189 is available there. On desktop open the loopback address on the recording computer.
@@ -25,7 +27,7 @@ Select **Diagnostics → Check recording** from the camera menu. The report coun
 
 ## The speaker is silent
 
-Confirm that the selected profile has an audio track and audio is enabled for the camera. Tap the speaker to allow playback in the browser. A browser can require another tap after the device sleeps. Test a saved clip to separate a camera issue from a live playback issue. WebRTC converts supported source audio to Opus. HLS compatibility depends on the track and browser.
+Confirm that the selected profile has an audio track and audio is enabled for the camera. Tap the speaker to allow playback in the browser. Skipping between clips keeps sound on for the same camera. Muting the tile keeps it silent across jumps. If your browser blocks playback after a jump or after the device wakes up, tap **Tap to restore sound** on that tile. Test a saved clip to separate a camera issue from a live playback issue. WebRTC converts supported source audio to Opus. HLS compatibility depends on the track and browser.
 
 ## Recording gaps or a full drive
 

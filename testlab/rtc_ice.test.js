@@ -26,15 +26,20 @@ test('WebKit RTC presentation counter advances even with a zero media clock',()=
   assert.equal(sample(4,3),true);
 });
 
-test('a connected but undecodable direct feed may reuse a fresh preview only once',()=>{
+test('a direct source can fail over once before or after the first frame',()=>{
   const ctx=vm.createContext({});
   scripts[0].runInContext(ctx);
   const p={ready:false,recovery:{},ice:{source:'camera',state:'connected'},
     videoPackets:50,decodedFrames:0,c:{live:{picture:true}}};
   assert.equal(ctx.retryFromRecorder(p),true);
-  for(const patch of [{ready:true},{decodedFrames:1},{videoPackets:0},{c:{live:{}}},
-      {ice:{state:'failed',source:'camera'}},{ice:{state:'connected',source:'recorder'}},
-      {recovery:{recorderOnce:true}}]){
+  for(const patch of [{ready:true,decodedFrames:2032},{decodedFrames:1},{videoPackets:0},
+      {ready:true,ice:{source:'camera',state:'disconnected'}},
+      {ice:{state:'failed',source:'camera'}},{ice:{code:'publisher_unavailable'}},
+      {ice:{code:'media_unavailable'}},{ice:{code:'source_unavailable'}}])
+    assert.equal(ctx.retryFromRecorder({...p,...patch}),true);
+  for(const patch of [{c:{live:{}}},{ice:{}},{ice:{code:'signaling_failed'}},
+      {ice:{state:'connected',source:'recorder'}},{ready:true,ice:{source:'recorder'}},
+      {recovery:{recorderOnce:true}},{ready:true,recovery:{recorderOnce:true}}]){
     assert.equal(ctx.retryFromRecorder({...p,...patch}),false);
   }
 });

@@ -325,7 +325,25 @@ def main():
         page.click('[data-do="close"]')
         pid=writer.proc.pid
         page.wait_for_function("players[0].c.live.picture",timeout=18000)
-        # Drop the RTC feed, leaving the original RTSP camera running.
+        if not reuse and os.getenv('VEO_TEST_FROZEN_PEER') == '1':
+            from testlab.browser_relay_recovery import check_frozen_peer
+            check_frozen_peer(page, writer, check_tone)
+            assert not errors, errors
+            return
+        if not reuse:
+            # Stop the direct publisher after sustained playback. The same
+            # camera must recover over WebRTC without a new user gesture.
+            assert page.evaluate("players[0].ice.source === 'camera'")
+            realtime.stop_camera('gate')
+            page.wait_for_function("""() => {
+                const p = players[0];
+                return p.ready && p.delivery==='rtc' && p.ice?.source==='recorder' &&
+                    p.video.videoHeight===1520 && !p.video.muted && p.audioPackets>0;
+            }""", timeout=28000)
+            check_tone(page,'automatic RTC from recorder')
+            assert writer.proc.pid == pid
+            print('PASS direct WebRTC → recorder WebRTC at 1520p with audio', flush=True)
+        # Only a failure of the recorder peer should now switch to HLS.
         realtime.stop_camera('gate')
         page.wait_for_function("players[0].ready && players[0].delivery==='picture'",timeout=22500)
         assert page.evaluate("players[0].video.videoHeight===1520 && !players[0].video.muted")
