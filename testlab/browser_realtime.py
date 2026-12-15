@@ -199,6 +199,21 @@ def main():
         writer.start()
         stack.callback(writer.stop)
         stack.callback(realtime.shutdown)
+        reuse = os.getenv('VEO_TEST_REUSE_PREVIEW')=='1'
+        if reuse:
+            for _ in range(120):
+                if record.fresh_playlist('gate','picture'):
+                    break
+                time.sleep(.1)
+            assert record.fresh_playlist('gate','picture')
+            # Only the second reader receives this unavailable local path.
+            # The recorder keeps its real stream and FFmpeg process.
+            command = realtime._command
+            def deny_second_reader(row, path):
+                cmd = command(row, path)
+                cmd[cmd.index('-i')+1] = url.replace('a'*24, 'b'*24)
+                return cmd
+            stack.enter_context(patch.object(realtime, '_command', deny_second_reader))
         web = start_server(stack,api.ThreadingHTTPServer((HOST,0),api.Handler))
         pw = stack.enter_context(sync_playwright())
         wk=os.getenv('VEOVEO_TEST_WEBKIT')=='1'
@@ -278,7 +293,12 @@ def main():
           return samples;
         }""")
         print('Generation to display, ms',len(delays),'samples · median',statistics.median(delays),'p95',sorted(delays)[37],flush=True)
-        assert statistics.median(delays)<1000 and sorted(delays)[37]<1000
+        if reuse:
+            # Completed TS fragments add delay. Keep the direct test's budget separate.
+            assert realtime._pool['gate'].origin == 'recorder'
+            assert max(delays) < 8500
+        else:
+            assert statistics.median(delays)<1000 and sorted(delays)[37]<1000
         assert page.evaluate("""()=>{const p=players[0];return p.ready&&!!enlarged&&!p.video.muted&&
           p.video.srcObject.getAudioTracks().some(t=>!t.muted&&t.readyState==='live')&&p.video.videoHeight===1520}""")
         page.click('[data-do="exitZoom"]')
@@ -315,7 +335,7 @@ def main():
         page.click('[data-do="more:gate"]')
         page.click('[data-do="diagnose:gate"]')
         assert 'WebRTC' in page.inner_text('#diagnostics')
-        page.click('#retryRTC')
+        page.click('#retryRecorderRTC' if reuse else '#retryRTC')
         page.wait_for_function("players[0]?.ready && players[0].delivery==='rtc'",timeout=14000)
         check_tone(page,'manual RTC retry')
         assert pid==writer.proc.pid and len(list(storage.rglob('*.mp4')))>=2

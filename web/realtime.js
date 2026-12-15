@@ -29,19 +29,43 @@ function openPeer(p,play,fail){
   const stream=new MediaStream(), path='cameras/'+p.c.id+'/webrtc';
   const abort=new AbortController();
   const audio=p.c.audio&&p.c.audio_codec;
+  const previous=rtcFailures.get(p.c.id);
+  const ice=p.ice={local:null,remote:null};
   let closed=false, timer, viewer, disconnected, checking=false, started=false, statsTimer;
   let stage=t('Could not create the WebRTC offer','No se pudo crear la oferta WebRTC');
   const closeViewer=key=>fetch('/api/'+path,{method:'POST',keepalive:true,
     headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'close',viewer:key})}).catch(()=>{});
   // Never expose SDP, peer addresses or exceptions in the diagnostics panel.
+  function iceState(){
+    if(closed)return;
+    ice.state=['new','checking','connected','completed','failed','disconnected','closed'].includes(pc.iceConnectionState)?pc.iceConnectionState:null;
+    ice.gathering=['new','gathering','complete'].includes(pc.iceGatheringState)?pc.iceGatheringState:null;
+    if(ice.gathering==='complete')ice.local??=0;
+  }
+  let gathered=0;
+  pc.onicecandidate=e=>{
+    if(!closed&&e.candidate?.candidate)ice.local=Math.max(ice.local||0,++gathered);
+  };
+  pc.onicegatheringstatechange=pc.oniceconnectionstatechange=iceState;
+  iceState();
   // An optional stats report must not block the next lease renewal.
   async function sample(){
     try{
       const stats=await pc.getStats();
       if(closed)return;
+      iceState();
+      let local=0,remote=0,pairs=0,requests=null,responses=null,selected=false;
       stats.forEach(v=>{
-        if(v.type==='candidate-pair'&&v.nominated&&v.currentRoundTripTime!=null)
-          p.rttMs=Math.round(v.currentRoundTripTime*1000);
+        if(v.type==='local-candidate')local++;
+        if(v.type==='remote-candidate')remote++;
+        if(v.type==='transport'&&v.selectedCandidatePairId)selected=true;
+        if(v.type==='candidate-pair'){
+          pairs++;
+          if(Number.isFinite(v.requestsSent))requests=(requests??0)+v.requestsSent;
+          if(Number.isFinite(v.responsesReceived))responses=(responses??0)+v.responsesReceived;
+          if(v.nominated&&v.state==='succeeded')selected=true;
+          if(v.nominated&&v.currentRoundTripTime!=null)p.rttMs=Math.round(v.currentRoundTripTime*1000);
+        }
         if(v.type!=='inbound-rtp')return;
         if((v.kind||v.mediaType)==='audio'){
           p.audioPackets=v.packetsReceived;
@@ -63,8 +87,13 @@ function openPeer(p,play,fail){
             p.jitterMs=Math.round(v.jitterBufferDelay*1000/v.jitterBufferEmittedCount);
         }
       });
+      if(local)ice.local=Math.max(ice.local||0,local);
+      if(remote)ice.remote=Math.max(ice.remote||0,remote);
+      if(pairs||selected)Object.assign(ice,{pairs,requests,responses,selected});
     }catch{/* Playback can continue even when statistics are unavailable. */}
   }
+  // A delayed offer may leave less than three seconds for the first stats poll.
+  const lateSample=setTimeout(()=>{if(!closed&&viewer&&!p.ready)sample();},8000);
   const deadline=setTimeout(()=>{
     if(closed)return;
     if(!p.ready){
@@ -80,7 +109,12 @@ function openPeer(p,play,fail){
   },8500);
   p.closePeer=()=>{
     if(closed)return;
+    iceState();
+    // live.js records the failure before replacing this player with HLS.
+    const failure=rtcFailures.get(p.c.id);
+    if(failure&&failure!==previous)failure.ice={...ice};
     closed=true;
+    clearTimeout(lateSample);
     clearTimeout(deadline);clearInterval(timer);clearTimeout(disconnected);clearTimeout(statsTimer);
     abort.abort();
     pc.close();
@@ -116,14 +150,29 @@ function openPeer(p,play,fail){
     if(closed)return;
     stage=t('Bridge unavailable','Puente no disponible');
     const response=await fetch('/api/'+path,{method:'POST',cache:'no-store',signal:abort.signal,
-      headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'offer',offer:pc.localDescription.sdp})});
-    if(!response.ok)throw Error('RTC');
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'offer',offer:pc.localDescription.sdp,source:p.recovery?.recorderOnce?'recorder':undefined})});
     const result=await response.json();
+    if(!response.ok){
+      switch(result?.code){
+        case 'publisher_unavailable':
+          stage=t('WebRTC publisher unavailable','Emisor WebRTC no disponible');break;
+        case 'media_unavailable':
+          stage=t('WebRTC media unavailable','Flujo WebRTC no disponible');break;
+        case 'signaling_failed':
+          stage=t('WebRTC signaling failed','Falló la señalización WebRTC');break;
+        default:throw Error('RTC');
+      }
+      ice.code=result.code;
+      throw Error('RTC');
+    }
     viewer=result.viewer;
     if(closed){closeViewer(viewer);return;}
+    if(result.source==='camera'||result.source==='recorder')ice.source=result.source;
     stage=t('Browser rejected the media format','El navegador rechazó el formato multimedia');
     await pc.setRemoteDescription({type:'answer',sdp:result.answer});
     if(closed)return;
+    ice.remote=(result.answer.match(/^a=candidate:/gm)||[]).length;
+    iceState();
     statsTimer=setTimeout(()=>{if(!closed)sample();},3000);
     const check=async()=>{
       if(closed||checking)return;

@@ -1,0 +1,124 @@
+'use strict';
+// Receive-only diagnostics. No camera, browser or network required.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
+const vm = require('node:vm');
+const scripts = ['realtime.js','monitor.js'].map(name =>
+  new vm.Script(readFileSync(join(__dirname,'../web',name),'utf8'),{filename:name}));
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const answer = 'v=0\r\na=candidate:private-sdp 1 udp 1 192.0.2.9 8189 typ host\r\n';
+
+async function session({ok=true,result={},report,local=true}={}){
+  const timers=new Map(), c={id:'gate',enabled:true,recording:true,motion:{},video_codec:'h264'};
+  const players=[], liveFailures=new Map();
+  class Peer {
+    iceGatheringState='complete';
+    iceConnectionState='checking';
+    constructor(){ctx.peer=this;}
+    addTransceiver(){}
+    async createOffer(){return {sdp:'private-offer'};}
+    async setLocalDescription(offer){
+      this.localDescription=offer;
+      if(local)this.onicecandidate({candidate:{candidate:'private-local'}});
+      this.onicecandidate({candidate:null});
+    }
+    async setRemoteDescription(){}
+    async getStats(){if(!report)throw Error('unavailable');return report;}
+    close(){this.iceConnectionState='closed';this.oniceconnectionstatechange();}
+  }
+  const ctx=vm.createContext({
+    AbortController,RTCPeerConnection:Peer,MediaStream:class {getTracks(){return [];}},
+    setTimeout:(fn,ms)=>{timers.set(ms,fn);return ms;},clearTimeout:ms=>timers.delete(ms),
+    setInterval(){},clearInterval(){},performance:{now:()=>9000},now:()=>9000,
+    fetch:async()=>({ok,json:async()=>({viewer:'private-viewer',answer,...result})}),
+    t:en=>en,esc:String,cam:()=>c,players,liveFailures,recentFeed:new Map(),
+    demo:false,pref:()=>null,state:{webrtc:true,settings:{},storage:{available:true}},
+    document:{hidden:false},$:()=>({}),liveProfiles:()=>[],describeStream:()=>'',dot:()=>'',
+    icon:()=>'',timeOf:()=>'',qualityName:()=>'',locale:()=>'en',
+  });
+  for(const script of scripts)script.runInContext(ctx);
+  const failures=vm.runInContext('rtcFailures',ctx);
+  const start=async()=>{
+    const p={c,base:null,quality:'main',delivery:'rtc',engine:'WebRTC',video:{}};
+    players[0]=p;
+    ctx.openPeer(p,()=>{},reason=>{
+      // Mirror live.js fallback order. The next HLS player has no peer.
+      const failure={engine:'WebRTC',reason,stamp:8999};
+      failures.set(c.id,failure);
+      liveFailures.set(c.id,failure);
+      p.closePeer();
+      players[0]={...p,ice:undefined,delivery:'picture',engine:'Native HLS',ready:true,frameAt:8900};
+    });
+    await flush();
+    return p;
+  };
+  const panel=()=>{const el={};ctx.drawDiagnostics(el);return el.innerHTML;};
+  const tick=async ms=>{timers.get(ms)();await flush();};
+  return {ctx,start,p:await start(),panel,tick,failure:()=>failures.get(c.id)};
+}
+
+test('ICE counts survive HLS, without retaining addresses, candidate IDs or SDP',async()=>{
+  const report=new Map([
+    ['local',{type:'local-candidate',address:'192.0.2.12'}],
+    ['remote',{type:'remote-candidate',address:'192.0.2.9'}],
+    ['pair',{type:'candidate-pair',requestsSent:4,responsesReceived:0,localCandidateId:'private-id'}],
+    ['other',{type:'candidate-pair',requestsSent:3,responsesReceived:0}],
+  ]);
+  const s=await session({report,result:{source:'recorder'}});
+  await s.tick(3000);
+  assert.match(s.panel(),/WebRTC · Current.*Recorder relay.*1 \/ 1.*2 · No.*7 \/ 0/);
+  await s.tick(8500);
+  const old=s.failure().ice;
+  assert.equal(old.state,'checking');
+  assert.match(s.panel(),/No ICE replies.*Native HLS.*WebRTC · Last failure.*Recorder relay.*7 \/ 0/s);
+  assert.doesNotMatch(JSON.stringify(old)+s.panel(),/192\.0\.2|private-|candidate:/);
+  s.ctx.t=(_,es)=>es;
+  assert.match(s.panel(),/No hubo respuesta ICE.*Retransmisión del grabador/s);
+  const next=await s.start();
+  next.closePeer();
+  assert.equal(s.failure().ice,old);
+});
+
+test('selected ICE pair from transport, late stats and a direct camera',async()=>{
+  const report=new Map([
+    ['pair',{type:'candidate-pair',requestsSent:4,responsesReceived:3}],
+    ['transport',{type:'transport',selectedCandidatePairId:'private-id'}],
+  ]);
+  const s=await session({report,result:{source:'camera'}});
+  s.ctx.peer.iceConnectionState='connected';
+  s.ctx.peer.oniceconnectionstatechange();
+  await s.tick(8000);
+  assert.match(s.panel(),/Direct camera.*connected · complete.*1 · Yes.*4 \/ 3/);
+  assert.doesNotMatch(s.panel(),/private-id/);
+  s.p.closePeer();
+  assert.equal(s.failure(),undefined);
+});
+
+test('unavailable stats and older responses do not invent paths or packet counts',async()=>{
+  const s=await session({local:false});
+  await s.tick(3000);
+  await s.tick(8500);
+  assert.match(s.panel(),/No local candidate reported.*0 \/ 1.*ICE requests \/ replies.*— \/ —/s);
+  assert.doesNotMatch(s.panel(),/Recorder relay|Direct camera|No ICE replies/);
+  const empty=await session({result:{answer:'v=0',source:'private-other'}});
+  await empty.tick(8500);
+  assert.match(empty.panel(),/offered no network path/);
+  assert.doesNotMatch(empty.panel(),/private-other|Direct camera|Recorder relay/);
+});
+
+test('only fixed bridge codes are shown on offer failure',async()=>{
+  for(const code of ['publisher_unavailable','media_unavailable','signaling_failed','private-error','__proto__']){
+    const s=await session({ok:false,result:{code,error:'private-detail',source:'camera'}});
+    assert.doesNotMatch(s.panel(),/private-|Direct camera|__proto__/);
+    if(code.startsWith('private')||code==='__proto__'){
+      assert.equal(s.failure().reason,'Bridge unavailable');
+      assert.equal(s.failure().ice.code,undefined);
+    }else{
+      assert.equal(s.failure().ice.code,code);
+      assert.match(s.panel(),new RegExp(code));
+      assert.match(s.failure().reason,/WebRTC/);
+    }
+  }
+});

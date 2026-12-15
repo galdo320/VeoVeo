@@ -65,6 +65,40 @@ function openPreferences(){
     }catch(err){toast(err.message);}
   };
 }
+function rtcAdvice(ice){
+  if(ice?.code==='publisher_unavailable')return t('Check the main stream and try WebRTC via the recorder when its live preview is ready.',
+    'Comprueba el flujo principal y prueba WebRTC con el grabador cuando esté lista la vista previa.');
+  if(ice?.code==='media_unavailable')return t('Verify the main H.264 stream and camera audio under Change streams, then retry WebRTC.',
+    'Verifica el flujo H.264 principal y el audio de la cámara en Cambiar flujos y vuelve a intentar WebRTC.');
+  if(ice?.code==='signaling_failed')return t('Check that the recorder can reach its WebRTC bridge, then retry WebRTC.',
+    'Comprueba la conexión del grabador con su puente WebRTC y vuelve a intentar WebRTC.');
+  if(ice?.remote!=null&&!ice.selected&&!['connected','completed'].includes(ice.state)){
+    if(!ice.remote)return t('The bridge offered no network path. Check its LAN address in the recorder settings.',
+      'El puente no ofreció una ruta de red. Verifica su dirección local en la configuración del grabador.');
+    if(ice.requests>0&&ice.responses===0)return t('No ICE replies. Check that this device is on the recorder’s LAN and that UDP 8189 is allowed there.',
+      'No hubo respuesta ICE. Comprueba que el dispositivo esté en la red local del grabador y que se permita UDP 8189 allí.');
+    if(ice.responses>0)return t('The bridge replied but no path was selected. Retry WebRTC in another browser on the same LAN.',
+      'El puente respondió pero no se seleccionó una ruta. Prueba WebRTC en otro navegador de la misma red local.');
+    if(ice.local===0)return t('No local candidate reported. Check this browser’s local network access, then retry WebRTC.',
+      'El navegador no informó candidatos locales. Verifica su acceso a la red local y vuelve a intentar WebRTC.');
+  }
+  return t('Check the local WebRTC bridge, UDP 8189 and the H.264 profile if you need lower latency.',
+    'Si necesitas menor demora, verifica el puente WebRTC local, UDP 8189 y el perfil H.264.');
+}
+function rtcRows(ice,row,previous=false){
+  if(!ice)return '';
+  const source=ice.source==='recorder'?t('Recorder relay','Retransmisión del grabador'):
+    ice.source==='camera'?t('Direct camera','Cámara directa'):'';
+  const counts=(a,b)=>(a??'—')+' / '+(b??'—');
+  return '<h3>'+(previous?t('WebRTC · Last failure','WebRTC · Último fallo'):t('WebRTC · Current','WebRTC · Actual'))+'</h3>'+
+    (source?row(t('Source','Origen'),source):'')+
+    (ice.code?row(t('Bridge error','Error del puente'),ice.code):'')+
+    row(t('ICE state · Gathering','Estado ICE · Recopilación'),[ice.state||'—',ice.gathering||'—'].join(' · '))+
+    row(t('Candidates · Local / remote','Candidatos · Locales / remotos'),counts(ice.local,ice.remote))+
+    row(t('ICE pairs · Selected','Pares ICE · Seleccionado'),(ice.pairs??'—')+' · '+
+      (ice.selected==null?'—':ice.selected?t('Yes','Sí'):'No'))+
+    row(t('ICE requests / replies','Solicitudes / respuestas ICE'),counts(ice.requests,ice.responses));
+}
 // Use current camera and player signals. A historical error alone never
 // changes the recorder's status or triggers a recording restart.
 function cameraAdvice(c,p,failure,audioTrack){
@@ -111,8 +145,7 @@ function cameraAdvice(c,p,failure,audioTrack){
   }else if(active&&fresh&&lastFailure){
     const rtc=failure.engine==='WebRTC';
     warn(rtc?t('Playing on HLS','Reproduciendo por HLS'):t('Playback recovered','Reproducción recuperada'),
-      rtc?t('Check the local WebRTC bridge, UDP 8189 and the H.264 profile if you need lower latency.',
-        'Si necesitas menor demora, verifica el puente WebRTC local, UDP 8189 y el perfil H.264.'):
+      rtc?rtcAdvice(failure.ice):
       t('The player recovered automatically. If this repeats, try another live quality or check the connection.',
         'El visor se recuperó automáticamente. Si vuelve a ocurrir, prueba otra calidad o revisa la conexión.'),'info');
   }
@@ -144,14 +177,18 @@ function adviceMarkup(notes){
 function openDiagnostics(id) {
   popup(t('Diagnostics','Diagnóstico'),'<div class="form">'+cameraSelect('diagnosticCam',id,false)+
     '<button type="button" class="btn" hidden id="retryRTC">'+icon('refresh-cw')+
-    t('Retry WebRTC','Reintentar WebRTC')+'</button><section id="diagnostics"></section></div>',true);
-  $('#retryRTC').onclick=()=>{
+    t('Retry WebRTC','Reintentar WebRTC')+'</button>'+
+    '<button type="button" class="btn" hidden id="retryRecorderRTC">'+icon('refresh-cw')+
+    t('Try WebRTC via recorder','Probar WebRTC con el grabador')+'</button><section id="diagnostics"></section></div>',true);
+  const retry=viaRecorder=>{
     const current=players.find(p=>p.c.id===$('#diagnosticCam').value);
     if(!current||current.delivery==='rtc'||!rtcEligible(current))return;
     rtcBackoff.delete(current.c.id);
     modal.close();
-    replaceFeed(current,'main');
+    replaceFeed(current,'main',viaRecorder?{passes:{},tries:0,holdUntil:0,recorderOnce:true}:undefined);
   };
+  $('#retryRTC').onclick=()=>retry(false);
+  $('#retryRecorderRTC').onclick=()=>retry(true);
   $('#diagnosticCam').onchange=()=>drawDiagnostics($('#diagnostics'));
   drawDiagnostics($('#diagnostics'));
 }
@@ -163,6 +200,7 @@ function drawDiagnostics(panel) {
   const failure=liveFailures.get(c.id);
   const rtcFailure=rtcFailures.get(c.id);
   $('#retryRTC').hidden=!(active&&active.delivery!=='rtc'&&rtcEligible(active));
+  $('#retryRecorderRTC').hidden=$('#retryRTC').hidden||!c.live?.picture||!rtcFailure;
   const delivery=active?.delivery||last?.delivery;
   const playlist=c.playlists?.[delivery||active?.quality||last?.quality];
   const chosen=liveProfiles(c).find(item=>item.id===(active?.quality||last?.quality));
@@ -228,6 +266,8 @@ function drawDiagnostics(panel) {
     ${row(t('Preview','Vista previa'),c.motion.worker==='static'?t('Unchanged for 2 min','Sin cambios por 2 min'):(active?.error?t('Stream unavailable','Flujo no disponible'):c.motion.worker||'—'))}
     ${row(t('Last playback error','Último error de reproducción'),failure?[timeOf(failure.stamp,true),qualityName(failure.quality),failure.engine,failure.reason].filter(Boolean).join(' · '):'—')}
     ${rtcFailure&&rtcFailure!==failure?row(t('Last WebRTC error','Último error de WebRTC'),timeOf(rtcFailure.stamp,true)+' · '+rtcFailure.reason):''}
+    ${rtcRows(active?.ice,row)}
+    ${rtcRows(rtcFailure?.ice,row,true)}
     </section></div>
     <p>${t('Buffer time measures video ready to play. It excludes delays inside the camera. Live measurements come from the latest view on this device.','El búfer indica el video listo para reproducir. Excluye la demora interna de la cámara. Las mediciones provienen de la última vista en este dispositivo.')}</p>`;
 }

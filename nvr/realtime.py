@@ -10,7 +10,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import common as C
-from .record import end_process
+from .record import end_process, fresh_playlist
 
 SIGNAL_PORT = 18889
 PUBLISH_PORT = 18554
@@ -58,9 +58,23 @@ def _command(row, path):
     source, _ = C.cam_urls(row)
     if not source.startswith(('rtsp://', 'rtsps://')):
         raise ValueError('No RTSP source')
-    cmd = [C.FFMPEG, '-hide_banner','-loglevel','error'] + C.input_args(source)
+    return _publish(C.input_args(source), path, row['audio'] and row['audio_codec'])
+
+
+def _preview_input(cid):
+    # The recorder atomically publishes this rolling playlist and its TS
+    # fragments in RAM. Never read an archive or an address from the viewer.
+    if not C.SAFE_ID.fullmatch(cid) or not fresh_playlist(cid, 'picture'):
+        return None
+    path = os.path.join(C.live_dir(cid, 'picture'), 'index.m3u8')
+    return ['-nostdin', '-protocol_whitelist', 'file', '-analyzeduration', '2500000',
+            '-probesize', '4096000', '-live_start_index', '-1', '-re', '-f', 'hls', '-i', path]
+
+
+def _publish(args, path, audio):
+    cmd = [C.FFMPEG, '-hide_banner', '-loglevel', 'error'] + args
     cmd += ['-map','0:v:0','-c:v','copy']
-    if row['audio'] and row['audio_codec']:
+    if audio:
         cmd += ['-map','0:a:0?', '-c:a','libopus','-ar','48000','-ac','2','-b:a','64k',
                 '-application','lowdelay','-frame_duration','20']
     else:
@@ -70,18 +84,43 @@ def _command(row, path):
 
 
 class Source(threading.Thread):
-    """One extra camera reader per watched main stream, shared by all tabs."""
-    def __init__(self, row):
+    """Share a publisher and allow one startup recovery from the live preview."""
+    def __init__(self, row, preview=None):
         super().__init__(daemon=True)
         self.cid = row['id']
         self.path = 'veo_' + secrets.token_hex(12)
         self.viewers = {}
+        self.audio = bool(row['audio'] and row['audio_codec'])
+        self.origin = 'recorder' if preview else 'camera'
+        self.established = False
         self.done = threading.Event()
-        self.proc = C.spawn(_command(row, self.path), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cmd = _publish(preview, self.path, self.audio) if preview else _command(row, self.path)
+        self.proc = C.spawn(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def publishing(self):
+        # Called by the reaper and any concurrent viewers. Never replace a
+        # working publisher, or restart one after it has served a viewer.
+        with _lock:
+            if self.done.is_set() or not self.viewers or _pool.get(self.cid) is not self:
+                return False
+            if self.proc.poll() is None:
+                return True
+            if self.established or self.origin != 'camera':
+                return False
+            args = _preview_input(self.cid)
+            if not args:
+                return False
+            self.origin = 'recorder'
+            try:
+                self.proc = C.spawn(_publish(args, self.path, self.audio),
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return False
+            return self.proc.poll() is None
 
     def run(self):
         try:
-            while not self.done.wait(.5) and self.proc.poll() is None:
+            while not self.done.wait(.5) and self.publishing():
                 old = []
                 with _lock:
                     for key, (_, end, uri) in list(self.viewers.items()):
@@ -106,13 +145,15 @@ class Source(threading.Thread):
     def connect(self, key, offer):
         path = '/' + self.path + '/whep'
         deadline = time.monotonic()+5
-        while time.monotonic()<deadline and not self.done.is_set() and self.proc.poll() is None:
+        while time.monotonic()<deadline:
+            if not self.publishing():
+                return 'publisher_unavailable'
             status, location, answer = _exchange('POST', path, offer)
             if status in (404, 503):
                 self.done.wait(.18)
                 continue
             if status != 201 or not answer.startswith(b'v=0') or len(answer)>65536:
-                break
+                return 'signaling_failed'
             # MediaMTX versions return a relative or absolute resource path.
             uri = urlsplit(location).path
             if not re.fullmatch(re.escape(path)+r'/[a-zA-Z0-9_-]{8,128}', uri):
@@ -121,10 +162,11 @@ class Source(threading.Thread):
                 if key in self.viewers and not self.done.is_set():
                     session, _, _ = self.viewers[key]
                     self.viewers[key] = (session, time.monotonic()+LEASE, uri)
-                    return {'ok': True, 'answer': answer.decode(), 'viewer': key}
+                    self.established = True
+                    return {'ok': True, 'answer': answer.decode(), 'viewer': key, 'source': self.origin}
             _drop(uri)
             break
-        return None
+        return 'media_unavailable'
 
 
 def _renew(cid, key, session, release):
@@ -166,7 +208,12 @@ def request(cid, session, data):
             if len(_pool)>=MAX_CAMERAS:
                 return 503, 'busy'
             try:
-                src = Source(row)
+                preview = None
+                if data.get('source') == 'recorder':
+                    preview = _preview_input(cid)
+                    if not preview:
+                        return 503, 'media_unavailable'
+                src = Source(row, preview)
             except (OSError, ValueError, subprocess.SubprocessError):
                 return 503, 'source_unavailable'
             _pool[cid] = src
@@ -174,12 +221,12 @@ def request(cid, session, data):
         src.viewers[key] = (session, time.monotonic()+LEASE, None)
     try:
         result = src.connect(key, offer)
-        if result:
+        if isinstance(result, dict):
             return 200, result
     except (OSError, ValueError, HTTPException):
-        pass
+        result = 'bridge_unavailable'
     _renew(cid, key, session, True)
-    return 503, 'bridge_unavailable'
+    return 503, result
 
 
 def stop_camera(cid):

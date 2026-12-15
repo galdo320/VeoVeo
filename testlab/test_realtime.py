@@ -1,6 +1,6 @@
 """Media relay contract with no network access."""
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from nvr import api, common as C, realtime as rt
 from testlab import test_api
 
@@ -54,7 +54,8 @@ class RealtimeTests(unittest.TestCase):
         a=self.post(self.path,self.request)[1]
         b=self.post(self.path,self.request)[1]
         self.assertNotEqual(a['viewer'],b['viewer'])
-        self.assertEqual(set(a),{'ok','viewer','answer'})
+        self.assertEqual(set(a),{'ok','viewer','answer','source'})
+        self.assertEqual(a['source'], 'camera')
         self.spawn.assert_called_once()
         cmd=self.spawn.call_args.args[0]
         self.assertIn('copy',cmd)
@@ -79,6 +80,53 @@ class RealtimeTests(unittest.TestCase):
     def test_gateway_unavailable(self):
         self.exchange.side_effect=ConnectionRefusedError()
         self.assertEqual(self.post(self.path,self.request),(503,{'ok':False,'code':'bridge_unavailable'}))
+
+    def test_reuse_fresh_recorder_preview_after_camera_refuses_second_reader(self):
+        self.spawn.side_effect = [Mock(**{'poll.return_value':1}), Mock(**{'poll.return_value':None})]
+        with patch.object(rt, 'fresh_playlist', return_value=True) as available:
+            a = self.post(self.path, self.request)[1]
+            b = self.post(self.path, self.request)[1]
+        self.assertEqual(a['source'], 'recorder')
+        self.assertEqual(b['source'], 'recorder')
+        self.assertNotEqual(a['viewer'], b['viewer'])
+        available.assert_called_once_with('lab','picture')
+        self.assertEqual(self.spawn.call_count, 2)
+        cmd = self.spawn.call_args.args[0]
+        self.assertIn('libopus', cmd)
+        self.assertEqual(cmd[cmd.index('-c:v')+1], 'copy')
+        self.assertEqual(cmd[cmd.index('-protocol_whitelist')+1], 'file')
+        self.assertTrue(cmd[cmd.index('-i')+1].endswith('/lab/picture/index.m3u8'))
+        self.assertNotIn('rtsp://lab.invalid/video',cmd)
+
+    def test_manual_recorder_retry_never_opens_another_camera_reader(self):
+        request = dict(self.request, source='recorder')
+        with patch.object(rt, 'fresh_playlist', return_value=False):
+            self.assertEqual(self.post(self.path,request)[1]['code'], 'media_unavailable')
+        self.spawn.assert_not_called()
+        with patch.object(rt, 'fresh_playlist', return_value=True):
+            self.assertEqual(self.post(self.path,request)[1]['source'], 'recorder')
+        self.spawn.assert_called_once()
+        self.assertNotIn('rtsp://lab.invalid/video', self.spawn.call_args.args[0])
+
+    def test_no_archive_fallback_or_retries(self):
+        self.spawn.return_value.poll.return_value=1
+        with patch.object(rt, 'fresh_playlist', return_value=False):
+            self.assertEqual(self.post(self.path,self.request)[1]['code'], 'publisher_unavailable')
+        self.spawn.assert_called_once()
+        self.exchange.assert_not_called()
+
+    def test_one_retry_only_and_respect_audio_off(self):
+        self.db.execute('UPDATE cameras SET audio=0')
+        self.spawn.return_value.poll.return_value=1
+        with patch.object(rt, 'fresh_playlist', return_value=True):
+            self.assertEqual(self.post(self.path,self.request)[1]['code'], 'publisher_unavailable')
+        self.assertEqual(self.spawn.call_count, 2)
+        self.assertIn('-an',self.spawn.call_args.args[0])
+        self.assertNotIn('libopus',self.spawn.call_args.args[0])
+
+    def test_signaling_error_is_categorical(self):
+        self.exchange.side_effect=lambda *_:(400,'',b'private upstream details')
+        self.assertEqual(self.post(self.path,self.request),(503,{'ok':False,'code':'signaling_failed'}))
 
     def test_close_and_release(self):
         key=self.post(self.path,self.request)[1]['viewer']
