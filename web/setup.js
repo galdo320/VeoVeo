@@ -56,7 +56,8 @@ function addCamera(existing=null) {
     for(const btn of $$('.sources button',root))btn.setAttribute('aria-pressed',String(key===btn.dataset.source));
   };
   const manual=()=>{tab('rtsp');sourceForm(null,existing?.host||'',existing?.streams?.source==='aqara'?'aqara':'rtsp');};
-  $('[data-source=discover]',root).onclick=search;
+  const showList=()=>available.length?showDevices():search();
+  $('[data-source=discover]',root).onclick=showList;
   $('[data-source=rtsp]',root).onclick=manual;
 
   async function search(){
@@ -132,6 +133,7 @@ function addCamera(existing=null) {
       `<div class="setupEmpty">${icon('cctv',32)}<b>${t('No cameras found','No se encontraron cámaras')}</b>
         <p>${error||t('Check that the cameras and recorder share a local network and that discovery is enabled.','Comprueba que el grabador y las cámaras estén en la misma red local y que la detección esté activa.')}</p></div>`}
       <div class="manualLink"><button type="button" class="link">${icon('plus',16)}${t('Connect with a stream URL','Conectar con un enlace de video')}</button></div>`;
+    offerRefresh();
     $('#searchAgain',root).onclick=search;
     const items=$$('[data-device]',root);
     for(const item of items)item.onclick=()=>sourceForm(available[Number(item.dataset.device)]);
@@ -142,6 +144,29 @@ function addCamera(existing=null) {
       $('#noMatches',root).hidden=items.some(item=>!item.hidden);
     };
     $('.manualLink button',root).onclick=manual;
+  }
+
+  // Refresh saved profiles without sending credentials or edits from the form.
+  function offerRefresh(){
+    const streams=existing?.streams;
+    if(!(streams?.can_refresh ?? (streams?.source==='aqara'&&(streams.profiles?.length||0)<4)))return;
+    pane.insertAdjacentHTML('afterbegin',`<div class="row spread selectedDevice"><div class="deviceText">
+      <strong>${camName(existing)}</strong><small>${esc(existing.host)}</small></div>
+      <button type="button" class="link" id="findMore">${icon('refresh-cw',15)}${t('Refresh streams','Actualizar flujos')}</button></div>
+      <p id="findMoreResult" role="status">${t('Check available streams with the saved login. Recording stays on its current stream.','Consulta los flujos disponibles con la cuenta guardada. La grabación sigue con el flujo actual.')}</p>`);
+    const button=$('#findMore',root),result=$('#findMoreResult',root);
+    button.onclick=async()=>{
+      button.disabled=true;
+      result.textContent=t('Checking available streams…','Comprobando flujos disponibles…');
+      try{
+        const response=await api('cameras/'+existing.id+'/refresh-profiles',{});
+        if(!active()||!pane.contains(button))return;
+        result.textContent=t('Live streams available','Flujos disponibles en vivo')+' · '+response.count+
+          (response.missed?t(' · Unavailable',' · No disponibles')+' · '+response.missed:'');
+        await refresh(true);
+      }catch(error){result.textContent=setupError(error);}
+      finally{button.disabled=false;}
+    };
   }
 
   function sourceForm(device,host='',mode=device?.source||'rtsp'){
@@ -156,11 +181,6 @@ function addCamera(existing=null) {
     const selected=device?`<div class="row spread selectedDevice"><div class="deviceText"><strong>${esc(deviceName(device))}</strong><small>${esc(device.host)} · ${aqara?'RTSP':mode.toUpperCase()}</small></div>
       <button type="button" class="link" id="changeDevice">${t('Change','Cambiar')}</button></div>`:'';
     const protocol=choices.length>1?`<label>${t('Connection','Conexión')}<select id="connectionType">${optionsHtml(choices,mode)}</select></label>`:'';
-    const canRefresh=aqara&&!device&&existing?.streams?.source==='aqara'&&(existing.streams.profiles?.length||0)<4;
-    const findMore=canRefresh?`<div class="row spread selectedDevice"><div class="deviceText">
-      <strong>${camName(existing)}</strong><small>${esc(existing.host)}</small></div>
-      <button type="button" class="link" id="findMore">${icon('refresh-cw',15)}${t('Find additional streams','Buscar más flujos')}</button></div>
-      <p id="findMoreResult" role="status">${t('Check missing channels with the saved login. Recording stays on its current stream.','Verifica los canales que faltan con la cuenta guardada. La grabación sigue con el flujo actual.')}</p>`:'';
     const intro=aqara?`<p>${t('Enable RTSP LAN Preview in Aqara Home. Use the RTSP login shown for this camera. VeoVeo checks channels 1–4 on port 8554.','Activa RTSP LAN Preview en Aqara Home y usa los datos RTSP de esta cámara. VeoVeo verifica los canales 1 al 4 en el puerto 8554.')}</p>
         ${device?'':`<label>${t('Channel URL or local IP address','Enlace del canal o IP local')}<input name="host" required autocomplete="off" placeholder="rtsp://…:8554/ch1" value="${esc(host)}"></label>`}`:
       manual?`<p>${device?t('Check the port and complete the stream path shown by your camera.','Comprueba el puerto y completa la ruta de video indicada por la cámara.'):t('Paste the stream URL provided by the camera. Add the login in the separate fields below.','Pega el enlace de video de la cámara. Escribe los datos de acceso en los campos de abajo.')}</p>
@@ -169,25 +189,12 @@ function addCamera(existing=null) {
         <label>${t('Secondary stream (optional)','Flujo secundario (opcional)')}<input type="url" name="url_sub" placeholder="${esc(prefix)||'rtsp://…'}" autocomplete="off"></label>
         <button type="button" class="link" id="moreUrls">${icon('plus',16)}${t('Add live stream','Añadir flujo en vivo')}</button>`:'';
     const test=manual?t('Test connection','Probar conexión'):t('Detect streams','Detectar flujos');
-    pane.innerHTML=`${findMore}<form id="newCam" class="form">${selected}${protocol}${intro}${auth()}${manual?audio:''}
+    pane.innerHTML=`<form id="newCam" class="form">${selected}${protocol}${intro}${auth()}${manual?audio:''}
       <div class="result" role="status"></div><div class="actions">${close}<button class="btn primary">${test}</button></div></form>`;
-    if(device)$('#changeDevice',root).onclick=search;
+    if(device)$('#changeDevice',root).onclick=showList;
+    else offerRefresh();
     if(choices.length>1)$('#connectionType',root).onchange=e=>sourceForm(device,host,e.target.value);
     const form=$('#newCam',root), submit=$('.primary',form), msg=$('.result',form);
-    if(canRefresh){
-      const button=$('#findMore',root),result=$('#findMoreResult',root);
-      button.onclick=async()=>{
-        button.disabled=true;
-        result.textContent=t('Checking additional channels…','Verificando canales adicionales…');
-        try{
-          const response=await api('cameras/'+existing.id+'/refresh-profiles',{});
-          if(!active()||revision!==step)return;
-          modal.close();await refresh(true);
-          toast(t('Live streams available','Flujos disponibles en vivo')+' · '+response.count);
-        }catch(error){result.textContent=setupError(error);}
-        finally{button.disabled=false;}
-      };
-    }
     if(manual){
       const add=$('#moreUrls',form);
       add.onclick=()=>{
@@ -250,15 +257,15 @@ function addCamera(existing=null) {
       const secondary=profiles.findIndex(s=>s.name==='RTSP 2');
       sub=credentials.url_sub&&secondary>=0&&secondary!==main?secondary:null;
     }
-    const labels=[t('Recording','Grabación'),t('Grid','Cuadrícula')];
+    const labels=[t('Recording','Grabación'),t('Secondary','Secundario')];
     pane.innerHTML=`<form id="chooseStreams" class="form">
       <div class="row spread found"><strong>${t('Streams','Flujos')} · ${profiles.length}</strong><small>${esc(result.host)}</small></div>
       <div class="profiles"><div class="profileHead"><span>${t('Resolution and format','Resolución y formato')}</span><span>${labels[0]}</span><span>${labels[1]}</span></div>
       ${profiles.map((s,i)=>`<div class="profileRow">
         <div><strong>${s.width} × ${s.height}</strong><small>${esc([s.name, (s.video_codec||'').toUpperCase(), s.fps?s.fps+' fps':'',streamRate(s)].filter(Boolean).join(' · '))}</small></div>
         ${labels.map((label,k)=>`<button type="button" class="roleBtn" data-index="${i}" data-which="${k}" aria-label="${label} · ${esc(s.name)} · ${s.height}p">${icon('check',15)}</button>`).join('')}</div>`).join('')}</div>
-      <label class="row spread">${t('Use a separate stream for the grid','Usar un flujo aparte para la cuadrícula')}<input type="checkbox" name="dual" ${profiles.length<2?'disabled':''}></label>
-      <p>${result.missed?t(result.missed+' channels unavailable. ',result.missed+' canales sin respuesta. '):''}${t('All listed streams will be available in Live view. Motion detection uses the grid stream.','Todos los flujos de la lista estarán disponibles en En vivo. El detector de movimiento usa el flujo de la cuadrícula.')}</p>
+      <label class="row spread">${t('Use a secondary stream','Usar un flujo secundario')}<input type="checkbox" name="dual" ${profiles.length<2?'disabled':''}></label>
+      <p>${result.missed?t(result.missed+' channels unavailable. ',result.missed+' canales sin respuesta. '):''}${t('The grid uses recording quality by default. Choose any listed stream in Live view. Motion detection uses the secondary stream when enabled.','La cuadrícula usa la calidad de grabación por defecto. Puedes elegir cualquier flujo de la lista en la vista en vivo. La detección de movimiento usa el secundario si está activo.')}</p>
       ${camField(credentials.name||(device?deviceName(device):t('Camera','Cámara')))}
       ${result.source==='onvif'?`<details><summary>${t('Different RTSP login','Otros datos de acceso RTSP')}</summary>${auth('rtsp_')}</details>`:''}
       ${audio}<div class="result" role="status"></div><div class="actions">

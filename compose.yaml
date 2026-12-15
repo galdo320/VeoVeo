@@ -1,7 +1,10 @@
 # VeoVeo Desktop. Default listeners are available only on this computer.
 # For a NAS use the generated LAN project from the offline setup assistant.
 x-runtime: &runtime
-  build: .
+  # Only web builds this image. DSM's classic builder runs every build
+  # declaration separately, even when all services use the same Dockerfile.
+  image: veoveo-local:runtime-2
+  pull_policy: never
   restart: unless-stopped
   stop_grace_period: 25s
   security_opt: ["no-new-privileges:true"]
@@ -21,6 +24,8 @@ x-media: &media
 services:
   web:
     <<: *runtime
+    build: .
+    pull_policy: build
     environment:
       <<: *clock
       VEO_WEBRTC: "1"

@@ -160,28 +160,43 @@ const hasSub=c=>!!(c.streams?.sub||c.url_sub||c.live.sub);
 const tabId=Array.from(crypto.getRandomValues(new Uint32Array(4)),v=>v.toString(16)).join('');
 const recentFeed=new Map();
 const liveFailures=new Map();
-const extraQuality=q=>/^p\d+$/.test(q);
+const extraQuality=q=>/^p(?:[0-9]|1[0-5])$/.test(q);
 function lease(p,release=false){
   return api('cameras/'+p.c.id+'/preview',{quality:p.quality,viewer:tabId,release});
 }
 function liveProfiles(c) {
   const found=c.streams?.profiles||[];
-  const result=[{id:'main',...(c.streams?.main||{width:c.width,height:c.height,video_codec:c.video_codec})}];
-  if(hasSub(c))result.push({id:'sub',...c.streams?.sub});
-  for(const item of found)if(extraQuality(item.id)&&item.height)result.push(item);
-  return result.sort((a,b)=>(b.height||0)-(a.height||0));
+  // Merge metadata by ID. Two profiles with the same resolution can have
+  // different codecs, frame rates or bitrates and must stay selectable.
+  const known=new Map(found.map(item=>[item.id,item]));
+  const main={width:c.width,height:c.height,video_codec:c.video_codec,...known.get('main'),...c.streams?.main,id:'main'};
+  const result=[main];
+  if(hasSub(c)||known.has('sub'))result.push({...known.get('sub'),...c.streams?.sub,id:'sub'});
+  for(const item of known.values())if(extraQuality(item.id)&&item.height)result.push(item);
+  return result.sort((a,b)=>profilePixels(b)-profilePixels(a));
 }
 function liveMode(c) {
   const mode=pref('quality.'+c.id);
-  if(mode==='max'||mode==='auto'||liveProfiles(c).some(q=>q.id===mode))return mode;
-  return cams().length===1||ui.mode==='single'?'max':'auto';
+  // All layouts follow the configured recording stream unless the viewer
+  // explicitly chooses a different live feed on this device.
+  if(mode==='max'||mode==='auto'||(mode&&liveProfiles(c).some(q=>q.id===mode)))return mode;
+  return 'main';
+}
+function profilePixels(item){
+  return (Number(item.width)||0)*(Number(item.height)||0);
 }
 function largestProfile(profiles){
-  // Do not infer resolution from a profile name or assume the recorder uses the largest channel.
-  const pixels=q=>(Number(q.width)||0)*(Number(q.height)||0);
   const main=profiles.find(q=>q.id==='main');
-  if(!pixels(main))return main;
-  return profiles.reduce((best,q)=>pixels(q)>pixels(best)?q:best,main);
+  return profiles.reduce((best,q)=>profilePixels(q)>profilePixels(best)?q:best,main);
+}
+function profileResolution({width,height}){
+  const w=Number(width), h=Number(height);
+  if(!(h>0))return '';
+  const long=Math.max(w,h), short=Math.min(w,h);
+  const pixels=h+'p';
+  if(short===4320&&(long===7680||long===8192))return '8K ('+pixels+')';
+  if(short===2160&&(long===3840||long===4096))return '4K ('+pixels+')';
+  return pixels;
 }
 function chooseLive(c,large) {
   const mode=liveMode(c);
@@ -203,19 +218,20 @@ function pictureMode(c,quality){
   return quality==='main'&&!!c.live.picture;
 }
 function qualityName(q){
-  return q==='sub'?t('Grid','Cuadrícula'):q==='main'?t('Main','Principal'):t('Live','Vivo');
+  return q==='sub'?t('Secondary','Secundario'):q==='main'?t('Main','Principal'):t('Live','Vivo');
 }
 function qualityControl(c) {
   const profiles=liveProfiles(c);
   if(demo||ui.seek!==null||profiles.length<2)return '<span class="viewQuality"></span>';
   const label=t('Live quality','Calidad en vivo')+' · '+camName(c);
-  const maxHeight=Number(largestProfile(profiles).height);
-  const choices=[['max',t('Maximum','Máxima')+(maxHeight?' · '+maxHeight+'p':'')+t(' · Auto-reconnect',' · Reconexión automática')],
-    ['auto',t('Auto','Automática')],...profiles.map(item=>{
-    const height=Number(item.height);
+  const maximum=largestProfile(profiles);
+  // Only the recording stream carries audio through the live player.
+  const audioNote=item=>c.audio&&item.id!=='main'?t('Video only','Solo video'):'';
+  const choices=[['max',[t('Maximum','Máxima'),profileResolution(maximum),audioNote(maximum)].filter(Boolean).join(' · ')],
+    ['auto',t('Auto · Adapt to layout','Automática · Según la vista')],...profiles.map(item=>{
     const title=item.id==='main'?t('Main · Recording','Principal · Grabación'):
-      item.id==='sub'?qualityName(item.id):item.name||t('Live','En vivo');
-    const desc=[title,height?height+'p':'',item.video_codec?.toUpperCase(),item.fps?item.fps+' fps':''].filter(Boolean);
+      item.id==='sub'?qualityName(item.id):item.name||t('Profile ','Perfil ')+(Number(item.id.slice(1))+1);
+    const desc=[profileResolution(item),title,audioNote(item),item.video_codec?.toUpperCase(),item.fps?item.fps+' fps':''].filter(Boolean);
     return [item.id,esc(desc.join(' · '))];
   })];
   return '<label class="qualityPicker" title="'+label+'"><span class="viewQuality"></span>'+icon('chevron-down',15)+
@@ -292,8 +308,12 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     if(!active())return;
     const decoded=(historical||p.ready)&&video.videoWidth>0&&video.videoHeight>0;
     const name=!historical&&liveMode(p.c)==='max'?t('Max','Máx.'):label;
-    qualityTag.textContent=decoded?name+' · '+video.videoHeight+'p':
-      picker?(liveMode(p.c)==='auto'?t('Auto','Automática'):name):'';
+    if(decoded){
+      const source=document.createElement('span');
+      source.className='qualitySource';
+      source.textContent=name+' · ';
+      qualityTag.replaceChildren(source,video.videoHeight+'p');
+    }else qualityTag.textContent=picker?(liveMode(p.c)==='auto'?t('Auto','Automática'):name):'';
     qualityTag.title=decoded?video.videoWidth+' × '+video.videoHeight:'';
   }
   updateQuality();
@@ -313,7 +333,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       const alt=document.createElement('button');
       const height=Number(p.c.streams?.sub?.height);
       alt.className='playerAlternative';
-      alt.textContent=height?t('Watch ','Ver ')+height+'p':t('Watch grid stream','Ver flujo ligero');
+      alt.textContent=height?t('Watch ','Ver ')+height+'p':t('Watch secondary stream','Ver flujo secundario');
       alt.onclick=()=>{
         if(p.dead)return;
         picker.value='sub';

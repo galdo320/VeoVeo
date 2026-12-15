@@ -79,6 +79,9 @@ select.liveQuality{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%
 .playerStatus button{pointer-events:auto;min-height:42px}
 .camInfo:has(.streamSettings)>.row{flex-wrap:wrap}
 @media(pointer:coarse){.qualityPicker{min-height:38px}}
+@container (width < 345px){
+ .qualityPicker .qualitySource{display:none}
+}
 @container (width < 275px){
  .qualityPicker{gap:1px;padding:2px 5px;min-height:29px;margin-right:3px}
  .qualityPicker .viewQuality{font-size:10px;max-width:66px;text-overflow:ellipsis;overflow:hidden}

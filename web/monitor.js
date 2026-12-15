@@ -174,12 +174,45 @@ function adviceMarkup(notes){
     '<div><b>'+esc(n.title)+'</b><p>'+esc(n.detail)+'</p></div></div>').join('')+'</div>';
 }
 
+function recordingReport(result) {
+  const sample=result.sample;
+  const stamp=ms=>ms?recorderLabel(ms,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}):'—';
+  const row=(label,value)=>'<div class="diagLine"><span>'+esc(label)+'</span><strong>'+esc(String(value))+'</strong></div>';
+  const summary=g=>g.count?g.count+' · '+(g.total_ms/1000).toFixed(1)+' s':'0';
+  const rows=[row(t('Indexed files · past 24 h','Archivos indexados · últimas 24 h'),result.segments),
+    row(t('First file in period','Primer archivo del periodo'),stamp(result.start_ms)),
+    row(t('Latest file ends','Fin del último archivo'),stamp(result.end_ms)),
+    row(t('Gaps between files ≥ 3 s','Huecos entre archivos ≥ 3 s'),summary(result.gaps)),
+    row(t('Recorder interruptions','Interrupciones del grabador'),summary(result.recorder_gaps))];
+  if(result.gaps.count)rows.push(row(t('Last gap','Último hueco'),stamp(result.gaps.last_start_ms)));
+  if(result.ahead_ms>5000)rows.push(row(t('Time ahead of NAS clock','Adelanto sobre el reloj del NAS'),(result.ahead_ms/1000).toFixed(1)+' s'));
+  if(sample.status==='ok'){
+    rows.push(row(t('Latest file · sample','Último archivo · muestra'),sample.width+' × '+sample.height+' · '+String(sample.video_codec).toUpperCase()),
+      row(t('Decoded frames','Cuadros decodificados'),sample.video_frames),
+      row(t('Audio packets','Paquetes de audio'),sample.audio_codec?String(sample.audio_codec).toUpperCase()+' · '+sample.audio_packets:t('No track','Sin pista')));
+  }else{
+    const message={
+      empty:t('Waiting for the first complete file','Esperando el primer archivo completo'),
+      timeout:t('Read timed out. Try again.','La lectura tardó demasiado. Reintenta.'),
+      busy:t('Another check is running','Hay otra comprobación en curso'),
+      invalid:t('Could not decode video','No se pudo decodificar el video')
+    };
+    rows.push(row(t('Latest file','Último archivo'),message[sample.status]||t('Could not read file','No se pudo leer el archivo')));
+  }
+  return '<div class="diagCols"><section>'+rows.slice(0,3).join('')+'</section><section>'+rows.slice(3).join('')+'</section></div>'+
+    '<small>'+esc(t('Only the latest closed file is sampled. Gaps are calculated from the index.',
+      'Solo se prueba una muestra del último archivo cerrado. Los huecos se calculan con el índice.'))+'</small>';
+}
+
 function openDiagnostics(id) {
   popup(t('Diagnostics','Diagnóstico'),'<div class="form">'+cameraSelect('diagnosticCam',id,false)+
     '<button type="button" class="btn" hidden id="retryRTC">'+icon('refresh-cw')+
     t('Retry WebRTC','Reintentar WebRTC')+'</button>'+
     '<button type="button" class="btn" hidden id="retryRecorderRTC">'+icon('refresh-cw')+
-    t('Try WebRTC via recorder','Probar WebRTC con el grabador')+'</button><section id="diagnostics"></section></div>',true);
+    t('Try WebRTC via recorder','Probar WebRTC con el grabador')+'</button>'+
+    (demo?'':'<button type="button" id="checkRecording" class="btn">'+icon('hard-drive')+t('Check recording','Comprobar grabación')+
+      '</button><section id="recordReport" aria-live="polite" hidden></section>')+
+    '<section id="diagnostics"></section></div>',true);
   const retry=viaRecorder=>{
     const current=players.find(p=>p.c.id===$('#diagnosticCam').value);
     if(!current||current.delivery==='rtc'||!rtcEligible(current))return;
@@ -189,7 +222,25 @@ function openDiagnostics(id) {
   };
   $('#retryRTC').onclick=()=>retry(false);
   $('#retryRecorderRTC').onclick=()=>retry(true);
-  $('#diagnosticCam').onchange=()=>drawDiagnostics($('#diagnostics'));
+  const picker=$('#diagnosticCam'),check=$('#checkRecording'),report=$('#recordReport');
+  let request=0;
+  if(check)check.onclick=async()=>{
+    const current=++request;
+    check.disabled=true;
+    report.hidden=false;
+    report.textContent=t('Checking the latest recording…','Comprobando la última grabación…');
+    try{
+      const result=await api('recording-check?cam='+encodeURIComponent(picker.value));
+      if(current===request&&report.isConnected)report.innerHTML=recordingReport(result);
+    }catch{
+      if(current===request)report.textContent=t('Recording check unavailable. Try again.','No se pudo comprobar la grabación. Reintenta.');
+    }finally{if(current===request)check.disabled=false;}
+  };
+  picker.onchange=()=>{
+    request++;
+    if(check){check.disabled=false;report.hidden=true;report.replaceChildren();}
+    drawDiagnostics($('#diagnostics'));
+  };
   drawDiagnostics($('#diagnostics'));
 }
 function drawDiagnostics(panel) {

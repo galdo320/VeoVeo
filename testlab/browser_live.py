@@ -1,4 +1,5 @@
 """Exercise the local web UI end to end against the disposable RTSP lab."""
+import os
 from pathlib import Path
 from unittest.mock import patch
 from playwright.sync_api import sync_playwright, TimeoutError
@@ -7,7 +8,9 @@ from testlab.rtsp_smoke import camera_lab
 
 def main():
     with patch('nvr.discovery.discover', return_value=[]), camera_lab() as lab, sync_playwright() as playwright:
-        browser = playwright.chromium.launch(channel='chrome')
+        brave = os.getenv('VEO_TEST_BRAVE')
+        browser = playwright.chromium.launch(executable_path=str(Path(brave).resolve(strict=True)),
+                                             args=['--mute-audio']) if brave else playwright.chromium.launch(channel='chrome')
         page = browser.new_page(viewport={'width': 1280, 'height': 830})
         errors = []
         page.on('pageerror', lambda exc: errors.append(str(exc)))
@@ -17,8 +20,8 @@ def main():
         page.click('#login .primary')
         page.wait_for_function('document.querySelector(".media video")?.videoWidth === 640', timeout=30000)
         page.wait_for_function('document.querySelector(".media video")?.currentTime > 0.5')
-        page.wait_for_selector('.viewQuality:text("Max · 360p")')
-        print('PASS · Chrome login + main HLS video', flush=True)
+        page.wait_for_selector('.viewQuality:text("Main · 360p")')
+        print('PASS · Desktop login + main HLS video', flush=True)
         page.click('[data-do="nav:events"]')
         page.click('[data-do="export"]')
         page.click('#prepareClip')
@@ -41,7 +44,7 @@ def main():
         page.click('[data-do="nav:events"]')
         page.select_option('#typeFilter', 'locked')
         page.wait_for_function('document.querySelectorAll(".eventBody").length===1')
-        print('PASS · Chrome event MP4 + protection + playback + live', flush=True)
+        print('PASS · Desktop event MP4 + protection + playback + live', flush=True)
         page.click('[data-do="nav:cameras"]')
         page.click('[data-do="edit:gate"]')
         page.fill('#edit [name=name]', 'Test gate')
@@ -61,7 +64,7 @@ def main():
             # The media clock can start before a decoded frame reaches the display.
             page.wait_for_function("""players.length===2 && players.every(p=>
                 p.ready && p.frameAt && !p.error && p.video.isConnected &&
-                p.video.videoWidth===320 && p.video.currentTime>0)""", timeout=45000)
+                p.quality==='main' && p.video.videoWidth===640 && p.video.currentTime>0)""", timeout=45000)
         except TimeoutError:
             print('Camera state', [(c['id'], c['live'], c['motion']['worker']) for c in lab.request('/api/state')['cameras']])
             print('Player state', page.evaluate("""() => players.map(p => [
@@ -69,7 +72,7 @@ def main():
               p.video.videoWidth, p.video.currentTime, p.media.innerText])"""))
             print('Page errors', errors)
             raise
-        assert page.locator('.viewQuality:text("Grid · 180p")').count() == 2
+        assert page.locator('.viewQuality:text("Main · 360p")').count() == 2
         # Require moving time and real decoded pixels from the local test card,
         # even when the playlist, player and resolution label all look healthy.
         patio = '[data-cam="patio"]'
@@ -95,8 +98,8 @@ def main():
             playing(width)
             assert page.input_value(quality) == mode
 
-        assert page.input_value(quality) == 'auto'
-        playing(320)
+        assert page.input_value(quality) == 'main'
+        playing(640)
         page.evaluate("""window.other = document.querySelector('[data-cam="gate"] video')""")
         select('main', 640)
         select('sub', 320)
@@ -127,7 +130,7 @@ def main():
         playing(640)
         select('sub', 320)
         select('main', 640)
-        output = Path(__file__).resolve().parents[1]/'outputs'
+        output = Path(os.getenv('VEO_TEST_OUTPUT', Path(__file__).resolve().parents[1]/'outputs'))
         output.mkdir(exist_ok=True)
         page.screenshot(path=output/'VeoVeo-Live-Quality.jpg', quality=93)
         select('auto', 640)

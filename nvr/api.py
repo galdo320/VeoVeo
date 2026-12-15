@@ -4,15 +4,20 @@ Serves: the app, live HLS from RAM, snapshots, motion thumbnails, recorded
 clips built on demand with stream copy, and the JSON the UI needs.
 Only explicit update requests contact the configured public release source.
 """
-import hashlib, json, mimetypes, os, re, secrets, subprocess, tempfile, threading, time
+import hashlib, json, mimetypes, os, re, secrets, sqlite3, subprocess, tempfile, threading, time
+from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 from . import common as C, first_run
 from . import protection, storage, onboarding, update_client, monitor, bookmarks, record_health, preview, realtime
 
-VERSION = '0.8.3'
+VERSION = '0.8.5'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
+_account_lock = threading.RLock()
+_login_slots = threading.BoundedSemaphore(2)
+_session_epoch = 0
+_active_changes = 0
 WEB_DIR = os.environ.get('NVR_WEB', os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'web'))
 CLIP_CACHE_BYTES = 400 * 1024 * 1024
 _clip_lock = threading.Lock()
@@ -24,6 +29,24 @@ _net_sample = None
 # ───────────────────────────── helpers ─────────────────────────────
 def bootstrap_user():
     first_run.bootstrap(WEB_DIR)
+
+
+def _authenticated_change(method):
+    """Read the body before entering the group of writes recovery must exclude."""
+    @wraps(method)
+    def wrapper(self, *args):
+        global _active_changes
+        data = self.body_json()
+        with _account_lock:
+            if not self.session():
+                return self.send_error_json(401, 'sign in required')
+            _active_changes += 1
+        try:
+            return method(self, *args, data)
+        finally:
+            with _account_lock:
+                _active_changes -= 1
+    return wrapper
 
 
 def system_stats():
@@ -158,7 +181,7 @@ def camera_state(cam, states):
                    'min_duration': cam['min_duration'], 'cooldown': cam['cooldown'],
                    'zones': json.loads(cam['zones'] or '[]'),
                    'worker': motion_state},
-        'streams': json.loads(C.setting('stream_meta_' + cam['id'], 'null')),
+        'streams': onboarding.public_catalog(cam),
         'url_main': C.mask_url(cam['url_main']), 'url_sub': C.mask_url(cam['url_sub']),
     }
 
@@ -382,16 +405,22 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def session(self):
+        with _account_lock:
+            return self._session()
+
+    def _session(self, verify=False):
         m = re.search(r'nvrsid=([A-Za-z0-9_\-]+)', self.headers.get('Cookie', ''))
         if not m:
             return None
         token = m.group(1)
         s = SESSIONS.get(token)
-        if s and s['expires'] > time.time():
+        if not verify and s and s['expires'] > time.time():
             return s
         row = C.db().execute('SELECT user, expires_ms FROM sessions WHERE token=?',
                              (hashlib.sha256(token.encode()).hexdigest(),)).fetchone()
         if row and row['expires_ms'] > C.now_ms():
+            if s and s['user'] == row['user'] and s['expires'] > time.time():
+                return s
             SESSIONS[token] = {'user': row['user'], 'expires': row['expires_ms'] / 1000}
             return SESSIONS[token]
         SESSIONS.pop(token, None)
@@ -445,6 +474,9 @@ class Handler(BaseHTTPRequestHandler):
         f.seek(start)
         left = length
         while left > 0:
+            if getattr(self, '_stream_epoch', None) not in (None, _session_epoch):
+                self.close_connection = True
+                return
             chunk = f.read(min(65536, left))
             if not chunk:
                 self.close_connection = True
@@ -456,10 +488,24 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         path, q = u.path, parse_qs(u.query)
+        self._stream_epoch = None
+        # Package Center must not declare a web-only startup successful.
+        # The local relay sends this probe through the same path as the UI.
+        # A regular browser can still sign in during a worker interruption.
+        if path == '/' and self.headers.get('X-VeoVeo-Startup') == '1' and os.getenv('VEO_DSM_ACCOUNT'):
+            try:
+                ready = update_client.rpc({'action': 'status'}).get('ready') is True
+            except update_client.UpdateError:
+                ready = False
+            if not ready:
+                return self.send_error_json(503, 'Recorder services are starting.')
         if path.startswith('/api/') or path.startswith('/live/'):
+            self._stream_epoch = _session_epoch
             if path != '/api/login' and not self.session():
                 if path == '/api/state' and first_run.pending():
                     return self.send_json({'error': 'sign in required', 'setup_required': True}, 401)
+                if path == '/api/state' and first_run.recovery_available():
+                    return self.send_json({'error': 'sign in required', 'recovery_available': True}, 401)
                 return self.send_error_json(401, 'sign in required')
             return self.api_get(path, q)
         return self.static(path)
@@ -467,7 +513,7 @@ class Handler(BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
     def updates(self, data=None):
-        if self.session()['user'] != 'admin':
+        if (self.session() or {}).get('user') != first_run.administrator():
             return self.send_error_json(403, 'Administrator access required.')
         try:
             if data is None:
@@ -484,14 +530,33 @@ class Handler(BaseHTTPRequestHandler):
     def api_get(self, path, q):
         one = lambda k, d=None: (q.get(k) or [d])[0]
         if path == '/api/state':
-            return self.send_json(full_state())
+            state = full_state()
+            if first_run.recovery_available():
+                with _account_lock:
+                    session = self.session()
+                    if not session:
+                        return self.send_error_json(401, 'sign in required')
+                    if session['user'] == first_run.administrator():
+                        state.update(recovery_available=True, recovery_saved=C.setting(first_run.RECOVERY_SAVED) == '1')
+            return self.send_json(state)
         if path == '/api/updates':
             return self.updates()
         if path == '/api/me':
-            return self.send_json({'user': self.session()['user']})
+            session = self.session()
+            if not session:
+                return self.send_error_json(401, 'sign in required')
+            return self.send_json({'user': session['user'], 'admin': session['user'] == first_run.administrator()})
         if path == '/api/filmstrip':
             from . import filmstrip
             return filmstrip.serve(self, q)
+        if path == '/api/recording-check':
+            from . import record_check
+            cid = one('cam', '')
+            if not C.SAFE_ID.fullmatch(cid):
+                return self.send_error_json(400, 'Select a camera.')
+            if not C.db().execute('SELECT 1 FROM cameras WHERE id=?', (cid,)).fetchone():
+                return self.send_error_json(404, 'Camera unavailable.')
+            return self.send_json(record_check.check(cid))
         if path == '/api/ready':
             cid = one('cam', '')
             if not C.SAFE_ID.fullmatch(cid):
@@ -540,7 +605,7 @@ class Handler(BaseHTTPRequestHandler):
                 for key in ('source', 'message', 'detail'):
                     entry[key] = C.redact_streams(entry[key])
                 if entry['message'] == 'Created the first user':
-                    entry['detail'] = 'admin'  # earlier versions logged the initial password
+                    entry['detail'] = ''  # earlier versions logged the initial password
                 entries.append(entry)
             return self.send_json(entries)
         if path == '/api/storage':
@@ -587,54 +652,160 @@ class Handler(BaseHTTPRequestHandler):
 
     def sign_in(self, user):
         token = secrets.token_urlsafe(24)
-        for old, session in list(SESSIONS.items()):
-            if session['expires'] <= time.time():
-                SESSIONS.pop(old, None)
-        SESSIONS[token] = {'user': user, 'expires': time.time() + SESSION_TTL}
-        C.db().execute('INSERT OR REPLACE INTO sessions(token, user, expires_ms) VALUES (?,?,?)',
-                       (hashlib.sha256(token.encode()).hexdigest(), user,
-                        C.now_ms() + SESSION_TTL * 1000))
-        C.db().execute('DELETE FROM sessions WHERE expires_ms < ?', (C.now_ms(),))
+        with _account_lock:
+            for old, session in list(SESSIONS.items()):
+                if session['expires'] <= time.time():
+                    SESSIONS.pop(old, None)
+            C.db().execute('INSERT OR REPLACE INTO sessions(token, user, expires_ms) VALUES (?,?,?)',
+                           (hashlib.sha256(token.encode()).hexdigest(), user,
+                            C.now_ms() + SESSION_TTL * 1000))
+            C.db().execute('DELETE FROM sessions WHERE expires_ms < ?', (C.now_ms(),))
+            SESSIONS[token] = {'user': user, 'expires': time.time() + SESSION_TTL}
         secure = '; Secure' if self.headers.get('X-Forwarded-Proto') == 'https' else ''
         return self.send_json({'ok': True, 'user': user}, headers={
             'Set-Cookie': 'nvrsid=%s; HttpOnly; SameSite=Strict; Path=/; Max-Age=%d%s' % (token, SESSION_TTL, secure)})
 
-    def setup_account(self):
+    def setup_account(self, action):
         origin = self.headers.get('Origin')
         host = self.headers.get('Host', '').lower()
+        protected = action != 'setup'
         if (self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json'
                 or self.headers.get('Sec-Fetch-Site', 'same-origin') not in ('same-origin', 'none')
+                or (protected and (not origin or not host))
                 or (origin and origin.lower() not in ('http://' + host, 'https://' + host))):
             self.close_connection = True
+            if protected:
+                return self.send_json({'ok': False, 'code': 'generic'}, 403)
             return self.send_error_json(403, 'Use the VeoVeo setup page.')
         length = self.headers.get('Content-Length', '')
         if not re.fullmatch('[0-9]{1,5}', length) or not 0 < int(length) <= 8192:
             self.close_connection = True
+            if protected:
+                return self.send_json({'ok': False, 'code': 'generic'}, 413)
             return self.send_error_json(413, 'Invalid setup request size.')
+        if action in ('account', 'recovery-file'):
+            return self.login(self.body_json(), action=action)
+        if action == 'recover':
+            return self.recover_account(self.body_json())
         error = first_run.claim(self.body_json())
         if error:
             return self.send_json({'ok': False, 'code': error}, 409 if error == 'closed' else 400)
         return self.sign_in('admin')
 
+    def recover_account(self, data):
+        with _account_lock:
+            if _active_changes:
+                return self.send_json({'ok': False, 'code': 'generic'}, 409)
+            error = first_run.recover(data, WEB_DIR)
+            if error:
+                return self.send_json({'ok': False, 'code': error}, 400)
+            return self.account_changed('Local administrator recovered')
+
+    def account_changed(self, message):
+        """Called under the account lock after revoking persisted sessions."""
+        global _session_epoch
+        _session_epoch += 1
+        SESSIONS.clear()
+        realtime.shutdown()
+        preview.shutdown()
+        C.log('web', message)
+        return self.send_json({'ok': True}, headers={'Set-Cookie': 'nvrsid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'})
+
+    def login(self, data, *, action='login'):
+        protected = action != 'login'
+        change = action == 'account'
+        if protected:
+            with _account_lock:
+                session = self.session()
+                if not session:
+                    return self.send_json({'ok': False, 'code': 'session'}, 401)
+                user = session['user']
+                if user != first_run.administrator() or (not change and not first_run.recovery_available()):
+                    return self.send_json({'ok': False, 'code': 'admin' if change else 'generic'}, 403)
+                if change and _active_changes:
+                    return self.send_json({'ok': False, 'code': 'busy'}, 429)
+        else:
+            user = data.get('user', 'admin')
+        # Bound both KDF concurrency and sustained login work across the LAN.
+        if not _login_slots.acquire(blocking=False):
+            if protected:
+                return self.send_json({'ok': False, 'code': 'busy'}, 429)
+            return self.send_error_json(429, 'Please wait before signing in again.')
+        try:
+            started = time.monotonic()
+            epoch = _session_epoch
+            password = data.get('current' if change else 'password')
+            valid = False
+            if isinstance(user, str) and isinstance(password, str) and len(user) <= 128 and len(password) <= 1024:
+                try:
+                    row = C.db().execute('SELECT * FROM users WHERE name=?', (user,)).fetchone()
+                    valid = row and C.check_password(password, row['hash'], row['salt'])
+                except UnicodeError:
+                    pass
+            time.sleep(max(0, 0.35 - (time.monotonic() - started)))
+            with _account_lock:
+                if protected:
+                    if epoch != _session_epoch or self._session(verify=True) is not session or session['user'] != user:
+                        return self.send_json({'ok': False, 'code': 'session'}, 401)
+                    if not valid:
+                        return self.send_json({'ok': False, 'code': 'current' if change else 'password'}, 400)
+                    if change:
+                        if _active_changes:
+                            return self.send_json({'ok': False, 'code': 'busy'}, 429)
+                        error = first_run.change_account(data, row)
+                        if error:
+                            status = {'session': 401, 'storage': 503}.get(error, 400)
+                            return self.send_json({'ok': False, 'code': error}, status)
+                        return self.account_changed('Local administrator updated')
+                    if user != first_run.administrator() or row != C.db().execute(
+                            'SELECT * FROM users WHERE name=?', (user,)).fetchone():
+                        return self.send_json({'ok': False, 'code': 'generic'}, 403)
+                    return self.send_recovery_file()
+                if not valid or epoch != _session_epoch:
+                    return self.send_error_json(401, 'Wrong user name or password.')
+                return self.sign_in(row['name'])
+        finally:
+            _login_slots.release()
+
+    def send_recovery_file(self):
+        # The account lock covers the final authorization check through the 44-byte response.
+        data = first_run.recovery_file(WEB_DIR)
+        if data is None:
+            return self.send_json({'ok': False, 'code': 'generic'}, 503)
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/plain; charset=us-ascii')
+        self.send_header('Content-Disposition', 'attachment; filename="' + first_run.RECOVERY_FILE + '"')
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.end_headers()
+        self.wfile.write(data)
+        try:
+            C.set_setting(first_run.RECOVERY_SAVED, '1')
+        except sqlite3.Error:
+            # Only the reminder is affected. The response has already been sent.
+            pass
+
     def do_POST(self):
         u = urlparse(self.path)
         path = u.path
-        if path == '/api/setup':
-            return self.setup_account()
+        if path in ('/api/setup', '/api/recover', '/api/recovery-file', '/api/account'):
+            return self.setup_account(path.split('/')[-1])
+        if path == '/api/login':
+            length = self.headers.get('Content-Length') or '0'
+            if not re.fullmatch('[0-9]{1,5}', length) or int(length) > 8192:
+                self.close_connection = True
+                return self.send_error_json(413, 'Invalid login request size.')
+            return self.login(self.body_json())
         if path.endswith('/webrtc') and int(self.headers.get('Content-Length') or 0) > 65536:
             self.close_connection = True
             return self.send_error_json(413, 'Offer too large.')
         # HTTP/1.1 reuses this connection. Even a body containing only {}
         # must be consumed before the browser requests its next page.
-        data = self.body_json()
-        if path == '/api/login':
-            row = C.db().execute('SELECT * FROM users WHERE name=?', (str(data.get('user', 'admin')),)).fetchone()
-            time.sleep(0.35)
-            if not row or not C.check_password(str(data.get('password', '')), row['hash'], row['salt']):
-                return self.send_error_json(401, 'Wrong user name or password.')
-            return self.sign_in(row['name'])
-        if not self.session():
-            return self.send_error_json(401, 'sign in required')
+        return self._post(path)
+
+    @_authenticated_change
+    def _post(self, path, data):
         if path == '/api/updates':
             return self.updates(data)
         rtc = re.fullmatch(r'/api/cameras/([a-z0-9_-]{1,32})/webrtc', path)
@@ -645,11 +816,12 @@ class Handler(BaseHTTPRequestHandler):
             status, result = realtime.request(rtc[1], self.session(), data)
             return self.send_json(result if status==200 else {'ok':False,'code':result}, status)
         if path == '/api/logout':
-            realtime.logout(self.session())
-            m = re.search(r'nvrsid=([A-Za-z0-9_\-]+)', self.headers.get('Cookie', ''))
-            if m:
-                SESSIONS.pop(m.group(1), None)
-                C.db().execute('DELETE FROM sessions WHERE token=?', (hashlib.sha256(m.group(1).encode()).hexdigest(),))
+            with _account_lock:
+                realtime.logout(self.session())
+                m = re.search(r'nvrsid=([A-Za-z0-9_\-]+)', self.headers.get('Cookie', ''))
+                if m:
+                    SESSIONS.pop(m.group(1), None)
+                    C.db().execute('DELETE FROM sessions WHERE token=?', (hashlib.sha256(m.group(1).encode()).hexdigest(),))
             return self.send_json({'ok': True}, headers={'Set-Cookie': 'nvrsid=; Path=/; Max-Age=0'})
         if path in ('/api/cameras/discover', '/api/cameras/profiles'):
             try:
@@ -695,10 +867,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'ok':True, 'queued':True, 'interval_seconds':storage.INTERVAL})
         return self.send_error_json(404, 'unknown endpoint')
 
-    def do_PATCH(self):
-        data = self.body_json()
-        if not self.session():
-            return self.send_error_json(401, 'sign in required')
+    @_authenticated_change
+    def do_PATCH(self, data):
         path = urlparse(self.path).path
         m = re.fullmatch(r'/api/events/([0-9]{1,18})', path)
         if m:
@@ -727,10 +897,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.update_camera(m.group(1), data)
         return self.send_error_json(404, 'unknown endpoint')
 
-    def do_DELETE(self):
-        self.body_json()
-        if not self.session():
-            return self.send_error_json(401, 'sign in required')
+    @_authenticated_change
+    def do_DELETE(self, _data):
         m = re.match(r'^/api/cameras/([^/]+)$', urlparse(self.path).path)
         if not m:
             return self.send_error_json(404, 'unknown endpoint')
@@ -748,7 +916,7 @@ class Handler(BaseHTTPRequestHandler):
     # -- camera operations --
     def connect_camera(self, data, create=False, replace=None):
         try:
-            main, sub, source, profiles = onboarding.resolve(data, self.session())
+            main, sub, source, profiles, endpoint = onboarding.resolve(data, self.session())
         except onboarding.SetupError as exc:
             return self.send_json({'ok': False, 'code': exc.code}, 400)
         except ValueError as e:
@@ -775,7 +943,7 @@ class Handler(BaseHTTPRequestHandler):
         if not create:
             return self.send_json({'ok': True, 'info': info, 'sub_info': sub_info})
         try:
-            result = onboarding.save(data, main, sub, info, sub_info, source, replace, profiles)
+            result = onboarding.save(data, main, sub, info, sub_info, source, replace, profiles, endpoint)
             if replace:
                 realtime.stop_camera(replace)
             return self.send_json(result)

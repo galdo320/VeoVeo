@@ -9,6 +9,7 @@ from zipfile import ZipFile
 
 import yaml
 
+from nvr.release_feed import RUNTIME
 from tools import release
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +43,14 @@ class ComposeDistribution(unittest.TestCase):
     def check_project(self, project, host, network, port, zone, dsm):
         services = project['services']
         self.assertEqual(set(services), DATA | MEDIA | {'discovery', 'updater'})
+        # Check the expanded anchors in both the desktop and DSM projects.
+        self.assertEqual([name for name, svc in services.items() if 'build' in svc], ['web'])
+        self.assertEqual(services['web']['build'], '.')
+        runtime = services['web']['image']
+        self.assertEqual(runtime, f'veoveo-local:runtime-{RUNTIME}')
+        for name in services.keys() - MEDIA:
+            self.assertEqual(services[name]['image'], runtime, name)
+            self.assertEqual(services[name]['pull_policy'], 'build' if name == 'web' else 'never', name)
         self.assertEqual('config' in project['volumes'], not dsm)
         self.assertEqual(project['volumes']['live']['driver_opts']['type'], 'tmpfs')
         for name, service in services.items():
@@ -102,7 +111,7 @@ class ComposeDistribution(unittest.TestCase):
 class InstallerDistribution(unittest.TestCase):
     def test_complete_platform_kits(self):
         # Derive expected sources independently of tools.release.runtime_files.
-        patterns = ('nvr/*.py', 'web/*.css', 'web/*.js', 'web/icon*.png', 'web/icon.svg',
+        patterns = ('nvr/*.py', 'web/*.css', 'web/*.js', 'web/icon*.png', 'web/icon.svg', 'web/veoveo.svg',
                     'web/index.html', 'web/manifest.webmanifest', 'web/demo/*.jpg',
                     'web/vendor/*.js', 'web/vendor/*-LICENSE.txt', 'web/vendor/*.woff2')
         runtime = {file.relative_to(ROOT).as_posix() for pattern in patterns for file in ROOT.glob(pattern)}

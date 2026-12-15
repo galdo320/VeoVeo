@@ -7,6 +7,10 @@
 .diagCols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;margin-bottom:14px}
 .diagHeader{display:flex;gap:8px;align-items:center;font-weight:600}
 .diagCols h3{font-size:13px;color:#8cbbff}
+#checkRecording{justify-self:start}
+#recordReport{min-width:0;padding:12px 14px;background:#131c29;border-radius:12px}
+#recordReport .diagCols{align-items:start;margin-bottom:8px}
+#recordReport small{color:var(--low);line-height:1.5}
 .diagLine{display:flex;align-items:center;font-size:12px;line-height:1.5;gap:12px;justify-content:space-between;padding-block:8px;border-bottom:1px solid #303743}
 .diagLine span{color:var(--low)}
 .diagLine strong{font-weight:540;max-width:57%;overflow-wrap:anywhere;text-align:right;font-variant-numeric:tabular-nums}

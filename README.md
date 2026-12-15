@@ -3,13 +3,15 @@
 **A local video recorder for ONVIF and RTSP cameras.** Watch a live camera, find the moment you need on a timeline and save it as an MP4. The recorder runs on a Synology NAS or a computer with Docker Desktop. Open the dashboard in a browser.
 
 [![Verify VeoVeo](https://github.com/galdo320/VeoVeo/actions/workflows/verify.yml/badge.svg)](https://github.com/galdo320/VeoVeo/actions/workflows/verify.yml)
-[**0.8.0 preview**](https://github.com/galdo320/VeoVeo/releases/tag/v0.8.0) · [Try the offline demo](https://github.com/galdo320/VeoVeo/releases/download/v0.8.0/VeoVeo-Demo.html) · [Roadmap](ROADMAP.md) · [Test results and limits](docs/VALIDATION.md)
+[**0.8.5 app preview**](https://github.com/galdo320/VeoVeo/releases/tag/v0.8.5) · [Try the offline demo](https://github.com/galdo320/VeoVeo/releases/download/v0.8.0/VeoVeo-Demo.html) · [Roadmap](ROADMAP.md) · [Test results and limits](docs/VALIDATION.md)
 
 ![Four demonstration cameras, recent activity and timeline previews](docs/screenshots/live.jpg)
 
 *The offline demo uses sample pictures and simulated events. A real installation detects motion. Person, vehicle and pet labels in the demo illustrate planned features.*
 
 ## Choose where to record
+
+Existing 0.8 preview recorders can install the signed app from **Settings → Updates**. For a new installation, start with the platform kit below and then check for app updates.
 
 | Platform | Download | First start |
 | --- | --- | --- |
@@ -23,16 +25,17 @@ The kits include the application, configuration and platform launcher or setup a
 
 ## Your first camera
 
-1. On a fresh install, open **setup/VeoVeo-Setup.txt** in the extracted folder. Use the one-time code to create the VeoVeo administrator account. Choose a unique password. You can sign in later as **admin**.
+1. For a fresh installation from a ZIP kit, open **setup/VeoVeo-Setup.txt** in the extracted folder. Use the one-time code to create the VeoVeo administrator account. Choose a unique password. The initial username is **admin**. After updating, use **Settings → Username and password** to change the account. Store a recovery file privately.
 2. Enable local streaming on the camera. In **Add camera → Discover**, select a device and enter its camera login. If discovery is unavailable, choose **Manual setup** and enter the RTSP or RTSPS address supplied by the manufacturer. Desktop network isolation can limit multicast discovery.
-3. Review detected resolutions, codecs and frame rates. Choose a main profile for recording and, if available, a lighter profile for the grid. Select **Verify & add**. Confirm that a new recording plays back.
+3. Review detected resolutions, codecs and frame rates. Choose a main profile for recording and an optional lighter stream. Clicking outside the setup dialog keeps the scan and your edits open. Select **Verify & add**. Confirm that a new recording plays back.
 4. Check **Storage**. A new library starts with a 5 GiB free-space target. Choose a reserve suited to your volume, especially if other applications share it. Protect important events and export a separate copy.
 
 ## Watch and review
 
-- **Live video.** Automatic playback tries WebRTC on the main H.264 stream. HLS takes over when needed. Choose **Maximum** for the highest detected resolution, **Auto** for the grid or a specific profile. Changing live quality leaves recording settings alone.
-- **Audio and zoom.** Enable camera audio, then tap the speaker on a tile. Enlarge it, double-tap or pinch to zoom up to 8×. Drag to pan and use the overview to find your position.
-- **More than four cameras.** Reorder tiles, save favorite layouts and page through cameras. A single camera defaults to maximum quality. Larger grids can use secondary streams. Capacity depends on your recorder, network and cameras.
+- **Live video.** Automatic playback tries WebRTC on the main H.264 stream. HLS takes over when needed. The grid and enlarged view default to **Main · Recording**. Use the quality selector on a tile to choose a detected profile, **Maximum** for the largest one or **Auto** for layout-based selection. Previous selections on this browser are remembered. Changing live quality leaves recording settings alone.
+- **Audio and zoom.** Enable camera audio, select the main profile and tap the speaker on a tile. Secondary and extra live profiles are video only. Enlarge it, double-tap or pinch to zoom up to 8×. Drag to pan and use the overview to find your position.
+- **More than four cameras.** Reorder tiles, save favorite layouts and page through cameras. For larger grids on a slower connection, choose **Auto** or a lighter profile. Capacity depends on your recorder, network and cameras.
+- **Recording check.** Open the camera menu and choose **Diagnostics → Check recording** to inspect the last completed file and review gaps over the past 24 hours.
 - **Playback.** Hover over or scrub the timeline for thumbnails. Jump to an event, select a date or return to **Live**. The timeline follows the recorder clock.
 - **Export.** Choose **Export clip**, set the camera, start time and duration, then **Prepare MP4 → Download MP4**. A clip covers up to 15 continuous minutes and stops at a recording gap. **Cameras → Export CSV** saves a camera inventory.
 - **Updates.** Open **Settings → Updates → Check for updates**. Review the version and select **Install now**. Compatible signed releases install through the dashboard. [How updates and rollback work](docs/UPDATES.md)

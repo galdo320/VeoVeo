@@ -70,6 +70,13 @@ for service in cfg["services"].values():
 started=1
 compose up -d --build --wait --wait-timeout 150
 
+# Confirm that all six containers use the same built image, even on a clean host.
+runtime=$(docker inspect --format '{{.Image}}' "$(compose ps -q web)")
+for worker in recorder motion storage discovery updater; do
+    [[ $(docker inspect --format '{{.Image}}' "$(compose ps -q "$worker")") == "$runtime" ]]
+done
+echo 'All six app services share one runtime image.'
+
 # The coordinator only reports ready when web, recorder, storage, motion and
 # discovery have all sent recent healthy heartbeats for the current release.
 deadline=$((SECONDS+90))

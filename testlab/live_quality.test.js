@@ -1,0 +1,100 @@
+'use strict';
+
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {readFileSync}=require('node:fs');
+const {join}=require('node:path');
+const {webcrypto}=require('node:crypto');
+const vm=require('node:vm');
+
+const scripts=['core','views','live'].map(name=>new vm.Script(
+  readFileSync(join(__dirname,'../web',name+'.js'),'utf8'),{filename:name+'.js'}));
+function viewer(cameras,prefs=new Map()){
+  const ctx=vm.createContext({
+    document:{querySelector:()=>({addEventListener(){}})},window:{},location:{protocol:'http:'},
+    crypto:webcrypto,URLSearchParams,navigator:{},paths:{},matchMedia:()=>({addEventListener(){}}),
+    localStorage:{getItem:key=>prefs.get(key),setItem:(key,value)=>prefs.set(key,value)},cameras
+  });
+  scripts.forEach(script=>script.runInContext(ctx));
+  vm.runInContext('state={cameras,health:{system:{cpu:90}}};',ctx);
+  return ctx;
+}
+const channel=(id,width,height)=>({id,width,height,video_codec:'h264',fps:20});
+const camera=id=>({
+  id,name:'Entrance',live:{main:true,sub:true},width:2688,height:1520,
+  streams:{
+    main:channel('main',2688,1520),sub:channel('sub',640,360),
+    profiles:[channel('p2',1280,720),channel('p1',1920,1080)]
+  }
+});
+
+test('single, focus and grid follow the recording stream without writing a preference',()=>{
+  const group=Array.from({length:9},(_,i)=>camera('cam'+i));
+  const prefs=new Map();
+  for(const count of [1,4,9]){
+    const ctx=viewer(group.slice(0,count),prefs);
+    ctx.navigator.connection={saveData:true};
+    for(const mode of ['grid','focus','single']){
+      vm.runInContext("ui.mode='"+mode+"'",ctx);
+      for(const c of ctx.cameras){
+        assert.equal(ctx.chooseLive(c,false),'main');
+        assert.equal(ctx.chooseLive(c,true),'main');
+        assert.match(ctx.qualityControl(c),/value="main" selected>1520p · Main · Recording/);
+      }
+    }
+  }
+  assert.equal(prefs.size,0);
+});
+
+test('the menu lists native streams only, in descending order and with unambiguous labels',()=>{
+  const c=camera('door'),ctx=viewer([c]);
+  const menu=ctx.qualityControl(c);
+  assert.equal((menu.match(/<option /g)||[]).length,6);
+  assert.match(menu,/1520p · Main · Recording.*1080p.*720p.*360p · Secondary/s);
+  assert.doesNotMatch(menu,/4K|8K/);
+  c.streams.profiles.push({...channel('p3',1920,1080),name:'<east>',video_codec:'hevc'});
+  assert.match(ctx.qualityControl(c),/1080p · &lt;east&gt; · HEVC/);
+  assert.equal(ctx.liveProfiles(c).length,5);
+  vm.runInContext("lang='es'",ctx);
+  assert.match(ctx.qualityControl(c),/Calidad en vivo.*1520p · Principal · Grabación.*360p · Secundario/s);
+});
+
+test('Maximum uses actual pixel count even when recording is 1520p and taller streams exist',()=>{
+  const c=camera('door'),prefs=new Map(),ctx=viewer([c],prefs);
+  c.streams.profiles.push(channel('p7',3840,2160),channel('p11',7680,4320),channel('p10',1280,4800));
+  const before=JSON.stringify(c);
+  assert.equal(ctx.chooseLive(c,false),'main');
+  prefs.set('veoveo.quality.door','max');
+  assert.equal(ctx.chooseLive(c,false),'p11');
+  assert.match(ctx.qualityControl(c),/Maximum · 8K \(4320p\).*4K \(2160p\).*1520p/s);
+  prefs.set('veoveo.quality.door','p7');
+  assert.equal(ctx.chooseLive(c,true),'p7');
+  assert.equal(JSON.stringify(c),before);
+});
+
+test('secondary and on-demand channels identify video-only playback before switching',()=>{
+  const c=camera('audio'),ctx=viewer([c]);
+  c.audio=true;
+  const menu=ctx.qualityControl(c);
+  assert.match(menu,/360p · Secondary · Video only/);
+  assert.match(menu,/1080p · Profile 2 · Video only/);
+  assert.doesNotMatch(menu,/Recording · Video only|Maximum · 1520p · Video only/);
+  c.streams.profiles.push(channel('p3',3840,2160));
+  assert.match(ctx.qualityControl(c),/Maximum · 4K \(2160p\) · Video only/);
+});
+
+test('explicit preferences are per camera and survive reload, playback and a missing profile',()=>{
+  const c=camera('one'),other=camera('two'),group=[c,other];
+  const prefs=new Map([['veoveo.quality.one','p1'],['veoveo.quality.two','auto']]);
+  const ctx=viewer(group,prefs);
+  assert.equal(ctx.chooseLive(c,false),'p1');
+  assert.equal(ctx.chooseLive(other,false),'sub');
+  vm.runInContext('ui.seek=1',ctx);
+  assert.doesNotMatch(ctx.qualityControl(c),/<select/);
+  vm.runInContext('ui.seek=null',ctx);
+  assert.match(ctx.qualityControl(c),/value="p1" selected>1080p/);
+  const profile=c.streams.profiles.pop();
+  assert.equal(ctx.chooseLive(c,false),'main');
+  c.streams.profiles.push(profile);
+  assert.equal(viewer(group,prefs).chooseLive(c,true),'p1');
+});

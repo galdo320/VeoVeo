@@ -110,9 +110,9 @@ function camerasView() {
     <div class="camInfo"><h2>${camName(c)}</h2>
     <div>${dot(c.recording||c.status==='online'&&!c.recording_enabled?'green':'red')}${cameraStatus(c)}</div>
     <small>${t('Recording','Grabación')} · ${esc(describeStream(c.streams?.main||c))}</small>
-    ${c.streams?.sub?`<small>${t('Grid','Cuadrícula')} · ${esc(describeStream(c.streams.sub))}</small>`:''}
+    ${c.streams?.sub?`<small>${t('Secondary','Secundario')} · ${esc(describeStream(c.streams.sub))}</small>`:''}
     ${!demo?`<small>${esc(c.host)}${c.streams?' · '+esc(c.streams.source.toUpperCase()):''}</small>`:''}
-    <small>${c.live.sub?t('Dual stream','Doble flujo'):t('Main stream','Flujo principal')} · ${c.motion.enabled?t('Motion on','Movimiento activo'):t('Motion off','Movimiento apagado')}</small>
+    <small>${c.streams?.profiles?.length>1?liveProfiles(c).length+t(' streams',' flujos'):c.live.sub?t('Dual stream','Doble flujo'):t('Main stream','Flujo principal')} · ${c.motion.enabled?t('Motion on','Movimiento activo'):t('Motion off','Movimiento apagado')}</small>
     <div class="row">${pill('edit:'+c.id,t('Configure','Configurar'),'settings-2')}${!demo?pill('streams:'+c.id,t('Change streams','Cambiar flujos'),'radio','btn streamSettings'):''}${btn('more:'+c.id,t('Options','Opciones'),'ellipsis','btn square')}</div></div></section>`).join('')}</div>`}`;
 }
 function sampleCameraForm() {

@@ -7,7 +7,7 @@ import secrets
 import subprocess
 import threading
 import time
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from . import common as C
 from . import discovery, onvif_media
@@ -194,11 +194,22 @@ def _manual_profiles(data):
 PRIVATE = tuple(ipaddress.ip_network(n) for n in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
 
 
+def _login_ref(user, password):
+    # A setup can use a separate RTSP login. Never send it to the ONVIF
+    # service unless the owner already used the same login there.
+    return hashlib.blake2s(json.dumps([user, password]).encode(), key=_profile_key).digest()
+
+
+def _with_login(raw, user, password):
+    return camera_urls({'url_main': raw, 'username': user, 'password': password})[0]
+
+
 def _profile_list(data, session):
     user, password = data.get('username', ''), data.get('password', '')
     if not isinstance(user, str) or not isinstance(password, str) or (password and not user):
         raise SetupError('credentials')
     source = data.get('source', 'onvif')
+    endpoint = None
     if source == 'aqara':
         if 'device' in data:
             host = _lookup(session, 'aqara', data['device'])
@@ -219,6 +230,16 @@ def _profile_list(data, session):
     else:
         raise SetupError('invalid_url')
 
+    available, missed = _available(host, records, user, password)
+    binding = (endpoint, _login_ref(user, password)) if endpoint else None
+    ticket = _remember(session, 'profiles', (source, available, binding))
+    return {'ok': True, 'ticket': ticket, 'host': host, 'source': source, 'missed': missed,
+            'profiles': [dict(info, profile_ref=hashlib.blake2s(raw.encode(), key=_profile_key).hexdigest())
+                         for raw, info in available]}
+
+
+def _available(host, records, user, password, active=None):
+    """Read one selected camera. Reuse already-running feeds during refresh."""
     available = []
     missed = 0
     last_error = 'no_profiles'
@@ -232,8 +253,12 @@ def _profile_list(data, session):
                     parts.scheme not in ('rtsp', 'rtsps') or parts.fragment):
                 continue
             unique.add(raw)
-            url, _ = camera_urls({'url_main': raw, 'username': user, 'password': password})
+            url = _with_login(raw, user, password)
         except (ValueError, TypeError):
+            continue
+        if active and url in active:
+            current = active[url]
+            available.append((raw, dict(current, name=item.get('name', ''), measured=current.get('measured', True))))
             continue
         info = dict(item)
         # Media profiles usually include their encoder settings. Read the actual
@@ -262,10 +287,7 @@ def _profile_list(data, session):
     if not available:
         raise SetupError(last_error)
     available.sort(key=lambda item: item[1]['width'] * item[1]['height'], reverse=True)
-    ticket = _remember(session, 'profiles', (source, available))
-    return {'ok': True, 'ticket': ticket, 'host': host, 'source': source, 'missed': missed,
-            'profiles': [dict(info, profile_ref=hashlib.blake2s(raw.encode(), key=_profile_key).hexdigest())
-                         for raw, info in available]}
+    return available, missed
 
 
 def profile_list(data, session):
@@ -281,31 +303,41 @@ def resolve(data, session):
     """Only resolve profile indices from the same setup, without echoing stream URIs."""
     if 'ticket' not in data:
         main, sub = camera_urls(data)
-        return main, sub if sub != main else '', 'rtsp', []
-    source, catalog = _lookup(session, 'profiles', data['ticket'])
+        return main, sub if sub != main else '', 'rtsp', [], None
+    source, catalog, binding = _lookup(session, 'profiles', data['ticket'])
     main = data.get('main')
     sub = data.get('sub')
     if (type(main) is not int or not 0 <= main < len(catalog) or
             (sub is not None and (type(sub) is not int or not 0 <= sub < len(catalog) or sub == main))):
         raise SetupError('invalid_selection')
-    profiles = []
-    for index, (raw, info) in enumerate(catalog):
-        url = camera_urls({'url_main': raw, 'username': data.get('username'),
-                           'password': data.get('password')})[0]
-        profiles.append((url, info))
-    return profiles[main][0], profiles[sub][0] if sub is not None else '', source, profiles
+    user, password = data.get('username') or '', data.get('password') or ''
+    profiles = [(_with_login(raw, user, password), info) for raw, info in catalog]
+    endpoint = None
+    if binding and secrets.compare_digest(binding[1], _login_ref(user, password)):
+        endpoint = binding[0]
+    return profiles[main][0], profiles[sub][0] if sub is not None else '', source, profiles, endpoint
 
 
-def _catalog(main, sub, info, sub_info, source, profiles):
+def _catalog(main, sub, info, sub_info, source, profiles, endpoint=None, previous=None):
     """Preserve one encrypted URL per profile and only safe metadata for the UI."""
     secret = {'main': main, 'sub': sub, 'extra': {}}
     public = {'source': source, 'main': info, 'sub': sub_info, 'profiles': []}
+    if endpoint:
+        secret['onvif'] = endpoint
+        public['can_refresh'] = True
     entries = dict(profiles)
     for url, measured in [(main, info), (sub, sub_info)]:
         if url and measured:
             row = dict(entries.get(url, {}))
             row.update({key: value for key, value in measured.items() if value or not row.get(key)})
             entries[url] = dict(row, measured=True)
+    # Pinned live quality is browser-local. Preserve its identifier when
+    # a newly discovered channel sorts ahead of an existing channel.
+    slots = ['p' + str(i) for i in range(onvif_media.MAX_PROFILES)]
+    previous = previous or {}
+    pinned = {url: key for key, url in previous.items() if key in slots and url in entries}
+    free = [key for key in slots if key not in previous]
+    retired = [key for key in slots if key in previous and key not in pinned.values()]
     for index, (url, row) in enumerate(entries.items()):
         if url == main:
             key = 'main'
@@ -315,7 +347,14 @@ def _catalog(main, sub, info, sub_info, source, profiles):
             # Missing channels can reappear after setup. Keep the same key for
             # the remaining preset channels even when their sort order changes.
             path = urlsplit(url).path
-            key = 'p' + str(int(path[-1]) - 1 if source == 'aqara' and re.fullmatch(r'/ch[1-4]', path) else index)
+            if source == 'aqara' and re.fullmatch(r'/ch[1-4]', path):
+                key = 'p' + str(int(path[-1]) - 1)
+            elif url in pinned:
+                key = pinned[url]
+            else:
+                pool = free or retired
+                key = slots[index] if slots[index] in pool else pool[0]
+                pool.remove(key)
             secret['extra'][key] = url
         profile = {k: row[k] for k in PROFILE_FIELDS if k in row}
         profile.update(id=key, name=row.get('name', ''), measured=bool(row.get('measured')))
@@ -324,11 +363,11 @@ def _catalog(main, sub, info, sub_info, source, profiles):
     return C.encrypt(json.dumps(secret)), public
 
 
-def save(data, main, sub, info, sub_info, source, replace=None, profiles=()):
+def save(data, main, sub, info, sub_info, source, replace=None, profiles=(), endpoint=None):
     """The old row stays intact until both selected streams have been verified."""
     host = urlsplit(main).hostname
     name = str(data.get('name') or '').strip()[:60] or 'Camera'
-    secret, metadata = _catalog(main, sub, info, sub_info, source, profiles)
+    secret, metadata = _catalog(main, sub, info, sub_info, source, profiles, endpoint)
     db = C.db()
     with db:
         db.execute('BEGIN IMMEDIATE')
@@ -369,13 +408,59 @@ def save(data, main, sub, info, sub_info, source, replace=None, profiles=()):
     return {'ok': True, 'id': cid}
 
 
-def refresh_profiles(cid):
-    """Expand a saved channel preset without restarting either active camera connection.
+def public_catalog(cam):
+    """Old catalogs do not have a stored ONVIF endpoint. Recheck only known URLs."""
+    meta = json.loads(C.setting('stream_meta_' + cam['id'], 'null'))
+    if not meta:
+        return meta
+    try:
+        _local_ip(cam['host'])
+    except SetupError:
+        meta['can_refresh'] = False
+        return meta
+    source = meta.get('source')
+    can_read = (source == 'aqara' or (source == 'onvif' and meta.get('can_refresh')) or
+                any(p.get('id', '').startswith('p') for p in meta.get('profiles', [])))
+    meta['can_refresh'] = bool(cam['enabled'] and cam['secret'] and meta.get('main') and can_read)
+    return meta
 
-    Only previously verified preset URLs qualify. No new addresses, ports or login
-    values come from the HTTP request. Other cameras use their ONVIF service or
-    the user's own explicit URLs in setup.
-    """
+
+def _refresh_sources(host, meta, old, addr, user, password):
+    """Use only the selected camera's verified service, preset or saved streams."""
+    source = meta['source']
+    if source == 'aqara':
+        if (addr.scheme != 'rtsp' or addr.port != 8554
+                or not re.fullmatch(r'/ch[1-4]', addr.path) or addr.query or addr.fragment):
+            raise SetupError('unsupported')
+        return _aqara(host)
+    if source == 'onvif' and old.get('onvif'):
+        try:
+            endpoint = onvif_media.validate_endpoint(old['onvif'])
+            if urlsplit(endpoint).hostname != host:
+                raise SetupError('device_changed')
+            return onvif_media.profiles(endpoint, user, password)
+        except onvif_media.MediaError as exc:
+            raise SetupError(exc.code) from None
+    if source not in ('onvif', 'rtsp') or not old.get('extra'):
+        raise SetupError('unsupported')
+    # RTSP alone has no profile listing. Do not guess ports or channel paths.
+    # Only use URLs the owner previously selected for this private camera.
+    records = []
+    for profile in meta.get('profiles', []):
+        key = profile['id']
+        url = old.get(key) if key in ('main', 'sub') else old['extra'].get(key)
+        if not url:
+            raise SetupError('unsupported')
+        parts = urlsplit(url)
+        raw = parts._replace(netloc=parts.netloc.rsplit('@', 1)[-1]).geturl()
+        if parts.hostname != host or _with_login(raw, user, password) != url:
+            raise SetupError('device_changed')
+        records.append({'url': raw, 'name': profile.get('name', '')})
+    return records
+
+
+def refresh_profiles(cid):
+    """Refresh an enrolled camera on demand without touching the recording feeds."""
     if not _lookups.acquire(blocking=False):
         raise SetupError('busy')
     try:
@@ -383,42 +468,43 @@ def refresh_profiles(cid):
         cam = db.execute('SELECT * FROM cameras WHERE id=? AND enabled=1', (cid,)).fetchone()
         if not cam:
             raise SetupError('missing_camera')
-        meta = json.loads(C.setting('stream_meta_' + cid, '{}'))
-        if not meta or meta.get('source') != 'aqara' or not meta.get('main') or not cam['secret']:
+        meta = public_catalog(cam)
+        if not meta or not meta.get('can_refresh'):
             raise SetupError('unsupported')
         host = _local_ip(cam['host'])
         old = json.loads(C.decrypt(cam['secret']))
         main, sub = old['main'], old.get('sub', '')
         addr = urlsplit(main)
-        if (addr.hostname != host or addr.scheme != 'rtsp' or addr.port != 8554
-                or not re.fullmatch(r'/ch[1-4]', addr.path) or addr.query or addr.fragment):
+        if addr.hostname != host or addr.scheme not in ('rtsp', 'rtsps'):
             raise SetupError('unsupported')
-        existing = {main: meta['main']}
-        if sub and meta.get('sub'):
-            existing[sub] = meta['sub']
-        for profile in meta.get('profiles', []):
-            url = old.get('extra', {}).get(profile['id'])
-            if url:
-                existing[url] = profile
-        records = []
-        missed = 0
-        for channel in _aqara(host):
-            url = addr._replace(path=urlsplit(channel['url']).path).geturl()
-            info = existing.get(url)
-            if info is None:
-                try:
-                    info = C.stream_info(url, timeout=9)
-                    if not info.get('width') or not info.get('height'):
-                        raise RuntimeError('missing resolution')
-                except PROBE_ERRORS as exc:
-                    if probe_error(exc) == 'credentials':
-                        raise SetupError('credentials') from None
-                    missed += 1
-                    continue
-            records.append((url, dict(info, name=channel['name'], measured=True)))
-        encrypted, refreshed = _catalog(main, sub, meta['main'], meta.get('sub'), 'aqara', records)
-        if missed and len(records) <= len(meta.get('profiles', existing)):
+        user, password = unquote(addr.username or ''), unquote(addr.password or '')
+        sources = _refresh_sources(host, meta, old, addr, user, password)
+        active = {main: meta['main']}
+        if sub:
+            if not meta.get('sub'):
+                raise SetupError('unsupported')
+            active[sub] = meta['sub']
+        advertised = {_with_login(row['url'], user, password) for row in sources}
+        if not active.keys() <= advertised:
+            # Changed device or rotated URLs require re-verifying the active feeds.
+            raise SetupError('device_changed')
+        previous = old.get('extra', {})
+        if previous:
+            # Do not take another camera connection for an extra stream
+            # already in use by a viewer.
+            from . import preview
+            watching = preview.status(cid)
+            for profile in meta['profiles']:
+                key = profile['id']
+                if watching.get(key) and key in previous and previous[key] in advertised:
+                    active[previous[key]] = profile
+        available, missed = _available(host, sources, user, password, active)
+        records = [(_with_login(raw, user, password), info) for raw, info in available]
+        if missed and (len(records) <= len(active) or not set(previous.values()).issubset(dict(records))):
+            # A busy camera must not silently discard a previously usable quality.
             raise SetupError('unavailable')
+        encrypted, refreshed = _catalog(main, sub, meta['main'], meta.get('sub'), meta['source'],
+                                        records, old.get('onvif'), previous)
         with db:
             db.execute('BEGIN IMMEDIATE')
             # The owner may have edited or removed this camera while FFprobe ran.

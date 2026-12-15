@@ -77,7 +77,7 @@ def main():
             }""")
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
 
-        playing('max', main_size, switch=False)
+        playing('main', main_size, switch=False)
         assert page.evaluate("players[0].delivery==='picture'")
         if full_size:
             # Ensure TS advances past multiple playlist rolls without a hidden

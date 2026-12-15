@@ -11,9 +11,12 @@ function settings() {
     `<div class="row spread">VeoVeo ${esc(state.version)} · ${cams().filter(c=>c.recording).length}/${cams().length} ${t('recording','grabando')}</div>
     <div class="recorderClock row spread"><span>${icon('clock-3',16)}${esc(recorderZone())}</span><time>${timeOf(now(),true)}</time></div>
     ${pill('preferences',t('Clock and alerts','Reloj y alertas'),'clock-3')}
+    <span id="accountSlot" hidden></span>
+    ${canSaveRecovery()?pill('recoveryFile',t('Download recovery file','Descargar archivo de recuperación'),'download'):''}
     ${pill('updates',t('Updates','Actualizaciones'),'refresh-cw')}
     ${pill('logs',t('System log','Registro del sistema'),'activity')}${pill('logout',t('Sign out','Cerrar sesión'),'log-out')}`}
     </div>`);
+  if(!demo)loadAccountButton($('#accountSlot'));
   if($('#transport'))$('#transport').onchange=e=>{
     pref('transport',e.target.value);
     rtcBackoff.clear();
@@ -28,8 +31,22 @@ function settings() {
   };
 }
 function changeLanguage(value) {
+  const previous=$('.auth form');
+  if(previous?.hasAttribute('aria-busy'))return;
   lang=value;pref('lang',lang);
-  if(authenticated)render(); else loginView();
+  if(authenticated)return render();
+  loginView({recover:previous?.id==='recover'});
+  if(!previous)return;
+  // Move the native fields, including the file input, without copying their values.
+  const current=$('.auth form');
+  if(current?.id!==previous.id)return;
+  for(const field of $$('input',previous)){
+    const replacement=current.elements.namedItem(field.name);
+    if(field.type!==replacement.type)field.type=replacement.type;
+    field.removeAttribute('aria-invalid');
+    replacement.replaceWith(field);
+  }
+  current.onchange?.();
 }
 async function dispatch(el) {
   const [name,id]=el.dataset.do.split(':');
@@ -42,6 +59,8 @@ async function dispatch(el) {
     case 'lang':return changeLanguage(id);
     case 'settings':case 'demo':return settings();
     case 'preferences':return openPreferences();
+    case 'recoveryFile':return openRecoveryDownload();
+    case 'skipRecovery':return skipRecovery();
     case 'alerts':return showAlarms();
     case 'diagnose':return openDiagnostics(id);
     case 'findTime':return findRecording();
@@ -140,7 +159,9 @@ async function dispatch(el) {
 }
 document.addEventListener('click',e=>{
   menu.hidden=true;
-  if(e.target===modal) {
+  // Camera setup holds private fields and the scan in this dialog only.
+  // Keep them until the user explicitly closes, cancels or saves the form.
+  if(e.target===modal&&!$('#setup',modal)) {
     const r=modal.getBoundingClientRect();
     if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)modal.close();
   }

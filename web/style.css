@@ -8,7 +8,7 @@
 [hidden]{display:none!important}
 body,h1,h2,p{margin:0}
 body{min-width:320px}
-h1,h2,.brand,.feedName,strong{letter-spacing:-.025em}
+h1,h2,.feedName,strong{letter-spacing:-.025em}
 h1{font-weight:640;font-size:clamp(23px,1.8vw,30px);line-height:1.22}
 h2{font-size:17px;line-height:1.3;font-weight:620;overflow-wrap:anywhere}
 p,.hint,small{color:var(--low);font-size:13px;line-height:1.6}
@@ -23,8 +23,10 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,[t
 button:not(:disabled):active,a.btn:active{filter:brightness(.85)}
 svg{display:block;flex:none}
 header{height:var(--head);border-bottom:1px solid var(--line);padding:0 var(--pad);background:#121419;gap:clamp(30px,4vw,84px)}
-.brand{font-weight:715;font-size:22px;letter-spacing:-.045em;gap:10px}
-.brand img{width:35px;height:35px}
+.brand{position:relative;width:clamp(104px,32vw,132px);min-width:0;max-width:100%}
+.brand img{display:block;width:100%;height:auto}
+.brand span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.auth .brand{width:clamp(140px,42vw,168px)}
 nav{height:100%;gap:clamp(15px,2.1vw,42px)}
 nav button{height:100%;position:relative;font-size:14px;font-weight:510;color:var(--low);padding:0 3px;gap:9px}
 nav .active,button.blue,.link,.viewAll{color:var(--blue)}
@@ -216,8 +218,11 @@ dialog::backdrop{background:#06080dc4;backdrop-filter:blur(6px)}
 .result:not(.error){color:var(--green)}
 #warning{padding:9px 14px;background:#6c3b24;text-align:center}
 .auth{display:grid;min-height:100dvh;place-items:center;padding:20px}
-#login{max-width:380px;width:100%;padding:30px;gap:20px}
+#login{max-width:380px;min-width:0;width:100%;padding:clamp(20px,5vw,30px);gap:20px}
 #login h1{font-size:20px}
+#login .primary,#login .link,#login .language{min-height:44px}
+#login .result{font-size:13px}
+#login #forgotPassword{margin:-12px 0 -4px;font-weight:550;white-space:normal}
 .form{display:flex;flex-direction:column;gap:15px}
 .form label{font-size:13px;font-weight:500;min-width:0}
 .form label:not(.row){display:flex;flex-direction:column;gap:7px}
@@ -295,8 +300,6 @@ option{background:var(--control)}
  nav{gap:9px}
  nav button svg,.utilities .sep{display:none}
  .sideToggle{display:none}
- .brand{font-size:20px;gap:8px}
- .brand img{width:31px;height:31px}
  .cameraList{grid-template-columns:1fr}
  .camImage{width:40%}
  .archive .eventText{display:block}
@@ -322,8 +325,6 @@ option{background:var(--control)}
 }
 @media(max-width:650px){
  :root{--pad:12px;--gap:12px;--head:57px;--bar:59px;--row:14px}
- .brand{font-size:19px}
- .brand img{width:29px;height:29px}
  .utilities{gap:9px}
  .utilities button{font-size:12px}
  .language svg:last-child{display:none}
@@ -557,6 +558,22 @@ dialog{max-height:min(92dvh,calc(100dvh - env(safe-area-inset-top) - env(safe-ar
 }
 
 /* Local first-run account */
+#recoveryReminder{display:flex;align-items:center;gap:14px;padding:12px var(--pad);
+ background:#15273e;color:#e3eeff;border-bottom:1px solid #2a4562}
+#recoveryReminder>svg{color:#8edac7}
+#recoveryReminder p{color:#b6c9e2;font-size:13px}
+#recoveryReminder .row{margin-left:auto;gap:16px}
+#recoveryReminder .btn{color:#e8f3ff;background:#244776;border-color:#346098}
+#recoveryReminder .link{color:#b9d6ff}
+#recoveryReminder button,#recoveryDownload button{min-height:44px}
+#recoveryDownload p{font-size:14px}
+#recoveryDownload input[aria-invalid]{border-color:#ff9090}
+[data-do=recoveryFile]{white-space:normal}
+@media(max-width:715px){
+ #recoveryReminder{display:block;padding-block:13px}
+ #recoveryReminder>svg{display:none}
+ #recoveryReminder .row{margin-top:9px}
+}
 .firstRun{
  padding:max(20px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(20px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left));
  background:radial-gradient(ellipse at 18% 0%,#142440,transparent 55%),#0b0f16
@@ -566,7 +583,7 @@ dialog{max-height:min(92dvh,calc(100dvh - env(safe-area-inset-top) - env(safe-ar
 .claimBrand .language{min-height:44px;min-width:52px;color:#c8d6e8}
 .claimCard{display:grid;grid-template-columns:minmax(0,.95fr) minmax(0,1.05fr);border-radius:24px;
  border:1px solid #303c51;overflow:hidden;background:#141a24;box-shadow:0 25px 70px #0003}
-.claimGuide,#firstRun{padding:clamp(26px,4.1vw,46px);min-width:0}
+.claimGuide,.claimCard form{padding:clamp(26px,4.1vw,46px);min-width:0}
 .claimGuide{display:flex;flex-direction:column;justify-content:center;gap:16px;
  background:radial-gradient(circle at 20% 20%,#264774,transparent 58%),linear-gradient(145deg,#1b3254,#111c2c);
  border-right:1px solid #34435c}
@@ -579,30 +596,38 @@ dialog{max-height:min(92dvh,calc(100dvh - env(safe-area-inset-top) - env(safe-ar
 .claimGuide small{color:#aabed9}
 .claimPath{display:flex;align-items:center;gap:10px;background:#08152473;border:1px solid #87aef336;
  border-radius:11px;padding:13px;color:#c1dcff;overflow-wrap:anywhere;font-size:13px}
-#firstRun{gap:18px;justify-content:center}
+.claimCard form{gap:18px;justify-content:center}
 .claimHeading h2{font-size:22px;letter-spacing:-.035em}
 .claimHeading p{margin-top:5px;font-size:13px}
 .claimHeading b{color:#c4d9f4;font-weight:550}
 .claimField>div{position:relative;margin-top:7px}
-#firstRun .claimField input{height:46px;padding-right:48px;font-size:16px;background:#0e131c}
-#firstRun .claimField input[aria-invalid]{border-color:#ff9090}
-#firstRun .claimField .icon{position:absolute;right:1px;top:1px;height:44px;width:44px;color:#aebed1}
+.claimCard .claimField input:not([type=checkbox],[type=range]){height:46px;padding-right:48px;font-size:16px;background:#0e131c}
+#claim-user{padding-right:13px}
+.claimCard .claimField input[aria-invalid]{border-color:#ff9090}
+.claimCard .claimField .icon{position:absolute;right:1px;top:1px;height:44px;width:44px;color:#aebed1}
 .claimField small{display:block;font-size:12px;margin-top:4px}
-#firstRun .primary{height:46px;font-size:14px;margin-top:4px;background:#316ce4;border-color:#4c80e7}
-#firstRun .error{font-size:13px}
+.claimCard .primary{height:46px;font-size:14px;margin-top:4px;background:#316ce4;border-color:#4c80e7}
+.claimCard .error{font-size:13px}
+.claimPicker{display:flex;align-items:center;gap:10px;position:relative;min-width:0;min-height:46px;
+ padding:0 13px;border:1px dashed #6288bf;border-radius:9px;color:#b2d3ff;background:#1c2c45}
+.claimPicker:hover{background:#223655}
+.claimPicker:focus-within{outline:2px solid var(--blue);outline-offset:2px}
+.claimPicker:has([aria-invalid]){border-color:#ff9090}
+#claim-recovery{position:absolute;inset:0;height:100%;opacity:0;cursor:pointer;padding:0}
+#fileName{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .claimShell>.link{width:max-content;margin:14px auto 0;min-height:44px;font-size:13px;color:#9bbef7}
 @media(max-width:715px){
  .firstRun{padding: max(12px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left))}
  .claimShell{max-width:460px}
  .claimBrand{margin-bottom:10px}
  .claimCard{grid-template-columns:minmax(0,1fr);border-radius:18px}
- .claimGuide,#firstRun{padding:clamp(16px,5vw,24px)}
+ .claimGuide,.claimCard form{padding:clamp(16px,5vw,24px)}
  .claimGuide{gap:9px;border:none;border-bottom:1px solid #34435c}
  .claimArt{display:none}
  .claimGuide p{max-width:none;font-size:13px;line-height:1.45}
  .claimGuide small{font-size:12px;line-height:1.4}
  .claimPath{padding:10px;font-size:12px}
- #firstRun{gap:13px}
+ .claimCard form{gap:13px}
  .claimHeading h2{font-size:19px}
  .claimHeading p{margin-top:2px}
  .claimShell>.link{margin-top:6px}

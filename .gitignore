@@ -19,3 +19,6 @@ outputs/
 *.mp4
 *.log
 *.zip
+*.spk
+*.spk.sha256
+*.tar

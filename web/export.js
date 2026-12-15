@@ -3,7 +3,7 @@
 // A camera inventory is deliberately separate from a configuration backup.
 // Allowlist the displayed fields, excluding network addresses, paths and logins.
 function exportInventory() {
-  const rows=[['Name','Source','Main width','Main height','Video codec','Main fps','Grid width','Grid height','Recording enabled','Motion enabled']];
+  const rows=[['Name','Source','Main width','Main height','Video codec','Main fps','Secondary width','Secondary height','Recording enabled','Motion enabled']];
   for(const c of cams()){
     const main=c.streams?.main||c,sub=c.streams?.sub;
     rows.push([c.name||samples()[c.sample],demo?'Demo':(c.streams?.source||'rtsp').toUpperCase(),

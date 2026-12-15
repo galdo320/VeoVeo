@@ -137,6 +137,11 @@ def main():
             check({...c,status:'online',recording:true},{...p,error:true}).includes('Viewer stalled');
         }""")
         assert page.locator('#diagnostics').evaluate('el=>el.scrollWidth<=el.clientWidth+1')
+        press('#checkRecording')
+        page.wait_for_selector('#recordReport .diagLine')
+        report = page.locator('#recordReport')
+        assert 'Indexed files' in report.inner_text() and 'Gaps between files' in report.inner_text()
+        assert report.evaluate('el=>el.scrollWidth<=el.clientWidth+1')
         act('close')
         retry(640)
         preferences(True)

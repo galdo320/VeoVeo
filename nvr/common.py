@@ -185,8 +185,23 @@ def hash_password(password, salt=None):
     return hashlib.scrypt(password.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=32), salt
 
 
+# Package Center passes a verifier, never its plaintext password. The tag
+# exceeds the length of every existing 16-byte scrypt salt.
+DSM_SALT_TAG = b'pbkdf2-sha256:600000:'
+
+
 def check_password(password, stored_hash, salt):
-    h, _ = hash_password(password, salt)
+    if not isinstance(salt, bytes) or not isinstance(stored_hash, bytes):
+        return False
+    if salt.startswith(DSM_SALT_TAG):
+        raw = salt[len(DSM_SALT_TAG):]
+        if len(raw) not in (8, 16):
+            return False
+        h = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), raw, 600000, dklen=32)
+    elif len(salt) == 16:
+        h, _ = hash_password(password, salt)
+    else:
+        return False
     return hmac.compare_digest(h, stored_hash)
 
 

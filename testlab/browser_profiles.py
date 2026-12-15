@@ -111,7 +111,9 @@ class ProfilePlayback(unittest.TestCase):
             server = ThreadingHTTPServer((HOST,0),api.Handler)
             port = start_server(stack,server)
             pw = stack.enter_context(sync_playwright())
-            desktop = pw.chromium.launch(channel='chrome')
+            brave = os.getenv('VEO_TEST_BRAVE')
+            desktop = pw.chromium.launch(executable_path=str(Path(brave).resolve(strict=True)),
+                                         args=['--mute-audio']) if brave else pw.chromium.launch(channel='chrome')
             stack.callback(desktop.close)
             webkit = pw.webkit.launch()
             stack.callback(webkit.close)
@@ -142,7 +144,15 @@ class ProfilePlayback(unittest.TestCase):
                 page.click('#login .primary')
                 page.wait_for_selector('.liveQuality')
                 self.assertEqual(page.locator('.liveQuality option').count(),6)
-                self.assertEqual(page.input_value('.liveQuality'),'max')
+                self.assertEqual(page.input_value('.liveQuality'),'main')
+                names=page.locator('.liveQuality option').all_text_contents()
+                self.assertEqual([name.split(' · ')[0] for name in names[2:]],['1520p','1080p','720p','360p'])
+                self.assertIn('Recording',names[2])
+                self.assertTrue(page.locator('.liveQuality').evaluate('''el=>{
+                    const r=el.getBoundingClientRect();
+                    return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===el;
+                }'''))
+                check(page,'main',1520)
                 check(page,'max',1520)
                 check(page,'p1',1080)
             self.assertEqual(camera.clients,3)

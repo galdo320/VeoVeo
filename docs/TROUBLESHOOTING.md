@@ -4,7 +4,17 @@
 
 Confirm that the camera offers local ONVIF or RTSP access. Turn on the camera's local streaming feature and check its own local credentials. A cloud account may have different credentials. Use **Add camera → Discover** on the camera's LAN. A router, guest Wi-Fi or Docker Desktop may isolate multicast traffic. **Manual setup** accepts a local RTSP or RTSPS address and optional secondary stream. RTSP alone does not guarantee an automatic device announcement.
 
-If a selection expires, VeoVeo tries to match the same device and profiles again. If the identity or available profiles changed, review the new list before saving. Select a recording stream and a grid stream by measured resolution. Keep camera passwords out of issue reports.
+If a selection expires, VeoVeo tries to match the same device and profiles again. If the identity or available profiles changed, review the new list before saving. Select a recording stream and an optional secondary stream by measured resolution. Keep camera passwords out of issue reports.
+
+## A resolution or audio is missing
+
+Select the quality control on the tile. **Main · Recording** follows the recording profile, even in a large grid. **Maximum** follows the largest profile by pixel count. A previous selection on this browser takes precedence. A camera may offer 360p, 720p, 1080p and 1520p, or higher profiles such as 4K or 8K. VeoVeo cannot synthesize profiles that the camera does not supply. Actual playback depends on codecs, bandwidth and decoder support. Use the main stream for audio. Alternate live profiles use video-only HLS.
+
+Under **Cameras → Change streams**, choose **Refresh streams** when available. This checks the selected camera and keeps its recording and secondary streams in place. If an older ONVIF camera has no saved service address, select it again in the wizard to find newly advertised profiles. Manual RTSP can recheck known URLs only. Use the manufacturer's stream addresses for additional channels. If the camera is busy, close other preview apps and retry.
+
+## Check a recording
+
+Select **Diagnostics → Check recording** from the camera menu. The report counts indexed files and gaps of at least three seconds between them over the last 24 hours. Recorder interruptions are recorded separately. Maintenance or retention may explain gaps. Check the newest file time against the recorder clock and play back any period of interest. The sample decodes a limited number of video frames and counts audio packets from the latest closed file. Play the clip with sound to confirm the audio content.
 
 ## The tile shows a still picture or falls back to HLS
 

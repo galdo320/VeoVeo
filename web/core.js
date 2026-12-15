@@ -56,7 +56,7 @@ const samples = () => ({
   patio:t('Backyard','Patio'), side:t('Side gate','Portón lateral')
 });
 const photo = id => window.demoImages?.[id] || 'demo/'+id+'.jpg';
-let needsSetup=false;
+let needsSetup=false, recoveryAvailable=false;
 let state, events = [], allSamples = [], offset = 0, failed = false, authenticated = false;
 const ui = {
   page:'live', mode:'grid', primary:'', hideSide:false, wall:false,
@@ -89,7 +89,7 @@ function seedDemo() {
     ({entrance:'person',drive:'vehicle',patio:'pet',side:'motion'})[id],
     start_ms:base-minutes[i]*60000-(9*i%50)*1000,dur:8+(i*13)%35,thumb:true,
     protected_until_ms:i===3?base+59*day:0}));
-  state = {cameras,version:'0.8.3',storage:{
+  state = {cameras,version:'0.8.5',storage:{
     available:true,total:55.8*1024*GiB,free:43.2*1024*GiB,recordings:10.9*1024*GiB,other:1.7*1024*GiB,
     per_day:243*GiB,oldest_ms:base-45*day,root:'/recordings'},
     settings:{retention_mode:'free',retention_days:30,retention_free_gb:500,root:'/recordings',roots:['/recordings']},
@@ -101,17 +101,29 @@ async function api(path, data, method = data ? 'POST' : 'GET') {
   const deadline=setTimeout(()=>abort.abort(),path.startsWith('cameras/')&&!path.endsWith('/preview')||path==='cameras'?100000:15000);
   let response,result;
   try {
-    response = await fetch('/api/'+path,{method,cache:'no-store',signal:abort.signal,
+    response = await fetch('/api/'+path,{method,cache:'no-store',signal:abort.signal,mode:'same-origin',
     ...(data ? {headers:{'Content-Type':'application/json'},body:JSON.stringify(data)} : {})});
-  if (response.status === 401 && path !== 'login') {
-    authenticated=false;
-    state=null;
-    events=[];
-    if(modal.open) modal.close();
-    if(path==='state')needsSetup=(await response.json().catch(()=>({}))).setup_required===true;
-    if(!(needsSetup&&$('#firstRun')))loginView();
-    throw Error(t('Sign in to continue','Inicia sesión para continuar'));
-  }
+    if (response.status === 401 && path !== 'login' && path !== 'recover') {
+      const wasSignedIn=authenticated;
+      authenticated=false;
+      state=null;
+      events=[];
+      if(modal.open) modal.close();
+      if(path==='state'){
+        const flags=await response.json().catch(()=>({}));
+        needsSetup=flags.setup_required===true;
+        recoveryAvailable=flags.recovery_available===true;
+      }
+      // A late 401 must not clear a file selection or credentials being typed.
+      const active=needsSetup?'#firstRun':recoveryAvailable?'#login[data-dsm], #recover':'#login:not([data-dsm])';
+      if(!$(active))loginView();
+      if(wasSignedIn&&path!=='state')refresh(true);
+      throw Error(t('Sign in to continue','Inicia sesión para continuar'));
+    }
+    if(path==='recovery-file'&&response.ok){
+      if(response.status!==200||response.headers.get('Content-Type')?.split(';')[0]!=='text/plain')throw Error('Invalid file');
+      return await response.blob();
+    }
     result = await response.json();
   } finally {clearTimeout(deadline);}
   if (!response.ok || result.ok === false) throw Object.assign(Error(result.error||'Error'),result);
@@ -140,7 +152,7 @@ function dropdown(el, options) {
   menu.style.left=Math.max(10, Math.min(innerWidth-menu.offsetWidth-12,rect.right-menu.offsetWidth))+'px';
   menu.style.top=(rect.bottom+menu.offsetHeight+16<innerHeight?rect.bottom+6:Math.max(8,rect.top-menu.offsetHeight-6))+'px';
 }
-const brand = () => `<div class="brand"><img src="${window.brandImage||'icon.svg'}" alt="">VeoVeo</div>`;
+const brand = () => `<div class="brand"><img src="${window.brandImage||'veoveo.svg?v=085'}" width="576" height="144" alt=""><span>VeoVeo</span></div>`;
 const language = () => btn('language',t('Change language','Cambiar idioma'),'globe','language',lang.toUpperCase()+icon('chevron-down',14),17);
 const addCam = () => btn('add',t('Add camera','Añadir cámara'),'plus','btn primary add','<span>'+t('Add camera','Añadir cámara')+'</span>',18);
 function shell() {
@@ -155,30 +167,49 @@ function shell() {
       ${language()}<i class="sep"></i>
       ${btn('settings',t('Settings','Ajustes'),'settings','icon','',21)}
     </div></header>
-    <button id="alarms" data-do="alerts" role="status" hidden></button><div id="warning" role="alert" hidden></div><main></main>`;
+    <button id="alarms" data-do="alerts" role="status" hidden></button><div id="warning" role="alert" hidden></div>
+    ${recoveryReminder()}<main></main>`;
 }
-function loginView() {
+function loginView({recover=false,reset=false,updatedUser=''}={}) {
   disposePlayers();
   document.documentElement.lang=lang;
   if(needsSetup&&!demo)return firstRunView();
+  if(recover&&recoveryAvailable&&!demo)return firstRunView(true);
   document.title='VeoVeo · '+t('Sign in','Iniciar sesión');
   app.className='auth';
-  app.innerHTML=`<form id="login" class="card form">${brand()}
+  app.innerHTML=`<form id="login" class="card form" method="post" ${recoveryAvailable?'data-dsm':''}>${brand()}
     <h1>${t('Sign in','Iniciar sesión')}</h1>
-    <label>${t('Username','Usuario')}<input name="user" value="admin" required autocomplete="username"></label>
+    ${updatedUser?`<div class="result" role="status">${t('Account updated. Sign in again.','Cuenta actualizada. Vuelve a iniciar sesión.')}</div>`:''}
+    ${reset?`<div class="result" role="status">${t('Account updated. Sign in and download your new recovery file. The old file no longer works.',
+      'Cuenta actualizada. Inicia sesión y descarga el nuevo archivo de recuperación. El anterior ya no funciona.')}</div>`:''}
+    <label>${t('Username','Usuario')}<input name="user" value="${recoveryAvailable?'':'admin'}" required autocomplete="username" autocapitalize="off" spellcheck="false"></label>
     <label>${t('Password','Contraseña')}<input name="password" type="password" required autocomplete="current-password"></label>
-    <div class="error" role="alert"></div><button class="btn primary">${t('Sign in','Entrar')}</button>
+    <div class="error" role="alert"></div><button class="btn primary" type="submit">${t('Sign in','Entrar')}</button>
+    ${recoveryAvailable?`<button id="forgotPassword" class="link" type="button">${t('Forgot password?','¿Olvidaste tu contraseña?')}</button>`:''}
     <div class="row spread"><a href="?demo" class="link">${t('Explore demo','Explorar la demo')}</a>${language()}</div></form>`;
+  if(recoveryAvailable)$('#forgotPassword').onclick=()=>loginView({recover:true});
+  if(updatedUser){
+    $('#login [name=user]').value=updatedUser;
+    $('#login [name=password]').focus();
+  }
+  if(reset)$('#login [name=user]').focus();
   $('#login').onsubmit=async e=>{
     e.preventDefault();
     const form=e.target;
+    if(form.hasAttribute('aria-busy'))return;
+    form.setAttribute('aria-busy','true');
+    const buttons=$$('button',form);
+    buttons.forEach(button=>button.disabled=true);
     try {
-      $('button',form).disabled=true;
       await api('login',Object.fromEntries(new FormData(form)));
+      recoverySkipped=false;
       await refresh(true);
     } catch(err) {
       $('.error',form).textContent=t('Sign-in failed. Check your login or the connection.','No se pudo entrar. Revisa tus datos o la conexión.');
-    } finally { $('button',form).disabled=false; }
+    } finally {
+      buttons.forEach(button=>button.disabled=false);
+      form.removeAttribute('aria-busy');
+    }
   };
 }
 let requestId=0;
@@ -209,6 +240,8 @@ async function refresh(full=false) {
       if(request!==requestId)return;
       offset=fresh.now-sampled;
       state=fresh;
+      recoveryAvailable=fresh.recovery_available===true;
+      if(!recoveryAvailable||fresh.recovery_saved)$('#recoveryReminder')?.remove();
       events=activity.map(e=>({...e,kind:'motion'}));
     }
     needsSetup=false;
@@ -235,7 +268,7 @@ async function refresh(full=false) {
   } catch(err) {
     if(request!==requestId)return;
     if(!authenticated) {
-      if(!$('#login, #firstRun')) loginView();
+      if(!$('#login, #firstRun, #recover')) loginView();
       if(!err.message.startsWith(t('Sign in','Inicia'))) $('.error',app).textContent=t('Server unavailable','Servidor no disponible');
     } else {
       failed=true;
