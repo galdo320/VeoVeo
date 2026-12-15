@@ -89,10 +89,12 @@ class CoordinatorContract(unittest.TestCase):
         self.assertFalse(self.manager.state['repo'])
 
     def test_no_downgrade_or_unconfirmed_target(self):
-        self.manager._save(phase='available',latest='0.8.1', **self.source)
-        for v in ('0.8.2', '0.4.2', '0.8.0'):
+        major, minor, patch = updater.number(supervisor.BASE_VERSION)
+        target = f'{major}.{minor}.{patch + 1}'
+        self.manager._save(phase='available',latest=target, **self.source)
+        for v in (f'{major}.{minor}.{patch + 2}', '0.4.2', supervisor.BASE_VERSION):
             self.assertEqual(self.manager.handle(dict(action='install',version=v))['rejected'],'version_changed')
-        self.assertEqual(self.manager.handle(dict(action='install',version='0.8.1'))['rejected'],'not_ready')
+        self.assertEqual(self.manager.handle(dict(action='install',version=target))['rejected'],'not_ready')
         for role in update_client.ROLES:
             self.manager.heartbeat(dict(role=role,version=supervisor.BASE_VERSION,ready=True))
         self.assertTrue(self.manager.handle(dict(action='status'))['ready'])

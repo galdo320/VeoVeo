@@ -1,0 +1,179 @@
+// Run with node --test testlab/rtc_tracks.test.js. No browser, network or camera required.
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
+const vm = require('node:vm');
+
+const player = new vm.Script(readFileSync(join(__dirname, '../web/realtime.js'), 'utf8'),
+  {filename: 'web/realtime.js'});
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+// Give each peer its own clock. Drain promise continuations between callbacks,
+// just as the browser would between signaling, track and timer events.
+function clock() {
+  let now = 0;
+  const pending = new Set();
+  function schedule(fn, delay, repeat = false) {
+    const task = {fn, at: now + delay, repeat: repeat ? delay : 0};
+    pending.add(task);
+    return task;
+  }
+  return {
+    timers: {
+      performance: {now: () => now},
+      setTimeout: schedule,
+      setInterval: (fn, delay) => schedule(fn, delay, true),
+      clearTimeout: task => pending.delete(task),
+      clearInterval: task => pending.delete(task),
+    },
+    async advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        const next = [...pending].sort((a, b) => a.at - b.at)[0];
+        if (!next || next.at > end) break;
+        now = next.at;
+        if (next.repeat) next.at += next.repeat;
+        else pending.delete(next);
+        next.fn();
+        await flush();
+      }
+      now = end;
+    },
+  };
+}
+
+async function connect(t, {tracks = ['video', 'audio'], audio = true, failStats = false} = {}) {
+  const {timers, advance} = clock();
+  const p = {c: {id: 'gate', audio, audio_codec: 'aac'}, video: {srcObject: null}, ready: false};
+  const result = {p, advance, failures: [], plays: 0, renewals: 0, stats: 0};
+  class Stream {
+    tracks = [];
+    addTrack(track) { this.tracks.push(track); }
+    getTracks() { return this.tracks; }
+    getVideoTracks() { return this.tracks.filter(t => t.kind === 'video'); }
+    getAudioTracks() { return this.tracks.filter(t => t.kind === 'audio'); }
+  }
+  class Peer {
+    connectionState = 'connected';
+    iceConnectionState = 'connected';
+    constructor() {
+      result.emit = kind => this.ontrack?.({track: {kind, readyState: 'live', stop() {}}});
+    }
+    addTransceiver() {}
+    async createOffer() { return {type: 'offer', sdp: 'mock'}; }
+    async setLocalDescription(description) { this.localDescription = description; }
+    async setRemoteDescription(description) {
+      this.remoteDescription = description;
+      tracks.forEach(result.emit);
+    }
+    async getStats() {
+      result.stats++;
+      if (failStats) throw Error('Stats unavailable');
+      return result.report||new Map();
+    }
+    close() { this.connectionState = 'closed'; }
+  }
+  const context = vm.createContext({
+    ...timers, AbortController, RTCPeerConnection: Peer, MediaStream: Stream,
+    t: english => english,
+    fetch: async () => ({ok: true, status: 200, json: async () => ({answer: 'mock', viewer: 'mock'})}),
+    api: async () => {
+      result.renewals++;
+      if (result.rejectRenewal) throw Error('Lease ended');
+      return {ok: true};
+    },
+  });
+  player.runInContext(context);
+  context.openPeer(p, () => {
+    result.plays++;
+    p.ready = true;
+  }, reason => {
+    result.failures.push(reason);
+    p.closePeer();
+  });
+  t.after(() => p.closePeer());
+  await flush();
+  return result;
+}
+
+test('an audio track arriving after the answer joins the playing video', async t => {
+  const s = await connect(t, {tracks: ['video']});
+  await s.advance(100);
+  assert.deepEqual(s.failures, []);
+  const stream = s.p.video.srcObject;
+  s.emit('audio');
+  await s.advance(9000);
+  assert.deepEqual(s.failures, []);
+  assert.equal(s.p.video.srcObject, stream);
+  assert.equal(stream.getAudioTracks().length, 1);
+  assert.equal(s.plays, 1);
+});
+
+test('video and audio delivered together start the player only once', async t => {
+  const s = await connect(t);
+  assert.deepEqual(s.failures, []);
+  assert.equal(s.plays, 1);
+  assert.equal(s.p.video.srcObject.getTracks().length, 2);
+});
+
+test('incoming audio reports the negotiated codec and interval energy, including silence', async t => {
+  const s = await connect(t);
+  assert.equal(s.p.audioCodec, undefined);
+  const rx={type:'inbound-rtp',kind:'audio',codecId:'codec',packetsReceived:123,totalAudioEnergy:.03,totalSamplesDuration:3};
+  s.report=new Map([['rx',rx],['codec',{type:'codec',mimeType:'audio/opus'}]]);
+  await s.advance(3100);
+  assert.equal(s.p.audioPackets,123);
+  assert.equal(s.p.audioCodec,'Opus');
+  assert.equal(s.p.signalDb,-20);
+  rx.totalSamplesDuration=7;
+  await s.advance(4000);
+  assert.equal(s.p.signalDb,-Infinity);
+  await s.advance(7000);
+  assert.equal(s.p.signalDb,null);
+});
+
+test('missing requested audio causes one explained fallback at the startup deadline', async t => {
+  const s = await connect(t, {tracks: ['video']});
+  await s.advance(8499);
+  assert.deepEqual(s.failures, []);
+  await s.advance(1);
+  assert.equal(s.failures.length, 1);
+  assert.match(s.failures[0], /audio|sound/i);
+  s.emit('audio');
+  await s.advance(9000);
+  assert.equal(s.p.video.srcObject, null);
+  assert.equal(s.failures.length, 1);
+});
+
+test('a camera with audio disabled needs only video', async t => {
+  const s = await connect(t, {audio: false, tracks: ['video']});
+  await s.advance(9000);
+  assert.deepEqual(s.failures, []);
+  assert.equal(s.plays, 1);
+});
+
+test('no video after signaling gives a reason and releases the player', async t => {
+  const s = await connect(t, {tracks: ['audio']});
+  await s.advance(9000);
+  assert.equal(s.failures.length, 1);
+  assert.match(s.failures[0], /\S/);
+  assert.equal(s.plays, 0);
+  assert.equal(s.p.video.srcObject, null);
+});
+
+test('a failed stats query leaves playback and lease renewal intact', async t => {
+  const s = await connect(t, {failStats: true});
+  const stream = s.p.video.srcObject;
+  await s.advance(15000);
+  assert.ok(s.stats > 0);
+  assert.deepEqual(s.failures, []);
+  assert.ok(s.renewals >= 2);
+  assert.equal(s.p.video.srcObject, stream);
+  // A real renewal failure must still switch away from the expired stream.
+  s.rejectRenewal = true;
+  await s.advance(7000);
+  assert.equal(s.failures.length, 1);
+  assert.equal(s.p.video.srcObject, null);
+});

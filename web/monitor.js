@@ -142,7 +142,16 @@ function adviceMarkup(notes){
 }
 
 function openDiagnostics(id) {
-  popup(t('Diagnostics','Diagnóstico'),'<div class="form">'+cameraSelect('diagnosticCam',id,false)+'<section id="diagnostics"></section></div>',true);
+  popup(t('Diagnostics','Diagnóstico'),'<div class="form">'+cameraSelect('diagnosticCam',id,false)+
+    '<button type="button" class="btn" hidden id="retryRTC">'+icon('refresh-cw')+
+    t('Retry WebRTC','Reintentar WebRTC')+'</button><section id="diagnostics"></section></div>',true);
+  $('#retryRTC').onclick=()=>{
+    const current=players.find(p=>p.c.id===$('#diagnosticCam').value);
+    if(!current||current.delivery==='rtc'||!rtcEligible(current))return;
+    rtcBackoff.delete(current.c.id);
+    modal.close();
+    replaceFeed(current,'main');
+  };
   $('#diagnosticCam').onchange=()=>drawDiagnostics($('#diagnostics'));
   drawDiagnostics($('#diagnostics'));
 }
@@ -150,8 +159,10 @@ function drawDiagnostics(panel) {
   const c=cam($('#diagnosticCam').value);
   if(!c)return;
   const health=c.diagnostics||{},active=players.find(p=>p.c.id===c.id&&p.base===null);
-  const sample=recentFeed.get(c.id),last=active&&sample?.quality!==active.quality?null:sample;
+  const sample=recentFeed.get(c.id),last=active&&(sample?.quality!==active.quality||sample?.delivery!==active.delivery)?null:sample;
   const failure=liveFailures.get(c.id);
+  const rtcFailure=rtcFailures.get(c.id);
+  $('#retryRTC').hidden=!(active&&active.delivery!=='rtc'&&rtcEligible(active));
   const delivery=active?.delivery||last?.delivery;
   const playlist=c.playlists?.[delivery||active?.quality||last?.quality];
   const chosen=liveProfiles(c).find(item=>item.id===(active?.quality||last?.quality));
@@ -164,13 +175,13 @@ function drawDiagnostics(panel) {
   const row=(a,b)=>'<div class="diagLine"><span>'+esc(a)+'</span><strong>'+esc(b)+'</strong></div>';
   const rate=state.storage?.per_camera?.find(v=>v.id===c.id)?.bitrate;
   const surface=active||last;
-  const when=active?.frameAt||last?.stamp;
+  const when=active?active.frameAt:last?.stamp;
   const ranges=active?.video?.buffered;
   const lag=ranges?.length?ranges.end(ranges.length-1)-active.video.currentTime:active?null:last?.buffer;
   // Report only audio the browser actually observes, independently of the
   // camera's configured codec. Muted players can still receive AAC segments.
   const media=active?.video;
-  const audioTrack=active?.audioCodec||active?.audioAt||media?.audioTracks?.length||media?.webkitAudioDecodedByteCount;
+  const audioTrack=active?.hasAudioTrack||active?.audioCodec||active?.audioAt||media?.audioTracks?.length||media?.webkitAudioDecodedByteCount;
   const audioState=!media||active.error?'—':!audioTrack?
     (active.quality!=='main'||!c.audio?t('Off','Desactivado'):t('No track detected','Sin pista detectada')):
     [media.muted?t('Muted','Silenciado'):t('Enabled','Activado'),
@@ -193,11 +204,17 @@ function drawDiagnostics(panel) {
     </section><section><h3>${t('Live view · This device','En vivo · Este dispositivo')}</h3>
     ${row(t('Stream','Flujo'),chosen?describeStream(chosen):'—')}
     ${row(t('Player','Reproductor'),surface?.engine||'—')}
+    ${media?.videoHeight&&active.ready?row(t('Displayed video','Video mostrado'),media.videoWidth+' × '+media.videoHeight):''}
     ${row(t('Live format','Formato en vivo'),delivery==='rtc'?'WebRTC · H.264':delivery==='picture'?'MPEG-TS':delivery?'fMP4':'—')}
     ${row(t('Audio','Audio'),audioState)}
     ${audioAhead==null?'':row(t('Audio buffered','Audio en búfer'),audioAhead.toFixed(2)+' s')}
     ${media?.webkitAudioDecodedByteCount>0?row(t('Decoded audio','Audio decodificado'),bytes(media.webkitAudioDecodedByteCount)):''}
-    ${delivery==='rtc'?row(t('Network round trip','Ida y vuelta de red'),active?.rttMs!=null?active.rttMs+' ms':'—')+
+    ${delivery==='rtc'?row(t('Received video packets','Paquetes de video recibidos'),active?.videoPackets??'—')+
+      row(t('Decoded frames','Cuadros decodificados'),active?.decodedFrames??'—')+
+      row(t('Received audio packets','Paquetes de audio recibidos'),active?.audioPackets??'—')+
+      row(t('Incoming audio level','Nivel de audio recibido'),active?.signalDb===-Infinity?t('Silent','Silencio'):
+        Number.isFinite(active?.signalDb)?active.signalDb.toFixed(1)+' dBFS':'—')+
+      row(t('Network round trip','Ida y vuelta de red'),active?.rttMs!=null?active.rttMs+' ms':'—')+
       row(t('Average jitter buffer','Espera media en búfer'),active?.jitterMs!=null?active.jitterMs+' ms':'—'):`
     ${row(t('Latest HLS segment','Último segmento HLS'),unit(playlist?.segment_s,'s'))}
     ${row(t('Playlist age','Edad de la lista HLS'),playlist?.age_s!=null?playlist.age_s.toFixed(1)+' s':'—')}
@@ -210,6 +227,7 @@ function drawDiagnostics(panel) {
     ${row(t('Recovery','Recuperación'),active?.error||health.state==='reconnecting'?t('Retrying','Reintentando'):t('Automatic','Automática'))}
     ${row(t('Preview','Vista previa'),c.motion.worker==='static'?t('Unchanged for 2 min','Sin cambios por 2 min'):(active?.error?t('Stream unavailable','Flujo no disponible'):c.motion.worker||'—'))}
     ${row(t('Last playback error','Último error de reproducción'),failure?[timeOf(failure.stamp,true),qualityName(failure.quality),failure.engine,failure.reason].filter(Boolean).join(' · '):'—')}
+    ${rtcFailure&&rtcFailure!==failure?row(t('Last WebRTC error','Último error de WebRTC'),timeOf(rtcFailure.stamp,true)+' · '+rtcFailure.reason):''}
     </section></div>
     <p>${t('Buffer time measures video ready to play. It excludes delays inside the camera. Live measurements come from the latest view on this device.','El búfer indica el video listo para reproducir. Excluye la demora interna de la cámara. Las mediciones provienen de la última vista en este dispositivo.')}</p>`;
 }

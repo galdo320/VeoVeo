@@ -357,7 +357,12 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     if(!active())return;
     if(p.engine==='WebRTC'){
       rtcBackoff.set(c.id,performance.now()+120000);
-      liveFailures.set(c.id,{reason:t('Switched to HLS','Cambio a HLS'),engine:p.engine,quality,stamp:now()});
+      recovery.afterRTC=true;
+      const failure={reason,engine:p.engine,quality,stamp:now()};
+      liveFailures.set(c.id,failure);
+      rtcFailures.set(c.id,failure);
+      for(const map of [rtcFailures,rtcBackoff,liveFailures])
+        if(map.size>128)map.delete(map.keys().next().value);
       return replaceFeed(p,quality,recovery);
     }
     clearTimeout(p.checkReady);
@@ -475,6 +480,11 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     progress=performance.now();
     if(!p.ready||blocked){
       blocked=false;p.ready=true;
+      if(p.delivery==='rtc'){
+        tile.dataset.transport='rtc';
+        rtcBackoff.delete(c.id);
+        if(liveFailures.get(c.id)?.engine==='WebRTC')liveFailures.delete(c.id);
+      }
       p.playedAt=progress;
       indicator('');updateQuality();
     }
@@ -519,8 +529,8 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     else if(video.paused&&p.ready)playLive();
   },1000);
   if(wantsRTC(p)){
-    p.engine='WebRTC';p.delivery='rtc';tile.dataset.transport='rtc';
-    try{openPeer(p,playLive,()=>fallback());}catch{fallback();}
+    p.engine='WebRTC';p.delivery='rtc';
+    try{openPeer(p,playLive,fallback);}catch{fallback(t('WebRTC unavailable','WebRTC no disponible'));}
     return;
   }
   if(extraQuality(quality)){
@@ -563,7 +573,9 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   const picture=pictureMode(p.c,quality)&&(preferPicture||!p.c.live.main);
   p.delivery=picture?'picture':quality;
   const src='/live/'+c.id+'/'+p.delivery+'/index.m3u8';
-  const useNative=native&&(!library||(hevc?pass%2===0:pass%2===1));
+  // Avoid a second startup timeout on Safari after a WebRTC failure.
+  const nativeFirst=hevc||recovery.afterRTC;
+  const useNative=native&&(!library||(nativeFirst?pass%2===0:pass%2===1));
   if(useNative){
     p.engine='Native HLS';
     video.src=src;

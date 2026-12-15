@@ -1,7 +1,8 @@
 """Exercise the real UDP relay and measure generation-to-browser delay locally.
 
 Set VEO_TEST_MEDIAMTX to a MediaMTX executable. Use VEOVEO_TEST_WEBKIT=1 for
-WebKit. Only temporary recordings, login credentials and loopback ports are used.
+WebKit or set VEO_TEST_BRAVE to the Brave executable for an isolated profile.
+Only temporary recordings, login credentials and loopback ports are used.
 """
 from contextlib import ExitStack
 from pathlib import Path
@@ -170,9 +171,11 @@ def main():
             raise RuntimeError('RTSP loopback listener did not start')
         relay = start_relay(stack, media)
         url = f'rtsp://127.0.0.1:{pub}/veo_'+'a'*24
+        gop = os.getenv('VEO_TEST_GOP','10')
+        assert gop in ('10','40')
         source = subprocess.Popen([C.FFMPEG,'-nostdin','-v','error','-f','rawvideo','-pixel_format','gray',
             '-video_size','640x360','-framerate','20','-i','pipe:0','-f','lavfi','-i','sine=frequency=1000:sample_rate=48000',
-            '-vf','pad=2688:1520:0:0','-threads','2','-c:v','libx264','-preset','ultrafast','-tune','zerolatency','-pix_fmt','yuv420p','-g','10',
+            '-vf','pad=2688:1520:0:0','-threads','2','-c:v','libx264','-preset','ultrafast','-tune','zerolatency','-pix_fmt','yuv420p','-g',gop,
             '-c:a','aac','-b:a','64k','-muxdelay','0.01','-rtsp_transport','tcp','-f','rtsp',url],
             stdin=subprocess.PIPE,start_new_session=True)
         stack.callback(stop_worker,source)
@@ -199,10 +202,24 @@ def main():
         web = start_server(stack,api.ThreadingHTTPServer((HOST,0),api.Handler))
         pw = stack.enter_context(sync_playwright())
         wk=os.getenv('VEOVEO_TEST_WEBKIT')=='1'
-        browser=pw.webkit.launch() if wk else pw.chromium.launch(channel='chrome',args=['--mute-audio'])
+        native=wk and os.getenv('VEOVEO_TEST_NATIVE_HLS')=='1'
+        brave=os.getenv('VEO_TEST_BRAVE')
+        if brave:
+            assert not wk
+            browser=pw.chromium.launch(executable_path=str(Path(brave).resolve(strict=True)),
+                                       args=['--mute-audio'])
+            print('Brave · disposable browser profile',flush=True)
+        else:
+            browser=pw.webkit.launch() if wk else pw.chromium.launch(channel='chrome',args=['--mute-audio'])
         stack.callback(browser.close)
         page = browser.new_page()
         if wk:
+            if not native:
+                # Exercise the MSE recovery path independently of native HLS.
+                page.add_init_script("""const supports=HTMLMediaElement.prototype.canPlayType;
+                    HTMLMediaElement.prototype.canPlayType=function(type){
+                      return type.includes('mpegurl')?'':supports.call(this,type);
+                    };""")
             # Silence this isolated page, preserving the system volume and
             # the player's mute flag. The RTC analyser reads the stream itself.
             page.add_init_script("""const playMedia=HTMLMediaElement.prototype.play;
@@ -270,16 +287,37 @@ def main():
         assert page.evaluate('originalToneVideo===players[0].video')
         assert relay.peers
         print('PASS relay active',len(relay.peers))
+        page.wait_for_function('players[0].videoPackets>0 && players[0].audioPackets>0',timeout=10000)
+        page.click('[data-do="more:gate"]')
+        page.click('[data-do="diagnose:gate"]')
+        assert page.locator('#retryRTC').is_hidden()
+        assert '2688 × 1520' in page.inner_text('#diagnostics')
+        assert 'Enabled · Opus' in page.inner_text('#diagnostics')
+        assert 'dBFS' in page.inner_text('#diagnostics')
+        page.click('[data-do="close"]')
         pid=writer.proc.pid
         page.wait_for_function("players[0].c.live.picture",timeout=18000)
         # Drop the RTC feed, leaving the original RTSP camera running.
         realtime.stop_camera('gate')
         page.wait_for_function("players[0].ready && players[0].delivery==='picture'",timeout=22500)
         assert page.evaluate("players[0].video.videoHeight===1520 && !players[0].video.muted")
-        if wk:
+        if native:
+            page.wait_for_function("""() => {
+                const p=players[0],v=p.video;
+                return p.engine==='Native HLS' && v.audioTracks?.[0]?.enabled &&
+                    !v.paused && !v.muted && v.currentTime>1 && performance.now()-p.frameAt<1000;
+            }""",timeout=10000)
+            print('PASS native HLS fallback with enabled audio track')
+        elif wk:
             check_webkit_hls(page)
         else:
             check_tone(page,'HLS recovery',rtc=False)
+        page.click('[data-do="more:gate"]')
+        page.click('[data-do="diagnose:gate"]')
+        assert 'WebRTC' in page.inner_text('#diagnostics')
+        page.click('#retryRTC')
+        page.wait_for_function("players[0]?.ready && players[0].delivery==='rtc'",timeout=14000)
+        check_tone(page,'manual RTC retry')
         assert pid==writer.proc.pid and len(list(storage.rglob('*.mp4')))>=2
         assert not errors,errors
         print('PASS WebRTC H.264 + Opus, audio focus, HLS recovery, recording unchanged')
