@@ -21,7 +21,10 @@ function settings() {
   };
   $('#lang').onchange=e=>{changeLanguage(e.target.value);settings();};
   for(const field of ['zones','boxes'])if($('#'+field))$('#'+field).onchange=e=>{
-    ui[field]=e.target.checked;if($('#grid'))drawGrid();
+    ui[field]=e.target.checked;
+    if(!$('#grid'))return;
+    if(demo)drawGrid();
+    else for(const player of players)player.refreshZones?.();
   };
 }
 function changeLanguage(value) {

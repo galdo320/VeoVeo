@@ -25,6 +25,9 @@ python3 -B -m testlab.browser_synology
 python3 -B -m testlab.browser_updates
 python3 -B -m testlab.browser_setup
 python3 -B -m testlab.browser_mobile07
+python3 -B -m testlab.browser_management
+python3 -B -m testlab.browser_clock
+python3 -B -m testlab.browser_layouts
 python3 -B -m testlab.browser_controls
 python3 -B -m testlab.browser_realtime
 ~~~

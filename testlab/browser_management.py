@@ -199,10 +199,15 @@ def main():
         snap.touch()
         menu('watch')
         page.wait_for_selector('#grid [data-cam=gate]')
-        page.wait_for_function('document.querySelector("#grid .media img")?.naturalWidth > 0')
+        # The first-frame watchdog gives a starting camera 10 seconds before
+        # exposing snapshot recovery. Verify the poster during that interval.
+        page.wait_for_selector('#grid .media video[poster]')
+        page.wait_for_function('document.querySelector("#grid .media img")?.naturalWidth > 0', timeout=14000)
+        page.evaluate('window.savedPlayer=players[0]')
         click('settings')
         page.check('#zones')
         expect(page.locator('#grid .zoneFrame .zone')).to_have_count(1)
+        assert page.evaluate('players[0]===window.savedPlayer && !window.savedPlayer.dead')
         expect(page.locator('#modal .recorderClock time')).to_have_text(
             re.compile(r'\d\d:\d\d:\d\d'))
         close()

@@ -323,14 +323,27 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     }
     media.append(bar);
   }
-  function showZones(width,height){
-    if(p.dead||!width||!height||!ui.zones||!p.c.motion.zones.length||$('.zoneFrame',media))return;
-    const overlay=document.createElement('div');
-    overlay.className='zoneFrame';
-    overlay.style.setProperty('--ratio',width/height);
-    overlay.innerHTML=zoneRects(p.c.motion.zones);
-    media.appendChild(overlay);
-  }
+  // Zones are a presentation preference. Keep the decoder, audio focus and
+  // retry state intact, including while an offline camera shows snapshots.
+  p.refreshZones=()=>{
+    if(p.dead)return;
+    const overlay=$('.zoneFrame',media);
+    const image=$('img',media);
+    const width=image?.naturalWidth||video.videoWidth;
+    const height=image?.naturalHeight||video.videoHeight;
+    if(!ui.zones||!p.c.motion.zones.length||!width||!height){
+      overlay?.remove();
+      return;
+    }
+    const frame=overlay||document.createElement('div');
+    frame.style.setProperty('--ratio',width/height);
+    if(!overlay){
+      frame.className='zoneFrame';
+      frame.innerHTML=zoneRects(p.c.motion.zones);
+      media.appendChild(frame);
+    }
+  };
+  video.addEventListener('resize',p.refreshZones);
   function rememberFailure(reason) {
     // Only local error categories, never messages or URLs from a camera.
     liveFailures.set(c.id,{reason,engine:p.engine,quality,delivery:p.delivery,stamp:now()});
@@ -380,7 +393,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     if(p.c.live.snapshot){
       const img=new Image();
       img.alt='';
-      img.onload=()=>showZones(img.naturalWidth,img.naturalHeight);
+      img.onload=p.refreshZones;
       media.append(img);
       img.src=snap(p.c);
       p.timer=setInterval(()=>{if(!document.hidden&&p.c.live.snapshot)img.src=snap(p.c);},2000);
@@ -439,7 +452,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   video.addEventListener('loadeddata',()=>{
     if(!active())return;
     updateQuality();
-    showZones(video.videoWidth,video.videoHeight);
+    p.refreshZones();
     if(historical){
       clearTimeout(p.watch);p.ready=true;syncPlayback(p);
     }
