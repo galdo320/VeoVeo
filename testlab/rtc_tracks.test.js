@@ -47,7 +47,7 @@ function clock() {
 async function connect(t, {tracks = ['video', 'audio'], audio = true, failStats = false} = {}) {
   const {timers, advance} = clock();
   const p = {c: {id: 'gate', audio, audio_codec: 'aac'}, video: {srcObject: null}, ready: false};
-  const result = {p, advance, failures: [], plays: 0, renewals: 0, stats: 0};
+  const result = {p, advance, failures: [], plays: 0, renewals: 0, stats: 0, document: {hidden:false}};
   class Stream {
     tracks = [];
     addTrack(track) { this.tracks.push(track); }
@@ -77,6 +77,7 @@ async function connect(t, {tracks = ['video', 'audio'], audio = true, failStats 
   }
   const context = vm.createContext({
     ...timers, AbortController, RTCPeerConnection: Peer, MediaStream: Stream,
+    document:result.document, Date:{now:timers.performance.now},
     t: english => english,
     fetch: async () => ({ok: true, status: 200, json: async () => ({answer: 'mock', viewer: 'mock'})}),
     api: async () => {
@@ -176,4 +177,34 @@ test('a failed stats query leaves playback and lease renewal intact', async t =>
   await s.advance(7000);
   assert.equal(s.failures.length, 1);
   assert.equal(s.p.video.srcObject, null);
+});
+
+test('a hidden page stops extending the lease and recognizes expiry on return', async t=>{
+  const s=await connect(t);
+  await s.advance(7100);
+  assert.equal(s.renewals,1);
+  s.document.hidden=true;
+  await s.advance(24899);
+  assert.equal(s.p.leaseExpired(),false);
+  await s.advance(1);
+  assert.equal(s.renewals,1);
+  assert.deepEqual(s.failures,[]);
+  s.document.hidden=false;
+  assert.equal(s.p.leaseExpired(),true);
+});
+
+test('a return just before expiry renews once without restarting video', async t=>{
+  const s=await connect(t);
+  s.document.hidden=true;
+  await s.advance(24900);
+  assert.equal(s.renewals,0);
+  s.document.hidden=false;
+  s.p.resumeLease();
+  s.p.resumeLease();
+  await flush();
+  await s.advance(1000);
+  assert.equal(s.p.leaseExpired(),false);
+  assert.equal(s.renewals,1);
+  assert.equal(s.plays,1);
+  assert.deepEqual(s.failures,[]);
 });

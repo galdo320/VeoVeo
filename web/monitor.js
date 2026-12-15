@@ -88,11 +88,18 @@ function rtcAdvice(ice){
 function rtcRows(ice,row,previous=false){
   if(!ice)return '';
   const source=ice.source==='recorder'?t('Recorder relay','Retransmisión del grabador'):
+    ice.source==='tap'?t('Shared live feed','Señal en vivo compartida'):
     ice.source==='camera'?t('Direct camera','Cámara directa'):'';
-  const counts=(a,b)=>(a??'—')+' / '+(b??'—');
+  const counts=(...values)=>values.map(v=>v??'—').join(' / ');
+  const v=ice.video;
   return '<h3>'+(previous?t('WebRTC · Last failure','WebRTC · Último fallo'):t('WebRTC · Current','WebRTC · Actual'))+'</h3>'+
     (source?row(t('Source','Origen'),source):'')+
     (ice.code?row(t('Bridge error','Error del puente'),ice.code):'')+
+    (v?row(t('Video packets · received / lost','Paquetes de video · recibidos / perdidos'),counts(v.packetsReceived,v.packetsLost))+
+      row(t('Frames · received / decoded / dropped','Cuadros · recibidos / decodificados / descartados'),counts(v.framesReceived,v.framesDecoded,v.framesDropped))+
+      row(t('Decoded fps / keyframes','FPS decodificados / cuadros clave'),counts(v.fps,v.keyFramesDecoded))+
+      row(t('Requests · NACK / PLI','Solicitudes · NACK / PLI'),counts(v.nackCount,v.pliCount))+
+      row(t('Freezes / RTP jitter','Congelaciones / variación RTP'),counts(v.freezeCount,v.jitterMs==null?null:v.jitterMs+' ms')):'')+
     row(t('ICE state · Gathering','Estado ICE · Recopilación'),[ice.state||'—',ice.gathering||'—'].join(' · '))+
     row(t('Candidates · Local / remote','Candidatos · Locales / remotos'),counts(ice.local,ice.remote))+
     row(t('ICE pairs · Selected','Pares ICE · Seleccionado'),(ice.pairs??'—')+' · '+
@@ -298,9 +305,7 @@ function drawDiagnostics(panel) {
     ${row(t('Audio','Audio'),audioState)}
     ${audioAhead==null?'':row(t('Audio buffered','Audio en búfer'),audioAhead.toFixed(2)+' s')}
     ${media?.webkitAudioDecodedByteCount>0?row(t('Decoded audio','Audio decodificado'),bytes(media.webkitAudioDecodedByteCount)):''}
-    ${delivery==='rtc'?row(t('Received video packets','Paquetes de video recibidos'),active?.videoPackets??'—')+
-      row(t('Decoded frames','Cuadros decodificados'),active?.decodedFrames??'—')+
-      row(t('Received audio packets','Paquetes de audio recibidos'),active?.audioPackets??'—')+
+    ${delivery==='rtc'?row(t('Received audio packets','Paquetes de audio recibidos'),active?.audioPackets??'—')+
       row(t('Incoming audio level','Nivel de audio recibido'),active?.signalDb===-Infinity?t('Silent','Silencio'):
         Number.isFinite(active?.signalDb)?active.signalDb.toFixed(1)+' dBFS':'—')+
       row(t('Network round trip','Ida y vuelta de red'),active?.rttMs!=null?active.rttMs+' ms':'—')+

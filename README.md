@@ -3,7 +3,7 @@
 **A local video recorder for ONVIF and RTSP cameras.** Watch a live camera, find the moment you need on a timeline and save it as an MP4. The recorder runs on a Synology NAS or a computer with Docker Desktop. Open the dashboard in a browser.
 
 [![Verify VeoVeo](https://github.com/galdo320/VeoVeo/actions/workflows/verify.yml/badge.svg)](https://github.com/galdo320/VeoVeo/actions/workflows/verify.yml)
-[**0.8.6 app preview**](https://github.com/galdo320/VeoVeo/releases/tag/v0.8.6) · [Try the offline demo](https://github.com/galdo320/VeoVeo/releases/download/v0.8.0/VeoVeo-Demo.html) · [Roadmap](ROADMAP.md) · [Test results and limits](docs/VALIDATION.md)
+[**0.8.7 app preview**](https://github.com/galdo320/VeoVeo/releases/tag/v0.8.7) · [Try the offline demo](https://github.com/galdo320/VeoVeo/releases/download/v0.8.0/VeoVeo-Demo.html) · [Roadmap](ROADMAP.md) · [Test results and limits](docs/VALIDATION.md)
 
 ![Four demonstration cameras, recent activity and timeline previews](docs/screenshots/live.jpg)
 
@@ -32,7 +32,7 @@ The kits include the application, configuration and platform launcher or setup a
 
 ## Watch and review
 
-- **Live video.** Automatic playback tries WebRTC on the main H.264 stream. If the direct feed fails, VeoVeo tries WebRTC again using the recorder’s live video. HLS takes over if that path also fails. The grid and enlarged view default to **Main · Recording**. Use the quality selector on a tile to choose a detected profile, **Maximum** for the largest one or **Auto** for layout-based selection. Previous selections on this browser are remembered. Changing live quality leaves recording settings alone.
+- **Live video.** WebRTC shares the recorder’s incoming H.264 video before it is cut into segments. If the shared feed is unavailable, the viewer can use a separate camera connection. On failure, it can use recent recorder segments over WebRTC, then HLS. **Reconnect viewer** retries live playback on this device while recording continues. The grid and enlarged view default to **Main · Recording**. Use the quality selector on a tile to choose a detected profile, **Maximum** for the largest one or **Auto** for layout-based selection. Previous selections on this browser are remembered. Changing live quality leaves recording settings alone.
 - **Audio and zoom.** Enable camera audio, select the main profile and tap the speaker on a tile. Secondary and extra live profiles are video only. Enlarge it, double-tap or pinch to zoom up to 8×. Drag to pan and use the overview to find your position.
 - **More than four cameras.** Reorder tiles, save favorite layouts and page through cameras. For larger grids on a slower connection, choose **Auto** or a lighter profile. Capacity depends on your recorder, network and cameras.
 - **Recording check.** Open the camera menu and choose **Diagnostics → Check recording** to inspect the last completed file and review gaps over the past 24 hours.

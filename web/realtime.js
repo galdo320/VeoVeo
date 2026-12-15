@@ -18,7 +18,7 @@ function retryFromRecorder(p){
   // The server checks freshness because the last /state may be out of date.
   if(p.recovery.recorderOnce||p.ice?.source==='recorder')return false;
   if(!p.c.live?.picture&&!p.c.recording)return false;
-  return p.ice?.source==='camera'||
+  return p.ice?.source==='camera'||p.ice?.source==='tap'||
     ['source_unavailable','publisher_unavailable','media_unavailable'].includes(p.ice?.code);
 }
 const rtcAvailable=()=>!demo&&state?.webrtc&&typeof RTCPeerConnection==='function';
@@ -30,6 +30,23 @@ function rtcEligible(p){
 function wantsRTC(p){
   return rtcEligible(p)&&!(rtcBackoff.get(p.c.id)>performance.now());
 }
+// Keep only numeric video counters for the most recent sample. A stats
+// object can contain peer addresses, track names and browser identifiers.
+function rtcVideoStats(v,previous,elapsed){
+  const counters={};
+  for(const key of ['packetsReceived','packetsLost','framesReceived','framesDecoded',
+      'framesDropped','freezeCount','nackCount','pliCount','keyFramesDecoded']){
+    if(Number.isSafeInteger(v[key])&&(v[key]>=0||key==='packetsLost'))counters[key]=v[key];
+  }
+  if(Number.isFinite(v.jitter)&&v.jitter>=0)counters.jitterMs=Math.round(v.jitter*1000);
+  const delta=counters.framesDecoded-previous?.framesDecoded;
+  // Older web engines omit framesPerSecond. Approximate it only when
+  // two valid reports are separated by a meaningful interval.
+  const fps=Number.isFinite(v.framesPerSecond)&&v.framesPerSecond>=0?v.framesPerSecond:
+    elapsed>=500&&delta>=0?1000*delta/elapsed:null;
+  if(Number.isFinite(fps))counters.fps=Math.round(fps*10)/10;
+  return counters;
+}
 function transportSetting(){
   if(demo)return '';
   const enabled=rtcAvailable();
@@ -37,8 +54,8 @@ function transportSetting(){
   const hint=!state.webrtc?t('HLS is active. Check that the recorder is running the full VeoVeo project with WebRTC enabled.',
     'HLS activo. Comprueba que el proyecto de VeoVeo esté completo y tenga WebRTC activado.'):
     !enabled?t('This browser can use HLS.','Este navegador puede usar HLS.'):
-    t('WebRTC tries the main H.264 stream directly, then uses the recorder if the camera feed fails. HLS is the final fallback.',
-      'WebRTC intenta primero el flujo H.264 principal. Si falla, usa la señal del grabador y, como último recurso, HLS.');
+    t('WebRTC uses the live H.264 feed shared with the recorder when available. If live video fails, it can use the recorder’s recent segments. HLS is the last fallback.',
+      'WebRTC usa la señal H.264 en vivo compartida con el grabador cuando está disponible. Si falla, puede usar los segmentos recientes del grabador. HLS es el último recurso.');
   return '<div class="transportSetting"><label>'+label+'<select id="transport" '+(enabled?'':'disabled')+'>'+
     optionsHtml([['auto',t('Automatic · WebRTC first','Automático · Preferir WebRTC')],['hls',t('Standard · HLS','Estándar · HLS')]],
       !enabled||pref('transport')==='hls'?'hls':'auto')+'</select></label><p>'+hint+'</p></div>';
@@ -51,6 +68,10 @@ function openPeer(p,play,fail){
   const previous=rtcFailures.get(p.c.id);
   const ice=p.ice={local:null,remote:null};
   let closed=false, timer, viewer, disconnected, checking=false, started=false, statsTimer;
+  // Match the server's 25 s lease. Wall time keeps advancing while mobile
+  // browsers suspend their timers and performance clock.
+  let renewedAt, lastVideoSample;
+  p.leaseExpired=()=>viewer&&Date.now()-renewedAt>=25000;
   let stage=t('Could not create the WebRTC offer','No se pudo crear la oferta WebRTC');
   const closeViewer=key=>fetch('/api/'+path,{method:'POST',keepalive:true,
     headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'close',viewer:key})}).catch(()=>{});
@@ -100,8 +121,12 @@ function openPeer(p,play,fail){
           }
         }
         if((v.kind||v.mediaType)==='video'){
-          p.videoPackets=v.packetsReceived;
-          p.decodedFrames=v.framesDecoded;
+          if(/^video\/(rtx|red|ulpfec|flexfec)/i.test(stats.get(v.codecId)?.mimeType))return;
+          const stamp=performance.now();
+          ice.video=rtcVideoStats(v,ice.video,stamp-lastVideoSample);
+          lastVideoSample=stamp;
+          p.videoPackets=ice.video.packetsReceived;
+          p.decodedFrames=ice.video.framesDecoded;
           if(v.jitterBufferEmittedCount&&Number.isFinite(v.jitterBufferDelay))
             p.jitterMs=Math.round(v.jitterBufferDelay*1000/v.jitterBufferEmittedCount);
         }
@@ -187,8 +212,9 @@ function openPeer(p,play,fail){
       throw Error('RTC');
     }
     viewer=result.viewer;
+    renewedAt=Date.now();
     if(closed){closeViewer(viewer);return;}
-    if(result.source==='camera'||result.source==='recorder')ice.source=result.source;
+    if(['camera','tap','recorder'].includes(result.source))ice.source=result.source;
     stage=t('Browser rejected the media format','El navegador rechazó el formato multimedia');
     await pc.setRemoteDescription({type:'answer',sdp:result.answer});
     if(closed)return;
@@ -196,14 +222,17 @@ function openPeer(p,play,fail){
     iceState();
     statsTimer=setTimeout(()=>{if(!closed)sample();},3000);
     const check=async()=>{
-      if(closed||checking)return;
+      if(closed||checking||document.hidden)return;
       checking=true;
       try{
         await api(path,{action:'renew',viewer});
+        renewedAt=Date.now();
         if(!closed)sample();
       }catch{if(!closed)fail(t('WebRTC session ended','La sesión WebRTC terminó'));}
       finally{checking=false;}
     };
+    // A return just before expiry cannot wait for the next periodic tick.
+    p.resumeLease=()=>{if(Date.now()-renewedAt>=7000)check();};
     timer=setInterval(check,7000);
   }
   connect().catch(()=>{if(!closed)fail(stage);});

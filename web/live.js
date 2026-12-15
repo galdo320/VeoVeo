@@ -374,9 +374,23 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     if(p.engine)recovery.passes[quality]=(recovery.passes[quality]||0)+1;
     if(quality!=='sub')recovery.holdUntil=performance.now()+120000;
   }
+  // Suspended pages may lose the viewer lease even if the camera is fine.
+  // Rejoin the live feed on return, without applying a failure cooldown.
+  function rejoin(){
+    if(p.dead||document.hidden)return;
+    rtcBackoff.delete(c.id);
+    replaceFeed(p,quality);
+  }
+  function parkPeer(){
+    p.error=true;
+    clearInterval(p.watch);
+    p.closePeer?.();
+    p.retryNow=rejoin;
+  }
   function fallback(reason=t('Stream unavailable','Flujo no disponible')) {
     if(!active())return;
     if(p.engine==='WebRTC'){
+      if(document.hidden)return parkPeer();
       rtcBackoff.set(c.id,performance.now()+120000);
       recovery.afterRTC=true;
       const failure={reason,engine:p.engine,quality,stamp:now()};
@@ -392,7 +406,10 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
         p.error=true;
         indicator(t('Reconnecting via recorder…','Reconectando con el grabador…'));
         clearInterval(p.watch);
-        const retry=()=>replaceFeed(p,quality,recovery);
+        const retry=()=>{
+          if(document.hidden){p.retryNow=rejoin;return;}
+          replaceFeed(p,quality,recovery);
+        };
         p.retry=setTimeout(retry,1500);
         Promise.resolve(p.closePeer?.()).then(()=>{
           if(p.dead)return;
@@ -446,7 +463,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     const locked=liveMode(p.c)==='max';
     indicator(locked?(p.c.live.snapshot?t('Snapshots · Reconnecting at maximum quality','Capturas · Reconectando a calidad máxima'):
       t('Reconnecting at maximum quality','Reconectando a calidad máxima'))+' · '+t('Retry','Reintentar'):
-      title+' · '+t('Retry','Reintentar'),retry);
+      title+' · '+t('Retry','Reintentar'),()=>rtcEligible(p)?rejoin():retry());
     p.retry=setTimeout(retry,Math.min(12000,1200*2**Math.min(4,recovery.tries-1)));
   }
 
@@ -537,8 +554,11 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   };
   video.addEventListener('timeupdate',moving);
   p.resumeLive=()=>{
+    if(document.hidden)return;
     if(p.error)return p.retryNow?.();
     if(!active())return;
+    if(p.leaseExpired?.())return rejoin();
+    p.resumeLease?.();
     // Background tabs can suspend both playback and frame callbacks. Keep
     // the real last-frame timestamp for diagnostics while restarting the watchdog.
     progress=p.resumedAt=performance.now();
@@ -576,6 +596,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   },1000);
   if(wantsRTC(p)){
     p.engine='WebRTC';p.delivery='rtc';
+    if(document.hidden)return parkPeer();
     try{openPeer(p,playLive,fallback);}catch{fallback(t('WebRTC unavailable','WebRTC no disponible'));}
     return;
   }

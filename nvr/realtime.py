@@ -4,12 +4,14 @@ from http.client import HTTPConnection, HTTPException
 import os
 import re
 import secrets
+import stat
 import subprocess
 import threading
 import time
 from urllib.parse import urlsplit
 
 from . import common as C
+from .live_tap import tap_path
 from .record import end_process, fresh_playlist
 
 SIGNAL_PORT = 18889
@@ -63,6 +65,24 @@ def _command(row, path):
     return _publish(C.input_args(source), path, row['audio'] and row['audio_codec'])
 
 
+def _tap_input(cid):
+    """Join the recorder at its next live keyframe, before HLS segmentation."""
+    if not C.SAFE_ID.fullmatch(cid):
+        return None
+    path = tap_path(cid)
+    try:
+        if not stat.S_ISSOCK(os.lstat(path).st_mode):
+            return None
+    except OSError:
+        return None
+    # Keep the first complete GOP. Discarding probe packets with nobuffer
+    # costs a second keyframe on cameras with long GOPs. The live producer
+    # already supplies the clock, so this input must never be paced with -re.
+    return ['-nostdin', '-protocol_whitelist', 'unix', '-timeout', '4000',
+            '-analyzeduration', '250000', '-probesize', '2097152',
+            '-f', 'mpegts', '-i', 'unix:' + path]
+
+
 def _preview_input(cid):
     # The recorder atomically publishes this rolling playlist and its TS
     # fragments in RAM. Never read an archive or an address from the viewer.
@@ -75,13 +95,14 @@ def _preview_input(cid):
 
 def _publish(args, path, audio):
     cmd = [C.FFMPEG, '-hide_banner', '-loglevel', 'error'] + args
-    cmd += ['-map','0:v:0','-c:v','copy']
+    cmd += ['-map','0:v:0','-c:v','copy','-bsf:v','h264_mp4toannexb,dump_extra=freq=keyframe']
     if audio:
         cmd += ['-map','0:a:0?', '-c:a','libopus','-ar','48000','-ac','2','-b:a','64k',
                 '-application','lowdelay','-frame_duration','20']
     else:
         cmd += ['-an']
     return cmd + ['-f','rtsp','-rtsp_transport','tcp','-muxdelay','0.05',
+                  '-max_interleave_delta','100000','-flush_packets','1',
                   f'rtsp://127.0.0.1:{PUBLISH_PORT}/{path}']
 
 
@@ -94,10 +115,14 @@ class Source(threading.Thread):
         self.path = 'veo_' + secrets.token_hex(12)
         self.viewers = {}
         self.audio = bool(row['audio'] and row['audio_codec'])
-        self.origin = 'recorder' if preview else 'camera'
+        # All viewers share the recorder input when available, including
+        # across container boundaries. Older workers still support RTSP.
+        tap = None if preview else _tap_input(self.cid)
+        self.origin = 'recorder' if preview else 'tap' if tap else 'camera'
         self.established = False
         self.done = threading.Event()
-        cmd = _publish(preview, self.path, self.audio) if preview else _command(row, self.path)
+        args = preview or tap
+        cmd = _publish(args, self.path, self.audio) if args else _command(row, self.path)
         self.proc = C.spawn(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def retire(self):
@@ -121,7 +146,7 @@ class Source(threading.Thread):
                 return False
             if self.proc.poll() is None:
                 return True
-            if self.established or self.origin != 'camera' or (self.cid, 'recorder') in _pool:
+            if self.established or self.origin == 'recorder' or (self.cid, 'recorder') in _pool:
                 return False
             args = _preview_input(self.cid)
             if not args:
@@ -225,7 +250,19 @@ def request(cid, session, data):
         if src and src.done.is_set():
             src.retire()
             src = _pool.get(cid)
-        if recorder and src and src.origin == 'camera':
+        if (not recorder and src and src.origin == 'recorder' and
+                _tap_input(cid) and (not src.viewers or len(_pool) < MAX_CAMERAS)):
+            # A reconnect or a new tab should rejoin the live feed even if
+            # another viewer still needs the slower segment-based fallback.
+            if src.viewers:
+                src.slot = (cid, 'recorder')
+                _pool[src.slot] = _pool.pop(cid)
+            else:
+                src.retire()
+            src = None
+        if recorder and not src:
+            src = _pool.get((cid, 'recorder'))
+        if recorder and src and src.origin != 'recorder':
             # A stalled browser must never get the same direct publisher
             # back. Leave it running only for the viewers still using it.
             if src.viewers:

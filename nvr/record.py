@@ -20,6 +20,7 @@ import threading
 import time
 
 from . import common as C, record_health as health
+from .live_tap import LiveTap, tap_output
 
 LEGACY = re.compile(r'(\d{4})-(\d{2})-(\d{2})/(\d{2})/(\d{2})(\d{2})\.mp4$')
 NAME = r'(\d{13})-([a-f0-9]{16})-(\d{8,})'
@@ -235,7 +236,7 @@ class Recorder(threading.Thread):
     def cam(self):
         return C.db().execute('SELECT * FROM cameras WHERE id=?', (self.cam_id,)).fetchone()
 
-    def build_cmd(self, cam, recording=None):
+    def build_cmd(self, cam, recording=None, *, tap_fd=None):
         if recording is None:
             recording = bool(cam['recording'])
         url, _ = C.cam_urls(cam)
@@ -273,6 +274,8 @@ class Recorder(threading.Thread):
         except OSError:
             picture = False
         if picture:
+            if tap_fd is not None:
+                cmd += tracks + tap_output(tap_fd)
             cmd += ['-map', '0:v:0', '-c:v', 'copy', '-bsf:v', 'h264_mp4toannexb']
             if cam['audio'] and acodec:
                 cmd += ['-map', '0:a:0?', '-af', 'aresample=48000:async=1000',
@@ -335,6 +338,7 @@ class Recorder(threading.Thread):
 
     def supervise(self):
         backoff = 1
+        tap_enabled = True
         last = self.stats['last_write_ms']
         if last and C.now_ms() - last > 3000:
             self.open_gap(last)
@@ -347,23 +351,37 @@ class Recorder(threading.Thread):
             if not recording or blocked:
                 self.open_gap()
             self.prefix = self.pending = self.proc = None
+            self.frames = 0
             started = time.monotonic()
             reason = 'Video connection ended'
+            tap = None
             try:
-                cmd = self.build_cmd(cam, recording and not blocked)
+                if tap_enabled and (cam['video_codec'] or '').lower() in ('h264', 'avc'):
+                    tap = LiveTap.open(self.cam_id)
+                cmd = self.build_cmd(cam, recording and not blocked, tap_fd=tap.write_fd if tap else None)
                 with _writers_lock:
                     if self.prefix:
                         _writers.add(self.prefix)
                 self.stats.update(started_ms=C.now_ms(), pending_bytes=0, fps=0, bitrate_bps=0)
                 self.publish('blocked' if blocked else 'starting',
                              'Recording folder unavailable' if blocked else '')
-                self.proc = C.spawn(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+                self.proc = C.spawn(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+                                    pass_fds=(tap.write_fd,) if tap else ())
+                if tap:
+                    tap.handed_off()
                 reason = self.watchdog(recording, blocked)
             except Exception as exc:
                 reason = 'Recording folder unavailable' if not storage_ready() else 'Writer failed (' + type(exc).__name__ + ')'
             finally:
                 if self.proc:
                     end_process(self.proc)
+                if tap:
+                    tap.close()
+                    # An unsupported FFmpeg option or unavailable descriptor
+                    # must not leave this recorder in an endless startup loop.
+                    if not self.frames:
+                        tap_enabled = False
+                if self.proc:
                     if self.pending:
                         try:
                             self.drain_reports()

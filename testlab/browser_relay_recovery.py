@@ -6,7 +6,7 @@ ICE, audio, playback time, recording, and the watchdog continue normally.
 from nvr import realtime
 
 
-def check_frozen_peer(page, writer, check_tone):
+def check_frozen_peer(page, writer, check_tone, origin='camera'):
     pid = writer.proc.pid
     offers, hls = [], []
 
@@ -19,10 +19,10 @@ def check_frozen_peer(page, writer, check_tone):
                 offers.append(data.get('source'))
 
     page.on('request', observe)
-    assert realtime._pool['gate'].origin == 'camera'
-    assert page.evaluate("""() => {
+    assert origin in ('tap', 'camera') and realtime._pool['gate'].origin == origin
+    assert page.evaluate("""origin => {
         const p=players[0], v=p.video;
-        if(!p.ready || !p.c.live.picture || p.ice.source!=='camera' ||
+        if(!p.ready || !p.c.live.picture || p.ice.source!==origin ||
            !v.requestVideoFrameCallback || v.muted || !p.frameAt)return false;
         window.frozenPeer=tonePeer;
         window.frozenVideo=v;
@@ -31,13 +31,13 @@ def check_frozen_peer(page, writer, check_tone):
         // without touching the player's freshness timestamps or retry logic.
         v.requestVideoFrameCallback=()=>0;
         return true;
-    }""")
+    }""", origin)
     page.wait_for_function("""() => {
         const p=players[0];
         return tonePeer===frozenPeer && frozenPeer.connectionState==='connected' &&
             p.ready && performance.now()-p.frameAt>2000 && p.video.currentTime>frozenTime+1;
     }""", timeout=6500)
-    check_tone(page, 'direct peer still connected during frame stall')
+    check_tone(page, f'{origin} peer still connected during frame stall')
     page.wait_for_function("""() => {
         const p=players[0];
         return p?.ready && p.video!==frozenVideo;

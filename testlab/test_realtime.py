@@ -1,5 +1,8 @@
 """Media relay contract with no network access."""
 import unittest
+from pathlib import Path
+import socket
+import tempfile
 from unittest.mock import Mock, patch
 from nvr import api, common as C, realtime as rt
 from testlab import test_api
@@ -67,6 +70,64 @@ class RealtimeTests(unittest.TestCase):
         self.browser={'user':'admin'}
         self.assertEqual(self.post(self.path,keep)[0],404)
         self.assertEqual(self.post(self.path,dict(keep,action='close'))[0],404)
+
+    def test_live_tap_avoids_camera_and_completed_files(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as tmp, patch.object(C,'LIVE_DIR',tmp):
+            path=Path(rt.tap_path('lab'))
+            path.parent.mkdir(parents=True)
+            with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as feed:
+                feed.bind(str(path))
+                feed.listen()
+                with patch.object(C,'cam_urls',side_effect=AssertionError('Second reader')):
+                    a=self.post(self.path,self.request)[1]
+                    b=self.post(self.path,self.request)[1]
+                self.assertEqual([a['source'],b['source']],['tap','tap'])
+                self.spawn.assert_called_once()
+                cmd=self.spawn.call_args.args[0]
+                self.assertEqual(cmd[cmd.index('-i')+1],'unix:'+str(path))
+                self.assertEqual(cmd[cmd.index('-protocol_whitelist')+1],'unix')
+                self.assertNotIn('-re',cmd)
+                self.assertIn('libopus',cmd)
+                self.assertEqual(cmd[cmd.index('-c:v')+1],'copy')
+                with patch.object(rt,'fresh_playlist',return_value=True):
+                    c=self.post(self.path,dict(self.request,source='recorder'))[1]
+                self.assertEqual(c['source'],'recorder')
+                self.assertEqual(rt._pool['lab'].origin,'tap')
+                self.assertEqual(self.post(self.path,dict(viewer=a['viewer'],action='renew'))[0],200)
+
+    def test_unusable_tap_path_does_not_open_files(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as tmp, patch.object(C,'LIVE_DIR',tmp):
+            path=Path(rt.tap_path('lab'))
+            path.parent.mkdir(parents=True)
+            path.touch()
+            self.assertIsNone(rt._tap_input('lab'))
+            self.assertIsNone(rt._tap_input('../lab'))
+            with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as feed:
+                other=path.with_name('other.sock')
+                feed.bind(str(other))
+                path.unlink()
+                path.symlink_to(other)
+                self.assertIsNone(rt._tap_input('lab'))
+
+    def test_new_viewer_joins_live_tap_while_other_viewer_uses_slow_fallback(self):
+        with patch.object(rt,'fresh_playlist',return_value=True):
+            old=self.post(self.path,dict(self.request,source='recorder'))[1]
+        with patch.object(rt,'_tap_input',return_value=['-i','unix:/local/feed.sock']):
+            new=self.post(self.path,self.request)[1]
+            self.assertEqual(new['source'],'tap')
+            self.assertEqual(self.post(self.path,dict(self.request,source='recorder'))[1]['source'],'recorder')
+        self.assertEqual(self.spawn.call_count,2)
+        self.assertEqual(self.post(self.path,dict(viewer=old['viewer'],action='renew'))[0],200)
+        self.assertEqual(self.post(self.path,dict(viewer=new['viewer'],action='close'))[0],200)
+        self.assertEqual(rt._pool['lab'].origin,'recorder')
+
+    def test_failed_tap_recovers_once_without_opening_camera(self):
+        self.spawn.side_effect=[Mock(**{'poll.return_value':1}),Mock(**{'poll.return_value':None})]
+        with patch.object(rt,'_tap_input',return_value=['-i','unix:/local/feed.sock']), \
+                patch.object(rt,'fresh_playlist',return_value=True), \
+                patch.object(C,'cam_urls',side_effect=AssertionError('Second reader')):
+            self.assertEqual(self.post(self.path,self.request)[1]['source'],'recorder')
+        self.assertEqual(self.spawn.call_count,2)
 
     def test_audio_disabled_and_logout(self):
         self.db.execute('UPDATE cameras SET audio=0')

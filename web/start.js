@@ -106,7 +106,9 @@ async function dispatch(el) {
       ['history:'+id,t('View events','Ver eventos'),'history'],
       ['export:'+id,t('Export clip','Exportar clip'),'download'],
       ...(demo?[['simulate:'+id,t('Simulate motion','Simular movimiento'),'activity']]:
-        [['streams:'+id,t('Change streams','Cambiar flujos'),'radio'],['reconnect:'+id,t('Reconnect','Reconectar'),'refresh-cw']]),
+        [['streams:'+id,t('Change streams','Cambiar flujos'),'radio'],
+          ...(ui.page==='live'?(ui.seek===null?[['retryLive:'+id,t('Reconnect viewer','Reconectar visor'),'refresh-cw']]:[]):
+            [['reconnect:'+id,t('Reconnect','Reconectar'),'refresh-cw']])]),
       ['remove:'+id,t('Remove camera','Quitar cámara'),'trash-2']]);
     case 'simulate':
       if(!c.motion.enabled)return toast(t('Motion is disabled','Detección desactivada'));
@@ -115,7 +117,14 @@ async function dispatch(el) {
       ui.seek=ui.end=null;ui.playing=false;ui.mode='grid';
       await refresh(true);$('[data-cam="'+id+'"]')?.classList.add('alert');
       return toast(t('Motion detected · ','Movimiento detectado · ')+(c.name||samples()[c.sample]));
-    case 'reconnect':await api('cameras/'+id+'/reconnect',{});toast(t('Reconnecting…','Reconectando…'));return refresh(true);
+    case 'retryLive':{
+      // Retrying playback should never restart the writer or tear down other tiles.
+      const current=players.find(p=>p.c.id===id&&p.base===null&&!p.dead);
+      if(!current)return;
+      rtcBackoff.delete(id);
+      return replaceFeed(current,current.quality);
+    }
+    case 'reconnect':await api('cameras/'+id+'/reconnect',{});rtcBackoff.delete(id);toast(t('Reconnecting…','Reconectando…'));return refresh(true);
     case 'remove':
       if(!confirm(t('Remove this camera? Its recordings will leave this view. Existing files remain subject to retention.','¿Quitar la cámara? Sus grabaciones saldrán de esta vista. Los archivos siguen sujetos a la política de retención.')))return;
       if(demo)state.cameras=cams().filter(item=>item!==c);

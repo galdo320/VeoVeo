@@ -89,7 +89,7 @@ function seedDemo() {
     ({entrance:'person',drive:'vehicle',patio:'pet',side:'motion'})[id],
     start_ms:base-minutes[i]*60000-(9*i%50)*1000,dur:8+(i*13)%35,thumb:true,
     protected_until_ms:i===3?base+59*day:0}));
-  state = {cameras,version:'0.8.6',storage:{
+  state = {cameras,version:'0.8.7',storage:{
     available:true,total:55.8*1024*GiB,free:43.2*1024*GiB,recordings:10.9*1024*GiB,other:1.7*1024*GiB,
     per_day:243*GiB,oldest_ms:base-45*day,root:'/recordings'},
     settings:{retention_mode:'free',retention_days:30,retention_free_gb:500,root:'/recordings',roots:['/recordings']},
@@ -152,7 +152,7 @@ function dropdown(el, options) {
   menu.style.left=Math.max(10, Math.min(innerWidth-menu.offsetWidth-12,rect.right-menu.offsetWidth))+'px';
   menu.style.top=(rect.bottom+menu.offsetHeight+16<innerHeight?rect.bottom+6:Math.max(8,rect.top-menu.offsetHeight-6))+'px';
 }
-const brand = () => `<div class="brand"><img src="${window.brandImage||'veoveo.svg?v=086'}" width="576" height="144" alt=""><span>VeoVeo</span></div>`;
+const brand = () => `<div class="brand"><img src="${window.brandImage||'veoveo.svg?v=087'}" width="576" height="144" alt=""><span>VeoVeo</span></div>`;
 const language = () => btn('language',t('Change language','Cambiar idioma'),'globe','language',lang.toUpperCase()+icon('chevron-down',14),17);
 const addCam = () => btn('add',t('Add camera','Añadir cámara'),'plus','btn primary add','<span>'+t('Add camera','Añadir cámara')+'</span>',18);
 function shell() {

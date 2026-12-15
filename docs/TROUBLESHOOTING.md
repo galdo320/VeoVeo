@@ -18,7 +18,11 @@ Select **Diagnostics → Check recording** from the camera menu. The report coun
 
 ## The tile shows a still picture or falls back to HLS
 
-The automatic player first tries a direct WebRTC feed. If it stops, the browser makes one WebRTC attempt using the recorder’s live preview. This avoids opening another camera connection. The relay can add delay. **Diagnostics → WebRTC · Current → Source** shows **Direct camera** or **Recorder relay**. A previous failure may remain visible even after playback recovers. If the recorder feed is missing or the second WebRTC attempt fails, VeoVeo uses HLS.
+Check **Diagnostics → WebRTC · Current → Source**. **Shared live feed** takes the recording stream before segmentation. **Direct camera** opens a separate reader if sharing is unavailable. **Recorder relay** uses completed segments for recovery and adds delay. HLS is the last fallback. **Camera options → Reconnect viewer** in Live view requests a fresh stream without restarting the recording. **Cameras → Reconnect** restarts the camera connection and can interrupt recording.
+
+If ICE is connected and packets arrive but decoded frames stay at zero, check the keyframe, loss and retransmission counters. Increasing packet loss or repeated freezes can point to delivery problems. A zero keyframe count means the decoder has yet to produce a complete keyframe. The previous failure stays visible after recovery. Counters alone do not locate a lost packet.
+
+To measure delay, point a test camera at a running millisecond clock and photograph the clock beside the live tile in one shot. Compare the two times across several samples after startup. Network round trip, jitter buffer and first-frame time each measure a different part of the playback path.
 
 1. Check the recording timeline and open a recent clip. A healthy recording can coexist with a failed live session.
 2. In the camera menu, check live format, resolution and connection status. Select the main H.264 stream for WebRTC. Enable **Automatic · WebRTC first** in settings.

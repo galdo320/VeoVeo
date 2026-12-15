@@ -33,7 +33,7 @@ test('a direct source can fail over once before or after the first frame',()=>{
     videoPackets:50,decodedFrames:0,c:{live:{picture:true}}};
   assert.equal(ctx.retryFromRecorder(p),true);
   for(const patch of [{ready:true,decodedFrames:2032},{decodedFrames:1},{videoPackets:0},
-      {ready:true,ice:{source:'camera',state:'disconnected'}},
+      {ready:true,ice:{source:'camera',state:'disconnected'}},{ready:true,ice:{source:'tap'}},
       {ice:{state:'failed',source:'camera'}},{ice:{code:'publisher_unavailable'}},
       {ice:{code:'media_unavailable'}},{ice:{code:'source_unavailable'}}])
     assert.equal(ctx.retryFromRecorder({...p,...patch}),true);
@@ -155,4 +155,33 @@ test('only fixed bridge codes are shown on offer failure',async()=>{
       assert.match(s.failure().reason,/WebRTC/);
     }
   }
+});
+
+test('shared feed metrics survive failover without exposing raw stats or RTX traffic',async()=>{
+  const video={type:'inbound-rtp',kind:'video',codecId:'h264',packetsReceived:107,packetsLost:3,
+    nackCount:8,pliCount:2,keyFramesDecoded:0,framesDecoded:0,framesReceived:20,framesDropped:1,
+    freezeCount:0,jitter:.023,framesPerSecond:0,trackIdentifier:'private-track',ssrc:456789};
+  const report=new Map([['video',video],['h264',{mimeType:'video/H264'}],
+    ['rtx',{mimeType:'video/rtx'}],['resend',{...video,codecId:'rtx',packetsReceived:4}]]);
+  const s=await session({report,result:{source:'tap'}});
+  s.ctx.peer.iceConnectionState='connected';
+  await s.tick(8000);
+  assert.match(s.panel(),/WebRTC · Current.*Shared live feed.*107 \/ 3.*20 \/ 0 \/ 1.*0 \/ 0.*8 \/ 2.*0 \/ 23 ms/);
+  await s.tick(8500);
+  assert.match(s.failure().reason,/Video arrived but did not decode/);
+  video.packetsReceived=222;
+  assert.match(s.panel(),/WebRTC · Last failure.*Shared live feed.*107 \/ 3/);
+  assert.doesNotMatch(JSON.stringify(s.failure().ice)+s.panel(),/private-|trackIdentifier|456789|candidate:/);
+});
+
+test('video stats preserve zero, skip missing counters and derive fps from coherent samples',()=>{
+  const ctx=vm.createContext({});
+  scripts[0].runInContext(ctx);
+  const first=ctx.rtcVideoStats({packetsReceived:0,packetsLost:NaN,nackCount:'private-text',
+    framesDecoded:12,framesDropped:-5,jitter:Infinity});
+  assert.deepEqual({...first},{packetsReceived:0,framesDecoded:12});
+  assert.equal(ctx.rtcVideoStats({framesDecoded:152},first,7000).fps,20);
+  assert.equal(ctx.rtcVideoStats({framesDecoded:12},first,7000).fps,0);
+  assert.equal(ctx.rtcVideoStats({framesDecoded:0},first,7000).fps,undefined);
+  assert.equal(ctx.rtcVideoStats({framesDecoded:15},first,20).fps,undefined);
 });

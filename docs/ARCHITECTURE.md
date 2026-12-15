@@ -6,7 +6,8 @@ A single Compose project starts eight services. Each camera supplies its own RTS
 flowchart LR
   camera[Camera] -->|RTSP| recorder
   camera -->|Secondary stream| motion
-  camera -->|Main stream on demand| web
+  recorder -->|Live H.264 and audio over a private socket| web
+  camera -.->|If sharing is unavailable| web
   recorder --> library[(Recording library)]
   motion --> library
   storage --> library
@@ -35,7 +36,11 @@ flowchart LR
 
 When a browser requests a compatible H.264 main stream, a shared FFmpeg publisher copies video and converts enabled audio to Opus. The browser negotiates through the authenticated web API. The [MediaMTX](https://mediamtx.org/docs/features/webrtc-specific-features) signaling and RTSP listeners stay on loopback inside the web network namespace. The kits configure no external ICE servers. The only published media port is UDP 8189, forwarded internally to the relay on 18189.
 
-WebRTC can require one more camera connection. The current pool allows up to nine simultaneous camera publishers and 32 viewer sessions across them. These are software limits. Real capacity depends on camera session limits, network throughput, decoding and available memory. A separate HLS path handles fallback and other profiles. Video compatibility depends on the browser and codec. H.264 is the recommended starting point.
+The recorder copies H.264 packets into an isolated, bounded FFmpeg output before HLS segmentation. A worker drains that output independently of the viewer. A new publisher starts on a keyframe over a private Unix socket in the shared live volume. Slow readers get disconnected. The microphone track follows the camera audio setting. The web worker only runs an Opus publisher while viewers need it.
+
+If the socket is missing, a direct RTSP reader may open a second camera connection. If a WebRTC publisher fails, a separate publisher can read recent, completed segments from the recorder. This adds delay. The viewer can still recover through HLS. A foreground tab can rejoin WebRTC after the browser suspends its session.
+
+The current pool allows up to nine simultaneous camera publishers and 32 viewer sessions across them. These are software limits. Real capacity depends on camera session limits, network throughput, decoding and available memory. A separate HLS path handles fallback and other profiles. Video compatibility depends on the browser and codec. H.264 is the recommended starting point.
 
 ## Storage and time
 

@@ -1,0 +1,182 @@
+"""Recorder-to-publisher IPC tests with local synthetic media only."""
+import os
+from pathlib import Path
+import queue
+import select
+import shutil
+import socket
+import stat
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from nvr import common as C, live_tap as tap, record
+
+
+def ts(header):
+    return bytes.fromhex(header).ljust(tap.TS, b'\xff')
+
+
+TABLES = ts('47 40 00 10') + ts('47 50 00 10')
+IDR = TABLES + ts('47 41 00 30 07 50')
+DELTA = TABLES + ts('47 41 00 30 07 10')
+
+
+class TapTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = root = Path(tmp.name)
+        video = root / 'recordings'
+        video.mkdir()
+        self.enterContext(patch.multiple(C, LIVE_DIR=str(root), DATA_DIR=str(root),
+                                         CACHE_DIR=str(root / 'cache'), DB_PATH=str(root / 'state.db'),
+                                         KEY_PATH=str(root / 'key'), _local=threading.local(),
+                                         ALLOWED_ROOTS=[str(video)], SEGMENT_SECONDS=2,
+                                         DEFAULTS={**C.DEFAULTS, 'root': str(video)}))
+        self.enterContext(patch.object(record, '_closed', queue.Queue()))
+        self.path = Path(tap.tap_path('gate'))
+
+    def wait_for(self, check, timeout=4):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if check():
+                return
+            time.sleep(.02)
+        self.fail('Timed out waiting for recorder tap')
+
+    def launch(self):
+        feed = tap.LiveTap.open('gate')
+        self.assertIsNotNone(feed)
+        self.addCleanup(feed.close)
+        return feed
+
+    def connect(self):
+        client = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        client.settimeout(2)
+        client.connect(str(self.path))
+        return client
+
+    def test_failure_is_optional_and_unrelated_files_are_untouched(self):
+        with self.assertRaises(ValueError):
+            tap.tap_path('../other')
+        with patch.object(os, 'pipe', side_effect=OSError('Unavailable')):
+            self.assertIsNone(tap.LiveTap.open('gate'))
+        self.assertFalse(self.path.exists())
+        self.path.touch()
+        self.assertIsNone(tap.LiveTap.open('gate'))
+        self.assertTrue(self.path.is_file())
+        self.path.unlink()
+        feed = self.launch()
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+        self.path.unlink()
+        self.path.touch()
+        feed.close()
+        self.assertTrue(self.path.is_file())
+
+    def test_late_join_uses_next_keyframe_across_partial_reads(self):
+        feed = self.launch()
+        client = self.connect()
+        self.wait_for(lambda: len(feed.clients) == 1)
+        os.write(feed.write_fd, DELTA + IDR[:-80])
+        self.wait_for(lambda: bool(feed.tail))
+        os.write(feed.write_fd, IDR[-80:] + DELTA)
+        with client.makefile('rb') as stream:
+            self.assertEqual(stream.read(len(IDR + DELTA)), IDR + DELTA)
+        feed.close()
+        self.assertFalse(feed.thread.is_alive())
+        self.assertFalse(self.path.exists())
+
+    def test_slow_reader_is_evicted_and_replacement_gets_new_data(self):
+        feed = self.launch()
+        idle = self.connect()
+        self.wait_for(lambda: len(feed.clients) == 1)
+        os.set_blocking(feed.write_fd, False)
+        block = memoryview(IDR * 8192)
+        deadline = time.monotonic() + 5
+        while block and time.monotonic() < deadline:
+            if select.select([], [feed.write_fd], [], .2)[1]:
+                block = block[os.write(feed.write_fd, block):]
+        self.assertFalse(block)
+        self.wait_for(lambda: not feed.clients)
+        self.assertTrue(idle.recv(1))
+        self.wait_for(lambda: not select.select([feed.read_fd], [], [], 0)[0])
+        client = self.connect()
+        self.wait_for(lambda: len(feed.clients) == 1)
+        os.write(feed.write_fd, IDR)
+        with client.makefile('rb') as stream:
+            self.assertEqual(stream.read(len(IDR)), IDR)
+
+    def camera(self):
+        db = C.init_db()
+        self.addCleanup(db.close)
+        source = str(self.root / 'camera.mp4')
+        db.execute("INSERT INTO cameras(id,name,url_main,audio,video_codec,audio_codec) "
+                   "VALUES('gate','Gate',?,1,'h264','aac')", (source,))
+        return db.execute('SELECT * FROM cameras').fetchone()
+
+    def test_audio_policy_and_main_output_order(self):
+        camera = self.camera()
+        writer = record.Recorder(camera)
+        for audio in (0, 1):
+            cmd = writer.build_cmd(dict(camera, audio=audio), tap_fd=12)
+            self.assertEqual(cmd.count('-i'), 1)
+            self.assertEqual(cmd[-1], str(Path(C.live_dir('gate', 'main')) / 'index.m3u8'))
+            output = cmd[next(i for i, v in enumerate(cmd) if v.endswith('.part'))+1:cmd.index('pipe:12')]
+            self.assertIn('mpegts', output)
+            self.assertEqual('0:a:0?' in output, bool(audio))
+            self.assertEqual(output[output.index('-c:v')+1], 'copy')
+            self.assertEqual(output[output.index('-drop_pkts_on_overflow')+1], '1')
+        self.assertNotIn('pipe:12', writer.build_cmd(dict(camera, video_codec='hevc'), tap_fd=12))
+
+    def test_writer_retries_without_tap_when_ffmpeg_cannot_start(self):
+        writer = record.Recorder(self.camera())
+        seen = []
+
+        def reject(cmd, **kwargs):
+            seen.append(kwargs['pass_fds'])
+            if len(seen) == 2:
+                writer.stop_flag.set()
+            raise OSError('Test launch failure')
+
+        with patch.object(C, 'spawn', side_effect=reject):
+            writer.supervise()
+        self.assertEqual([len(fds) for fds in seen], [1, 0])
+        self.assertFalse(self.path.exists())
+
+    @unittest.skipUnless(shutil.which(C.FFMPEG) and shutil.which(C.FFPROBE), 'FFmpeg required')
+    def test_ffmpeg_joins_running_camera_and_recording_continues(self):
+        camera = self.camera()
+        subprocess.run([C.FFMPEG, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+                        'testsrc2=size=640x360:rate=20', '-f', 'lavfi', '-i', 'sine=sample_rate=8000',
+                        '-t', '6', '-c:v', 'libx264', '-threads', '2', '-g', '40', '-bf', '0',
+                        '-preset', 'ultrafast', '-c:a', 'aac', camera['url_main']], check=True, timeout=15)
+        self.enterContext(patch.object(C, 'input_args',
+                                       lambda name: ['-nostdin', '-re', '-stream_loop', '-1', '-i', name]))
+        writer = record.Recorder(camera)
+        writer.start()
+        self.addCleanup(writer.stop)
+        files = lambda: list((self.root / 'recordings').rglob('*.mp4'))
+        self.wait_for(lambda: self.path.exists() and files(), timeout=9)
+        pid, baseline = writer.proc.pid, len(files())
+        output = self.root / 'live.mp4'
+        subprocess.run([C.FFMPEG, '-nostdin', '-v', 'error', '-protocol_whitelist', 'unix',
+                        '-f', 'mpegts', '-probesize', '1048576', '-analyzeduration', '250000',
+                        '-timeout', '4500', '-i', 'unix:' + str(self.path),
+                        '-t', '1', '-map', '0:v:0', '-map', '0:a:0', '-c:v', 'copy', '-c:a', 'libopus',
+                        '-ar', '48000', '-ac', '2', '-application', 'lowdelay', str(output)],
+                       check=True, timeout=10)
+        video, audio = C.probe(str(output), rtsp=False)['streams']
+        self.assertEqual((video['codec_name'], video['width'], video['height']), ('h264', 640, 360))
+        self.assertEqual(audio['codec_name'], 'opus')
+        subprocess.run([C.FFMPEG, '-v', 'error', '-xerror', '-i', str(output), '-f', 'null', '-'],
+                       check=True, timeout=5)
+        self.wait_for(lambda: len(files()) > baseline)
+        self.assertEqual(writer.proc.pid, pid)
+        self.assertEqual(writer.stats['reconnects'], 0)
+        self.assertEqual(C.probe(str(files()[-1]), rtsp=False)['streams'][1]['codec_name'], 'aac')
+        writer.stop()
+        self.assertFalse(self.path.exists())

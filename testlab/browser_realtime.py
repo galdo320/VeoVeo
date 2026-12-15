@@ -2,9 +2,12 @@
 
 Set VEO_TEST_MEDIAMTX to a MediaMTX executable. Use VEOVEO_TEST_WEBKIT=1 for
 WebKit or set VEO_TEST_BRAVE to the Brave executable for an isolated profile.
+Use VEO_TEST_TAP=1 to require the recorder's live tap instead of a second
+camera reader. VEO_STRESS=1 adds high-detail keyframes and a moving pattern.
 Only temporary recordings, login credentials and loopback ports are used.
 """
 from contextlib import ExitStack
+import json
 from pathlib import Path
 import os
 import secrets
@@ -41,6 +44,40 @@ def clock(proc):
         except (BrokenPipeError, ValueError):
             break
         frame += 1
+
+
+def source_video(stress):
+    """Keep the top-left optical clock intact while varying the stream load."""
+    if not stress:
+        gop = os.getenv('VEO_TEST_GOP', '10')
+        assert gop in ('10', '40')
+        return ['-vf', 'pad=2688:1520:0:0', '-g', gop]
+    # Seeded static luma texture creates large IDRs, while the moving
+    # pattern generates a sustained load between them. A two-second GOP
+    # makes damaged reference frames visible over multiple samples.
+    return ['-f', 'lavfi', '-i', 'testsrc2=size=960x540:rate=20',
+            '-filter_complex_threads', '2', '-filter_complex',
+            '[0:v]pad=2688:1520:0:0,format=yuv420p,noise=c0s=12:c0f=u:c0_seed=86[base];'
+            '[base][2:v]overlay=x=640:y=360:shortest=1[v]',
+            '-map', '[v]', '-map', '1:a:0', '-g', '40', '-qp', '28']
+
+
+def check_stress_recording(storage):
+    # Check the stream actually recorded rather than the encoder settings.
+    files = sorted(storage.rglob('*.mp4'))
+    assert len(files) >= 2
+    packets = json.loads(subprocess.check_output([
+        C.FFPROBE, '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+        'packet=size,flags,dts_time', '-of', 'json', str(files[-1])], timeout=10))['packets']
+    keys = [i for i, p in enumerate(packets) if 'K' in p['flags']]
+    assert len(keys) >= 2 and keys[1]-keys[0] == 40, keys
+    start, end = keys[:2]
+    seconds = float(packets[end]['dts_time']) - float(packets[start]['dts_time'])
+    assert abs(seconds-2) < .05, seconds
+    mbps = sum(int(p['size']) for p in packets[start:end])*8/seconds/1e6
+    key_bytes = int(packets[start]['size'])
+    print(f'STRESS measured {mbps:.2f} Mb/s · {key_bytes} B keyframe · 20 fps · GOP 40', flush=True)
+    assert 2 <= mbps <= 4 and key_bytes >= 130000, (mbps, key_bytes)
 
 
 def start_relay(stack, media):
@@ -143,6 +180,10 @@ def check_webkit_hls(page):
 
 def main():
     assert HOST == '127.0.0.1'
+    tap = os.getenv('VEO_TEST_TAP') == '1'
+    stress = os.getenv('VEO_STRESS') == '1'
+    reuse = os.getenv('VEO_TEST_REUSE_PREVIEW') == '1'
+    assert not (tap and reuse), 'Choose live tap or completed preview recovery, not both'
     binary = Path(os.environ['VEO_TEST_MEDIAMTX']).resolve(strict=True)
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -171,11 +212,9 @@ def main():
             raise RuntimeError('RTSP loopback listener did not start')
         relay = start_relay(stack, media)
         url = f'rtsp://127.0.0.1:{pub}/veo_'+'a'*24
-        gop = os.getenv('VEO_TEST_GOP','10')
-        assert gop in ('10','40')
         source = subprocess.Popen([C.FFMPEG,'-nostdin','-v','error','-f','rawvideo','-pixel_format','gray',
             '-video_size','640x360','-framerate','20','-i','pipe:0','-f','lavfi','-i','sine=frequency=1000:sample_rate=48000',
-            '-vf','pad=2688:1520:0:0','-threads','2','-c:v','libx264','-preset','ultrafast','-tune','zerolatency','-pix_fmt','yuv420p','-g',gop,
+            *source_video(stress),'-threads','2','-c:v','libx264','-preset','ultrafast','-tune','zerolatency','-pix_fmt','yuv420p',
             '-c:a','aac','-b:a','64k','-muxdelay','0.01','-rtsp_transport','tcp','-f','rtsp',url],
             stdin=subprocess.PIPE,start_new_session=True)
         stack.callback(stop_worker,source)
@@ -199,13 +238,20 @@ def main():
         writer.start()
         stack.callback(writer.stop)
         stack.callback(realtime.shutdown)
-        reuse = os.getenv('VEO_TEST_REUSE_PREVIEW')=='1'
-        if reuse:
+        if tap:
+            # Fail on any attempt to open a second RTSP reader, even if
+            # the player would recover through a different route.
+            direct = stack.enter_context(patch.object(realtime, '_command',
+                side_effect=AssertionError('Unexpected second camera connection')))
+        else:
+            stack.enter_context(patch.object(realtime, '_tap_input', lambda cid: None))
+        if reuse or tap:
             for _ in range(120):
                 if record.fresh_playlist('gate','picture'):
                     break
                 time.sleep(.1)
             assert record.fresh_playlist('gate','picture')
+        if reuse:
             # Only the second reader receives this unavailable local path.
             # The recorder keeps its real stream and FFmpeg process.
             command = realtime._command
@@ -271,6 +317,11 @@ def main():
         except Exception:
             print('player', page.evaluate('[typeof RTCPeerConnection,players[0]?.engine,players[0]?.delivery,liveFailures.get("gate")]'),errors)
             raise
+        origin = 'tap' if tap else 'recorder' if reuse else 'camera'
+        assert realtime._pool['gate'].origin == origin
+        assert page.evaluate('players[0].ice.source') == origin
+        if tap:
+            direct.assert_not_called()
         page.click('[data-do="sound:gate"]')
         check_tone(page,'before enlarge')
         page.evaluate('window.originalToneVideo=players[0].video')
@@ -278,27 +329,39 @@ def main():
         check_tone(page,'enlarged')
         assert page.evaluate('originalToneVideo===players[0].video')
         page.wait_for_timeout(1200)
-        delays=page.evaluate("""async()=>{
+        delays, distinct=page.evaluate("""async()=>{
           const v=players[0].video, canvas=document.createElement('canvas');
           canvas.width=640;canvas.height=360;
-          const g=canvas.getContext('2d',{willReadFrequently:true}), samples=[];
+          const g=canvas.getContext('2d',{willReadFrequently:true}), samples=[],ticks=new Set();
           for(let j=0;j<40;j++){
             await new Promise(resolve=>setTimeout(resolve,100));
             g.drawImage(v,0,0);
             const data=g.getImageData(0,150,640,1).data;
             let tick=0;
             for(let i=0;i<16;i++)if(data[(i*40+20)*4]>128)tick|=1<<i;
+            ticks.add(tick);
             samples.push((Math.floor(Date.now()/10)-tick+65536)%65536*10);
           }
-          return samples;
+          return [samples,ticks.size];
         }""")
-        print('Generation to display, ms',len(delays),'samples · median',statistics.median(delays),'p95',sorted(delays)[37],flush=True)
+        print('Generation to display, ms',origin, len(delays),'samples · median',statistics.median(delays),
+              'p95',sorted(delays)[37], 'max', max(delays), 'distinct frames', distinct, flush=True)
+        if stress:
+            print('STRESS inbound video', page.evaluate("""async()=>{
+                const stats=await tonePeer.getStats();
+                const video=[...stats.values()].find(x=>x.type==='inbound-rtp'&&x.kind==='video');
+                const {packetsLost,packetsReceived,keyFramesDecoded,framesDecoded,nackCount,pliCount}=video;
+                return {packetsLost,packetsReceived,keyFramesDecoded,framesDecoded,nackCount,pliCount};
+            }"""), flush=True)
+            assert distinct >= 35, distinct
         if reuse:
             # Completed TS fragments add delay. Keep the direct test's budget separate.
             assert realtime._pool['gate'].origin == 'recorder'
             assert max(delays) < 8500
         else:
             assert statistics.median(delays)<1000 and sorted(delays)[37]<1000
+            if stress:
+                assert max(delays)<1000, delays
         assert page.evaluate("""()=>{const p=players[0];return p.ready&&!!enlarged&&!p.video.muted&&
           p.video.srcObject.getAudioTracks().some(t=>!t.muted&&t.readyState==='live')&&p.video.videoHeight===1520}""")
         page.click('[data-do="exitZoom"]')
@@ -313,6 +376,8 @@ def main():
               return p.video===originalToneVideo && p.ready && !p.video.muted &&
                 p.delivery==='rtc' && performance.now()-p.frameAt<1500}""")
         check_tone(page,'sustained playback')
+        if stress:
+            check_stress_recording(storage)
         assert relay.peers
         print('PASS relay active',len(relay.peers))
         page.wait_for_function('players[0].videoPackets>0 && players[0].audioPackets>0',timeout=10000)
@@ -327,13 +392,15 @@ def main():
         page.wait_for_function("players[0].c.live.picture",timeout=18000)
         if not reuse and os.getenv('VEO_TEST_FROZEN_PEER') == '1':
             from testlab.browser_relay_recovery import check_frozen_peer
-            check_frozen_peer(page, writer, check_tone)
+            check_frozen_peer(page, writer, check_tone, origin)
+            if tap:
+                direct.assert_not_called()
             assert not errors, errors
             return
         if not reuse:
-            # Stop the direct publisher after sustained playback. The same
+            # Stop the first publisher after sustained playback. The same
             # camera must recover over WebRTC without a new user gesture.
-            assert page.evaluate("players[0].ice.source === 'camera'")
+            assert page.evaluate('players[0].ice.source') == origin
             realtime.stop_camera('gate')
             page.wait_for_function("""() => {
                 const p = players[0];
@@ -342,7 +409,7 @@ def main():
             }""", timeout=28000)
             check_tone(page,'automatic RTC from recorder')
             assert writer.proc.pid == pid
-            print('PASS direct WebRTC → recorder WebRTC at 1520p with audio', flush=True)
+            print(f'PASS {origin} WebRTC → recorder WebRTC at 1520p with audio', flush=True)
         # Only a failure of the recorder peer should now switch to HLS.
         realtime.stop_camera('gate')
         page.wait_for_function("players[0].ready && players[0].delivery==='picture'",timeout=22500)
@@ -364,6 +431,20 @@ def main():
         page.click('#retryRecorderRTC' if reuse else '#retryRTC')
         page.wait_for_function("players[0]?.ready && players[0].delivery==='rtc'",timeout=14000)
         check_tone(page,'manual RTC retry')
+        if tap:
+            direct.assert_not_called()
+            assert page.evaluate('players[0].ice.source') == 'tap'
+            assert realtime._pool['gate'].origin == 'tap'
+            print('PASS live tap, no second camera reader, recorder recovery and retry',flush=True)
+            page.evaluate("window.beforeRetry=players[0].video;rtcBackoff.set('gate',performance.now()+120000)")
+            previous = C.setting('reconnect_gate')
+            page.click('[data-do="more:gate"]')
+            page.click('[data-do="retryLive:gate"]')
+            page.wait_for_function("""() => players[0]?.video!==beforeRetry &&
+                players[0].ready && players[0].ice?.source==='tap'""", timeout=14000)
+            check_tone(page, 'reconnect viewer')
+            assert previous == C.setting('reconnect_gate')
+            direct.assert_not_called()
         assert pid==writer.proc.pid and len(list(storage.rglob('*.mp4')))>=2
         assert not errors,errors
         print('PASS WebRTC H.264 + Opus, audio focus, HLS recovery, recording unchanged')

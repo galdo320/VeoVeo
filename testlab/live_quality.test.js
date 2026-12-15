@@ -7,7 +7,7 @@ const {join}=require('node:path');
 const {webcrypto}=require('node:crypto');
 const vm=require('node:vm');
 
-const scripts=['core','views','live'].map(name=>new vm.Script(
+const scripts=['core','views','live','realtime'].map(name=>new vm.Script(
   readFileSync(join(__dirname,'../web',name+'.js'),'utf8'),{filename:name+'.js'}));
 function viewer(cameras,prefs=new Map()){
   const ctx=vm.createContext({
@@ -97,4 +97,65 @@ test('explicit preferences are per camera and survive reload, playback and a mis
   assert.equal(ctx.chooseLive(c,false),'main');
   c.streams.profiles.push(profile);
   assert.equal(viewer(group,prefs).chooseLive(c,true),'p1');
+});
+
+// Run the live tile's actual retry and remount logic without media or a network.
+function liveTile(hidden){
+  const c={...camera('gate'),audio:true,audio_codec:'aac',recording:true};
+  const ctx=viewer([c]),offers=[];
+  Object.assign(ctx,{
+    performance:{now:()=>1000},RTCPeerConnection:class {},
+    clearInterval(){},setInterval(){},clearTimeout(){},setTimeout(){},
+    openPeer(p,play,fail){p.ice={source:'tap'};offers.push({p,fail});}
+  });
+  const element=()=>({append(){},addEventListener(){},removeAttribute(){},load(){}});
+  Object.assign(ctx.document,{hidden,createElement:element});
+  const tile={dataset:{},querySelector:s=>s==='.viewQuality'?{}:null};
+  const media={...element(),isConnected:true,parentNode:tile,querySelector:()=>null,replaceChildren(){}};
+  vm.runInContext("ui.sound='gate';state.webrtc=true",ctx);
+  ctx.mountVideo(media,c,'main');
+  return {ctx,offers,get player(){return vm.runInContext('players[0]',ctx);}};
+}
+
+test('a hidden tile waits for visibility and restores a suspended peer with audio only once',()=>{
+  const view=liveTile(true);
+  const {ctx,offers}=view;
+  view.player.resumeLive();
+  assert.equal(offers.length,0);
+  ctx.document.hidden=false;
+  view.player.resumeLive();
+  assert.equal(offers.length,1);
+  ctx.document.hidden=true;
+  offers[0].fail('WebRTC session ended');
+  view.player.resumeLive();
+  assert.equal(offers.length,1);
+  assert.equal(vm.runInContext('rtcBackoff.size+rtcFailures.size',ctx),0);
+  ctx.document.hidden=false;
+  view.player.resumeLive();
+  view.player.resumeLive();
+  assert.equal(offers.length,2);
+  assert.equal(view.player.video.muted,false);
+  assert.equal(view.player.quality,'main');
+  assert.equal(view.player.recovery.recorderOnce,undefined);
+});
+
+test('a lease lost during sleep rejoins WebRTC before any HLS fallback',()=>{
+  const view=liveTile(false);
+  const old=view.player;
+  old.leaseExpired=()=>true;
+  view.player.resumeLive();
+  assert.equal(old.dead,true);
+  assert.equal(view.offers.length,2);
+  assert.equal(view.player.delivery,'rtc');
+  assert.equal(view.player.video.muted,false);
+});
+
+test('a real failure of the shared feed requests the recorder exactly once',async()=>{
+  const view=liveTile(false);
+  view.offers[0].fail('Video stalled');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(view.offers.length,2);
+  assert.equal(view.player.recovery.recorderOnce,true);
+  assert.equal(view.player.video.muted,false);
+  assert.equal(view.ctx.retryFromRecorder(view.player),false);
 });
