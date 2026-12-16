@@ -29,11 +29,12 @@ def demo():
     css = css.replace('vendor/inter.woff2', data_uri(WEB/'vendor/inter.woff2','font/woff2'))
     favicon = data_uri(WEB/'icon.svg','image/svg+xml')
     logo = data_uri(WEB/'veoveo.svg','image/svg+xml')
+    ink = data_uri(WEB/'veoveo-ink.svg','image/svg+xml')
     images = {path.stem:data_uri(path,'image/jpeg') for path in sorted((WEB/'demo').glob('*.jpg'))}
     page = re.sub('<link [^>]+>', '', page)
     page = page.replace('</head>', f'<link rel="icon" href="{favicon}"><style>{css}</style></head>')
     page = re.sub(r'<script src="vendor/hls\.light\.min\.js(?:\?v=[\w.-]+)?"></script>',
-                  '<script>window.demoImages='+json.dumps(images)+';window.brandImage='+json.dumps(logo)+'</script>',page)
+                  '<script>window.demoImages='+json.dumps(images)+';window.brandImage='+json.dumps(logo)+';window.inkBrandImage='+json.dumps(ink)+'</script>',page)
     page = re.sub(r'<script src="([^"]+)"></script>',lambda m:'<script>'+(WEB/m[1].split('?')[0]).read_text()+'</script>',page)
     licenses = '\n'.join((WEB/'vendor'/name).read_text() for name in ('lucide-LICENSE.txt','inter-LICENSE.txt'))
     page = page.replace('</html>', '<!--\n'+licenses.replace('--','—')+'\n-->\n</html>')

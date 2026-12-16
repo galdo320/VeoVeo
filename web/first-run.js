@@ -225,7 +225,7 @@ function firstRunView(recover=false){
           <p>${t('Local administrator','Administrador local')} · <b>admin</b></p></div>
         ${secret('code',t('Setup code','Código de configuración'))}`;
   app.innerHTML=`<section class="claimShell">
-    <div class="row spread claimBrand">${brand()}${language()}</div>
+    <div class="row spread claimBrand">${brand()}<div class="row">${themeButton()}${language()}</div></div>
     <div class="claimCard">
       <section class="claimGuide">
         <div class="claimArt" aria-hidden="true">${icon('server',48)}<span>${icon('shield-check',22)}</span></div>

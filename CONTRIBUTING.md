@@ -17,6 +17,14 @@ The last command writes platform ZIPs, a standalone Synology setup assistant and
 
 ## Browser checks
 
+Run the JavaScript tests with Node.js and the standalone appearance test with Playwright Chromium. The touch test uses Playwright WebKit and the offline demo from the build above.
+
+~~~sh
+node --test testlab/*.test.js
+python3 -B -m testlab.browser_appearance
+python3 -B -m testlab.browser_touch
+~~~
+
 Install Playwright, WebKit and Chrome for the browser tests. Point `VEO_TEST_MEDIAMTX` at a local MediaMTX executable compatible with the included configuration. Run the commands below with Chrome, then repeat with `VEOVEO_TEST_WEBKIT=1` in the environment.
 
 ~~~sh

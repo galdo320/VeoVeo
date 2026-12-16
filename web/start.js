@@ -1,11 +1,12 @@
 'use strict';
 function settings() {
-  popup(t('Settings','Ajustes'),`<div class="form">
+  popup(t('Settings','Ajustes'),`<div class="form" id="appSettings">
+    <div class="appearanceSetting"><strong>${themeTitle()}</strong>${appearancePanel(true)}</div>
     <label>${t('Language','Idioma')}<select id="lang">${optionsHtml([['en','English'],['es','Español']],lang)}</select></label>
-    ${transportSetting()}
+    ${demo?timeFormatPicker():transportSetting()}
     <label class="row spread">${t('Show exclusion zones','Mostrar zonas de exclusión')}<input type="checkbox" id="zones" ${ui.zones?'checked':''}></label>
     ${demo?`<label class="row spread">${t('Show sample detections','Mostrar detecciones de ejemplo')}<input type="checkbox" id="boxes" ${ui.boxes?'checked':''}></label>
-    <p>${t('Demo uses still images and simulated times, activity and system data. Changes last until reload, except language. The recorder detects motion only.','La demo usa fotos, horas, actividad y datos del sistema simulados. Los cambios duran hasta recargar, salvo el idioma. El grabador solo detecta movimiento.')}</p>
+    <p>${t('Demo uses still images and simulated times, activity and system data. Language and appearance stay on this device. Demo data resets on reload. The recorder detects motion only.','La demo usa fotos, horas, actividad y datos del sistema simulados. El idioma y el aspecto se guardan en este dispositivo. Los datos de muestra se reinician al recargar. El grabador solo detecta movimiento.')}</p>
     ${pill('reset',t('Reset demo','Reiniciar demo'),'refresh-cw')}
     ${location.protocol==='file:'?'':pill('exit',t('Exit demo','Salir de la demo'),'log-out')}`:
     `<div class="row spread">VeoVeo ${esc(state.version)} · ${cams().filter(c=>c.recording).length}/${cams().length} ${t('recording','grabando')}</div>
@@ -17,6 +18,14 @@ function settings() {
     ${pill('logs',t('System log','Registro del sistema'),'activity')}${pill('logout',t('Sign out','Cerrar sesión'),'log-out')}`}
     </div>`);
   if(!demo)loadAccountButton($('#accountSlot'));
+  else $('#appSettings [name=time_format]').onchange=e=>{
+    state.settings.time_format=e.target.value;
+    if($('#timeline')){
+      paintTracks();
+      if(ui.seek!==null)$$('.rec time').forEach(el=>el.textContent=timeOf(ui.seek,true));
+    }
+    refresh();
+  };
   if($('#transport'))$('#transport').onchange=e=>{
     pref('transport',e.target.value);
     rtcBackoff.clear();
@@ -57,6 +66,30 @@ async function dispatch(el) {
     case 'close':return modal.close();
     case 'language':return dropdown(el,[['lang:en','English','',lang==='en'],['lang:es','Español','',lang==='es']]);
     case 'lang':return changeLanguage(id);
+    case 'sidebar':{
+      const compact=!app.classList.contains('compact');
+      pref('sidebar',compact?'compact':'open');
+      return setSidebar(compact);
+    }
+    case 'themes':return dropdown(el,themeChoices().map(([key,label,sym])=>['appearance:'+key,label,sym,appearance.mode===key]));
+    case 'appearance':return appearance.choose(id);
+    case 'quick':
+      if(!c)return;
+      window.scrollTo(0,0);
+      ui.page='live';ui.playing=false;ui.seek=ui.end=null;
+      if(ui.sound!==id)ui.sound='';
+      ui.mode='single';ui.primary=id;
+      return refresh(true);
+    case 'favorite':{
+      const view=savedLayouts.favorites[id];
+      if(!view?.order.some(key=>cam(key)))return;
+      window.scrollTo(0,0);
+      if(ui.page==='live')return applyLayout(view);
+      savedLayouts.current=view;
+      setLayout(view);
+      persistLayouts();
+      return navigate('live');
+    }
     case 'settings':case 'demo':return settings();
     case 'preferences':return openPreferences();
     case 'recoveryFile':return openRecoveryDownload();

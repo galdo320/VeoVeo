@@ -1,65 +1,144 @@
+/* The volume and retention panel adapt to the workspace beside the sidebar. */
 .storageHeading{justify-content:flex-start;flex-wrap:wrap;gap:14px}
-#volumeState,.usageKey span,.budgetProgress{display:flex;align-items:center;gap:7px}
-#volumeState,.diskPath,.usageKey span,.volumeDetails span{color:var(--low);font-size:13px}
-.storageLayout{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(345px,1fr);grid-template-areas:"volume policy" "cams policy";grid-template-rows:auto 1fr;align-items:start;gap:var(--gap);font-variant-numeric:tabular-nums}
-#usage{grid-area:volume}
-#retention{grid-area:policy}
-#usageByCamera{grid-area:cams}
-.diskPath{overflow-wrap:anywhere;text-align:right}
-.volumeFigures{color:var(--low);margin:22px 0 12px}
-.volumeFigures b{font-size:clamp(24px,2.4vw,34px);line-height:1.25;letter-spacing:-.04em;font-weight:640;margin-right:5px;color:#f3f5fa}
-.volumeMeter{display:flex;overflow:hidden;height:11px;background:#2c3340;border-radius:12px}
-.videoPart{background:#5796ff}
-.otherPart{background:#8a9cb8}
-.reservePart{background:#dba566;margin-left:auto}
-.usageKey .reservePart{margin-left:0}
-.usageKey,.volumeDetails{display:grid;gap:16px 8px}
-.usageKey{grid-template-columns:repeat(3,minmax(0,1fr));padding:18px 0 21px;border-bottom:1px solid var(--line)}
-.volumeDetails{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:20px}
-.usageKey strong,.volumeDetails strong{display:block;font-size:15px;font-weight:530;letter-spacing:-.015em;margin-top:3px;overflow-wrap:anywhere}
-.volumeDetails span,.usageKey span{overflow-wrap:anywhere}
-#usage p{font-size:12px;margin-top:15px}
-.budgetProgress{margin-top:14px}
-#usage .budgetProgress .meter{margin:0;height:6px}
-.budgetField{display:grid;grid-template-columns:minmax(0,1fr) 88px;align-items:end;gap:10px}
-.budgetField label{overflow-wrap:anywhere}
-.budgetExamples{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
-.budgetExamples button{border:1px solid #35435a;border-radius:8px;font-size:12px;padding:6px 10px;color:#b2cfff;background:#202c3f}
-#cameraBudgets summary{cursor:pointer;font-size:13px;font-weight:550;color:var(--blue);padding:5px 0}
-#cameraBudgets[open] .budgetField{margin-top:12px}
-#budgetPreview{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 12px;background:#192435;border-radius:10px;padding:13px 15px;font-size:13px}
-#budgetPreview b{font-weight:600;color:#97c1ff}
-#budgetPreview small{grid-column:1/-1;font-size:12px}
-#budgetPreview.overBudget{background:#34291e}
-#budgetPreview.overBudget b,#budgetPreview.overBudget small:last-child{color:#ffc482}
-#usageByCamera h2{margin-bottom:3px}
-#usageByCamera small{font-size:12px;display:block}
-.diskCamera{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 12px;padding:15px 0 0;overflow-wrap:anywhere}
-.diskCamera b{font-size:14px;font-weight:550}
-.diskCamera>div:nth-child(2){text-align:right}
-.diskCamera .meter{grid-column:1/-1;height:4px}
-.diskCamera:last-of-type{padding-bottom:18px}
-@media(max-width:940px){
- .storageLayout{grid-template-columns:1fr;grid-template-areas:"volume" "policy" "cams"}
- .budgetExamples button{min-height:38px}
- #cameraBudgets summary{padding:10px 0}
+#volumeState{display:inline-flex;align-items:center;gap:7px;font-size:13px;font-weight:500;color:var(--low)}
+#volumeState:has(.red){color:var(--danger)}
+.storageLayout{
+  container:storage / inline-size;
+  font-variant-numeric:tabular-nums;
+  --recorded:var(--accent);
+  --other:#ab8bf8;
+  --reserved:#ffac4b;
+  --unused:color-mix(in srgb,var(--text) 10%,transparent);
 }
-@media(max-width:500px){
- .storageHeading{gap:10px}
- #volumeState,.usageKey span,.volumeDetails span,.diskPath{font-size:12px}
- .usageKey strong,.volumeDetails strong{font-size:13px}
- .usageKey span{gap:4px}
- .usageKey .dot{width:6px;height:6px}
- .usageKey{grid-template-columns:auto auto auto}
- .volumeDetails{gap:14px 12px}
+[data-theme=light] .storageLayout{--other:#8860de;--reserved:#e88a19}
+.storageGrid{
+  display:grid;gap:var(--gap);align-items:start;
+  grid-template-columns:minmax(0,1fr) clamp(354px,37%,500px);
+  grid-template-areas:"volume policy" "cams policy";grid-template-rows:auto 1fr
 }
-@media(max-width:390px){
- .usageKey{grid-template-columns:minmax(0,1fr);gap:7px}
- .usageKey>div{display:flex;justify-content:space-between;gap:8px;align-items:center}
- .usageKey strong{margin:0}
+.storageGrid>.card{padding:clamp(17px,2cqw,27px);min-width:0}
+.storageGrid h2,.pathSelect span,.usageKey span,#budgetPreview span,.budgetProgress{
+  display:flex;align-items:center;gap:8px
 }
+.storageGrid h2 svg,.pathSelect svg{color:var(--low)}
+#usage{grid-area:volume;container:volume / inline-size}
+#usageByCamera{grid-area:cams;container:cameras / inline-size}
+#retention{grid-area:policy;container:policy / inline-size}
+.diskPath{font-size:12px;color:var(--low);text-align:right;overflow-wrap:anywhere;max-width:50%}
+.volumeOverview{display:grid;align-items:center;grid-template-columns:clamp(128px,28%,172px) minmax(0,1fr);gap:clamp(18px,6cqw,46px);margin-block:23px}
+.volumeMeter{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  position:relative;aspect-ratio:1;color:var(--low);font-size:12px;font-weight:510
+}
+.volumeMeter::before{
+  content:"";position:absolute;inset:0;border-radius:50%;
+  background:conic-gradient(var(--recorded) 0 var(--video-end),var(--other) var(--video-end) var(--used-end),
+    var(--unused) var(--used-end) var(--reserve-start),var(--reserved) var(--reserve-start));
+  -webkit-mask:radial-gradient(closest-side,transparent 78%,black 79%);
+  mask:radial-gradient(closest-side,transparent 78%,black 79%);
+}
+.volumeMeter strong{font-weight:650;font-size:clamp(20px,4.5cqw,29px);line-height:1.3;letter-spacing:-.045em;color:var(--text)}
+.volumeFigures{color:var(--low);font-size:13px;margin-bottom:12px;text-wrap:balance}
+.volumeFigures b{display:inline-block;font-size:clamp(22px,4.9cqw,32px);line-height:1.25;letter-spacing:-.045em;font-weight:650;margin-right:3px;color:var(--text)}
+.usageKey{display:grid;gap:8px;font-size:13px}
+.usageKey>div{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.usageKey span,.volumeDetails span{color:var(--low);overflow-wrap:anywhere}
+.usageKey strong{white-space:nowrap;font-weight:560}
+.usageKey .dot{width:9px;height:9px}
+.usageKey .videoPart{background:var(--recorded)}
+.usageKey .otherPart{background:var(--other)}
+.usageKey .reservePart{background:var(--reserved)}
+.volumeDetails{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px 10px;padding-top:18px;border-top:1px solid var(--line)}
+.volumeDetails span,.diskCamera small,.budgetProgress small,#usageByCamera>small,#usage p,#budgetPreview small{font-size:12px;line-height:1.4}
+.volumeDetails strong{display:block;font-size:14px;font-weight:550;margin-top:3px;overflow-wrap:anywhere}
+#usage p{margin-top:16px}
+.budgetProgress{margin-top:15px}
+#usage .budgetProgress .meter{height:5px;margin:0;min-width:36px;flex:1}
+@container volume (width < 535px){
+  .volumeDetails{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container volume (width < 390px){
+  .volumeOverview{grid-template-columns:100px minmax(0,1fr);gap:18px;margin-block:18px}
+  .usageKey,.volumeFigures{font-size:12px}
+  .volumeFigures b{display:block}
+  .volumeMeter strong{font-size:18px}
+  .volumeDetails strong{font-size:13px}
+  .usageKey span{gap:5px}
+  .usageKey .dot{width:7px;height:7px}
+}
+@container volume (width < 322px){
+  .volumeOverview{grid-template-columns:86px 1fr;gap:14px}
+  .volumeSummary{display:contents}
+  .usageKey{grid-column:1/-1}
+  .volumeFigures{margin:0}
+  .volumeMeter strong{font-size:16px}
+  .volumeMeter{font-size:11px}
+  #usage>.row{align-items:flex-start;flex-direction:column;gap:4px}
+  .diskPath{max-width:100%;text-align:left}
+}
+.diskCamera{
+  display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) minmax(0,.85fr);
+  align-items:center;gap:10px;padding:14px 0;overflow-wrap:anywhere
+}
+.diskCamera+.diskCamera{border-top:1px solid var(--line)}
+.diskCamera b{font-size:14px;font-weight:560}
+.diskCamera small,#usageByCamera>small{display:block;margin-top:3px}
+.diskCamera>div:last-child{text-align:right}
+.diskCamera .meter,.budgetProgress .meter{background:var(--unused)}
+.diskCamera .meter{height:5px;margin-block:8px}
+.diskCamera .meter i,.budgetProgress .meter i{background:var(--recorded)}
+.storageLayout .overBudget .meter i{background:var(--danger)}
+.storageLayout .overBudget small:last-child{color:var(--danger)}
+@container cameras (width < 470px){
+  .diskCamera{grid-template-columns:minmax(0,1fr) minmax(0,.78fr);gap:6px}
+  .cameraProgress{grid-area:2 / 1 / auto / -1;display:flex;align-items:center;gap:9px}
+  .cameraProgress .meter{flex:1;min-width:24px}
+  .cameraProgress small{margin:0;font-size:11px}
+}
+
+#retention{gap:17px}
 #retention label,#retention details,#retention select,#retention input,#retention .budgetField{min-width:0;max-width:100%}
 #retention select{text-overflow:ellipsis}
-
-#retention .pathSelect{display:grid;grid-template-columns:minmax(0,1fr);position:relative}
-#retention .pathSelect select{width:100%;min-width:0}
+#retention .pathSelect{display:grid;grid-template-columns:minmax(0,1fr)}
+#retention .pathSelect select:disabled{color:var(--low);opacity:1;-webkit-text-fill-color:currentColor;cursor:default}
+#retention :is(#days,#free) input{width:34%;min-width:91px;text-align:right}
+.budgetField{display:grid;grid-template-columns:minmax(0,1fr) 82px;align-items:end;gap:9px}
+.budgetField label{overflow-wrap:anywhere}
+.budgetExamples{display:flex;flex-wrap:wrap;gap:5px;margin-top:9px}
+.budgetExamples button{flex:auto;border-radius:8px;font-weight:540;font-size:12px;padding:6px 8px;color:var(--low);background:var(--field)}
+.budgetExamples button:hover{background:var(--hover);color:var(--text)}
+.budgetExamples button[aria-pressed=true]{background:var(--soft);color:var(--blue);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--blue) 24%,transparent)}
+#cameraBudgets{border-block:1px solid var(--line)}
+#cameraBudgets summary{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;list-style:none;
+  cursor:pointer;font-size:13px;font-weight:550;padding:13px 0
+}
+#cameraBudgets summary::-webkit-details-marker{display:none}
+#cameraBudgets summary svg{color:var(--low)}
+#cameraBudgets[open] summary svg{transform:rotate(180deg)}
+#cameraBudgets[open]{padding-bottom:16px}
+#cameraBudgets[open] .budgetField{margin-top:11px}
+#budgetPreview{
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;
+  background:var(--soft);border-radius:13px;padding:14px 15px;font-size:13px;font-weight:540
+}
+#budgetPreview b{font-size:16px;font-weight:640}
+#budgetPreview svg,#budgetPreview b{color:var(--blue)}
+#budgetPreview small{flex-basis:100%;font-weight:420}
+#budgetPreview.overBudget{background:color-mix(in srgb,var(--danger) 10%,transparent)}
+#budgetPreview.overBudget :is(svg,b,small:last-child){color:var(--danger)}
+#budgetPreview.overBudget small:last-child{font-weight:550;margin-top:5px}
+#retention .primary{height:42px}
+@container policy (width < 315px){
+  #retention .budgetExamples button{padding-inline:5px}
+  #budgetPreview{padding:12px}
+}
+@container storage (width < 815px){
+  .storageGrid{grid-template-columns:minmax(0,1fr);grid-template-areas:"volume" "policy" "cams";grid-template-rows:auto}
+}
+@media (any-pointer:coarse),(max-width:650px){
+  #retention .budgetExamples button{min-height:40px}
+  #retention .primary{height:44px}
+  .storageHeading{gap:10px}
+  #volumeState{font-size:12px}
+}

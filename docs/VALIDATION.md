@@ -1,8 +1,24 @@
-# VeoVeo 0.8.0 preview validation
+# VeoVeo preview validation
+
+## 0.8.8 dashboard and signed upgrade
+
+The public candidate passed 227 Python tests and 25 JavaScript tests locally. All recorder tests used disposable data.
+
+| Area | What was verified |
+| --- | --- |
+| Upgrade | A 0.8.7 test recorder installed the signed 0.8.8 candidate and returned to 0.8.7. Its session, settings and four camera entries survived. A separate run forced a worker to miss its readiness check and verified automatic rollback. |
+| Appearance | Chromium opened the self-contained demo offline. The checks covered the default dark theme, light and system preferences, persistence, keyboard controls, AM/PM and six window sizes in English and Spanish. |
+| Touch and playback | WebKit exercised portrait and landscape layouts at five simulated screen sizes from 375 × 667 to 1024 × 1366, including saved layouts, rotation, zoom, pan and audio selection. |
+| Recorder time | A browser in the Tokyo time zone used a test recorder in Puerto Rico. Checks covered the time display, playback, events, exports, day boundaries and saved 24-hour preferences. |
+| Administration | WebKit covered camera setup, retention, motion zones, update confirmation, restart and rollback screens. |
+
+Simulated viewports do not measure performance on physical phones. A successful update in the lab does not establish recording continuity on a particular recorder. After updating, check a completed recording from each camera. The latency numbers below belong to the earlier 0.8.0 lab run.
+
+## Historical results for 0.8.0
 
 This is a functional review of the recorder, packaging and update path. All local data was disposable. The preview still requires field testing on real hardware.
 
-## Reproduced locally
+### Reproduced locally
 
 | Area | Evidence |
 | --- | --- |
@@ -26,7 +42,7 @@ A synthetic H.264 source at 2688 × 1520 and 20 frames per second carried a timi
 
 An audio meter detected the test tone before enlargement, while enlarged and after returning to the grid. Stopping the media path triggered HLS recovery at full resolution while the same recorder process continued. Chrome exposed the recovered audio to a meter. WebKit's recovered AAC buffer was decoded separately. This test did not measure speaker output, a physical camera's encoder, Wi-Fi, Docker Desktop networking or NAS latency.
 
-## Release checks
+### Release checks
 
 The [initial preview run](https://github.com/galdo320/VeoVeo/actions/runs/49432526724) passed all four jobs. Ubuntu ran the 173 tests, started the eight services in Docker, checked five worker signals and verified account setup, RTSP, WHEP and UDP forwarding. It also exercised signed updates and fallback. Eight desktop checks passed on macOS and ten command scenarios passed on Windows. An additional browser check caught a player restart on zone visibility changes. A follow-up fix updates the overlay in place.
 

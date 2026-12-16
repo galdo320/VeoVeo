@@ -24,8 +24,9 @@ function recorderClock() {
   return cachedClock=clock;
 }
 function recorderZone(){return recorderClock().label;}
+function timeFormat(){return state?.settings?.time_format==='24'?'24':'12';}
 function recorderLabel(ms,options={dateStyle:'short'}) {
-  if(options.timeStyle||options.hour)options={...options,hourCycle:state?.settings?.time_format==='12'?'h12':'h23'};
+  if(options.timeStyle||options.hour)options={...options,hourCycle:timeFormat()==='12'?'h12':'h23'};
   const clock=recorderClock(),key=locale()+JSON.stringify(options);
   if(!clock.formats.has(key))clock.formats.set(key,new Intl.DateTimeFormat(locale(),{...options,timeZone:clock.timeZone}));
   return clock.formats.get(key).format(ms+clock.shift);

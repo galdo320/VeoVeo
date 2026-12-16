@@ -87,6 +87,14 @@ def main():
         press('#login .primary')
         page.select_option('select.liveQuality', 'main')
         live(640)
+        # Change the UI around a decoded stream and keep the original player.
+        assert page.evaluate("state.settings.time_format") == '12'
+        page.evaluate("window.initialVideo=players[0].video")
+        act('settings')
+        press('dialog [data-do="appearance:light"]')
+        act('close')
+        assert page.evaluate("document.documentElement.dataset.theme==='light' && players[0].video===initialVideo")
+        live(640)
         # Simulate suspended frame callbacks without inventing a new frame.
         page.evaluate("""() => {
             const p=window.suspended=players[0];

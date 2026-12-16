@@ -52,16 +52,17 @@ def main():
         assert page.evaluate('recorderZone()') == 'America/Puerto_Rico'
         assert page.evaluate('Math.abs(now()-state.now)<5000')
         assert page.evaluate('new Date(state.now).getHours()') == 13
-        assert page.evaluate('timeOf(state.now,true)') == '00:00:20'
+        assert page.evaluate('timeOf(state.now,true)') == '12:00:20 AM'
         assert page.evaluate('dateOf(state.now-21000)') == '2026-12-13'
-        assert page.evaluate('timeOf(state.now-20000,true)') == '00:00:00'
+        assert page.evaluate('timeOf(state.now-20000,true)') == '12:00:00 AM'
+        assert page.evaluate('timeOf(state.now-20000+12*hour,true)') == '12:00:00 PM'
         assert page.evaluate('dayLabel(state.now-21000)') != 'Today'
         assert page.input_value('#playDate') == '2026-12-14'
         page.fill('#playDate', '2026-12-13')
         page.wait_for_function('ui.seek!==null')
         assert page.evaluate('Math.abs(ui.seek+day-state.now)<5000')
         page.click('[data-do="nav:events"]')
-        page.wait_for_selector('.when small:text("23:59:59")')
+        page.wait_for_selector('.when small:text("11:59:59 PM")')
         with page.expect_request(lambda req: '/api/events?' in req.url and 'start=' in req.url) as req:
             page.fill('#eventDay', '2026-12-13')
         query = parse_qs(urlsplit(req.value.url).query)
@@ -88,11 +89,12 @@ def main():
         assert page.evaluate("""() => {
           state.settings={utc_offset_seconds:-14400};
           return [recorderZone(),timeOf(state.now,true),recorderTime('2026-12-14T00:00')];
-        }""") == ['UTC-04:00', '00:00:20', midnight]
+        }""") == ['UTC-04:00', '12:00:20 AM', midnight]
         page.goto('http://clock.invalid/?demo')
         page.wait_for_selector('#playDate')
         assert page.evaluate('recorderZone()') == 'Asia/Tokyo'
-        assert page.evaluate('ms=>timeOf(ms,true)', midnight) == '13:00:00'
+        assert page.evaluate('ms=>timeOf(ms,true)', midnight) == '1:00:00 PM'
+        assert page.evaluate("ms=>{state.settings.time_format='24';return timeOf(ms,true)}", midnight) == '13:00:00'
         assert not errors, errors
         print('PASS · NAS clock, playback, events, MP4, DST, offset, demo ·', 'WebKit' if touch else 'Chrome')
         browser.close()

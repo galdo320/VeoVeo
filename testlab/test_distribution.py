@@ -111,7 +111,7 @@ class ComposeDistribution(unittest.TestCase):
 class InstallerDistribution(unittest.TestCase):
     def test_complete_platform_kits(self):
         # Derive expected sources independently of tools.release.runtime_files.
-        patterns = ('nvr/*.py', 'web/*.css', 'web/*.js', 'web/icon*.png', 'web/icon.svg', 'web/veoveo.svg',
+        patterns = ('nvr/*.py', 'web/*.css', 'web/*.js', 'web/icon*.png', 'web/icon.svg', 'web/veoveo.svg', 'web/veoveo-ink.svg',
                     'web/index.html', 'web/manifest.webmanifest', 'web/demo/*.jpg',
                     'web/vendor/*.js', 'web/vendor/*-LICENSE.txt', 'web/vendor/*.woff2')
         runtime = {file.relative_to(ROOT).as_posix() for pattern in patterns for file in ROOT.glob(pattern)}

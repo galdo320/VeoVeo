@@ -73,8 +73,11 @@ def main():
             click(action + ':gate', '#menu')
 
         def save(form, method, endpoint):
+            submit = page.locator(form + ' .primary')
+            invalid = page.locator(form + ' :invalid').evaluate_all('xs=>xs.map(x=>x.name)')
+            assert not invalid, (form, invalid)
             with page.expect_response(lambda r: r.request.method == method and r.url.endswith(endpoint)) as response:
-                page.click(form + ' .primary')
+                submit.tap() if touch else submit.click()
             assert response.value.ok, (endpoint, response.value.status)
 
         def configure_retention(mode, count=None):
@@ -209,7 +212,7 @@ def main():
         expect(page.locator('#grid .zoneFrame .zone')).to_have_count(1)
         assert page.evaluate('players[0]===window.savedPlayer && !window.savedPlayer.dead')
         expect(page.locator('#modal .recorderClock time')).to_have_text(
-            re.compile(r'\d\d:\d\d:\d\d'))
+            re.compile(r'^(?:[1-9]|1[0-2]):\d\d:\d\d (?:AM|PM)$'))
         close()
         click('settings')
         expect(page.locator('#zones')).to_be_checked()

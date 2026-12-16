@@ -35,13 +35,16 @@ function showAlarms(){
     esc(alarmLabel(a.kind)+(a.cam?' · '+a.name:'')+' · '+timeOf(a.since_ms,true))+'</button>').join('')+
     pill('preferences',t('Alert settings','Ajustes de alertas'),'settings')+'</div>');
 }
+function timeFormatPicker(){
+  return `<label>${t('Time format','Formato de hora')}<select name="time_format">${optionsHtml([['12','12 h · 2:30 PM'],['24','24 h · 14:30']],timeFormat())}</select></label>`;
+}
 function openPreferences(){
   const s=state.settings;
   const toggle=(id,text)=>'<label class="row spread">'+text+'<input type="checkbox" name="'+id+'" '+(s[id]?'checked':'')+'></label>';
   const zones=new Set([s.host_zone,s.display_zone,'UTC','America/Puerto_Rico',...(Intl.supportedValuesOf?.('timeZone')||[])]);
   popup(t('Clock and alerts','Reloj y alertas'),`<form id="preferences" class="form">
     <div class="recorderClock row spread"><span>${icon('clock-3',18)}${esc(recorderZone())}</span><time>${timeOf(now(),true)}</time></div>
-    <label>${t('Time format','Formato de hora')}<select name="time_format">${optionsHtml([['12','12 h · 2:30 PM'],['24','24 h · 14:30']],s.time_format||'24')}</select></label>
+    ${timeFormatPicker()}
     <label>${t('Time zone','Zona horaria')}<select name="display_zone">${optionsHtml([['',t('Automatic · NAS','Automática · NAS')+(s.host_zone?' · '+esc(s.host_zone):'')],...[...zones].filter(Boolean).sort().map(z=>[z,esc(z.replaceAll('_',' '))])],s.display_zone||'')}</select></label>
     <p>${t('Applies to all viewers. Recording timestamps stay unchanged.','Se aplica a todos los usuarios. Las marcas de grabación se conservan.')}</p>
     ${toggle('allow_fallback',t('Try another stream if manual quality fails','Probar otro flujo si falla la calidad manual'))}

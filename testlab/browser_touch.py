@@ -8,7 +8,8 @@ OUT = Path(__file__).resolve().parents[1]/'outputs'
 def main():
     demo = OUT/'VeoVeo-Demo.html'
     if not demo.exists():
-        demo = OUT/'VeoVeo-Demo.html'
+        from tools import release
+        release.demo()
     with sync_playwright() as pw:
         engine = pw.webkit.launch()
         for width,height in [(375,667),(390,844),(430,932),(820,1180),(1024,1366)]:
@@ -35,6 +36,14 @@ def main():
             fits('initial grid')
             if width in (390,820):
                 page.screenshot(path=OUT/('VeoVeo-'+('Phone' if width==390 else 'Tablet')+'.jpg'),quality=91,scale='css')
+            # Save with the numeric field still focused. Repainting the
+            # estimate on blur used to move the submit button during a tap.
+            tap('nav:storage')
+            page.select_option('#retention [name=retention_mode]', 'days')
+            page.fill('#days input', '45')
+            page.locator('#retention .primary').tap()
+            page.wait_for_function("state.settings.retention_mode==='days' && state.settings.retention_days===45")
+            tap('nav:live')
             page.evaluate("""() => {
                 for(let i=5;i<=12;i++)state.cameras.push(sampleCam('patio','lab-'+i,'Outdoor camera '+i));
                 render();

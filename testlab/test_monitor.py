@@ -33,11 +33,18 @@ class Monitoring(unittest.TestCase):
         self.assertIn('2026-12-13_23-30-00', monitor.filename('gate', t))
         self.assertEqual(self.change(display_zone='')[1]['timezone'], C.clock.NAME)
 
+    def test_default_is_12_hours_and_explicit_24_survives(self):
+        self.assertEqual(monitor.preferences()['time_format'], '12')
+        self.assertEqual(self.change(time_format='24')[0], 200)
+        C.close_db()
+        self.addCleanup(C.close_db)
+        self.assertEqual(monitor.preferences()['time_format'], '24')
+
     def test_bad_settings_roll_back_together(self):
         for invalid in [dict(display_zone='Not/A_Zone'),dict(alert_delay=True),dict(alert_delay=4),
                         dict(alert_delay=3601),dict(allow_fallback='true'),dict(retention_mode='bad')]:
-            self.assertEqual(self.change(time_format='12', **invalid)[0], 400)
-            self.assertEqual(monitor.preferences()['time_format'], '24')
+            self.assertEqual(self.change(time_format='24', **invalid)[0], 400)
+            self.assertEqual(monitor.preferences()['time_format'], '12')
         self.assertEqual(self.change(time_format='wrong')[0], 400)
 
     def test_alarm_delay_count_reset_and_clear(self):

@@ -24,7 +24,7 @@ const pad = v => String(v).padStart(2, '0');
 const dateOf = ms => recorderStamp(ms).slice(0,10);
 function timeOf(ms, sec=false) {
   const stamp=recorderStamp(ms).slice(11,sec?19:16);
-  if(state?.settings?.time_format!=='12')return stamp;
+  if(timeFormat()==='24')return stamp;
   const hours=Number(stamp.slice(0,2));
   return (hours%12||12)+stamp.slice(2)+(hours>=12?' PM':' AM');
 }
@@ -40,8 +40,8 @@ const ago = ms => {
 const bytes = b => b == null ? '—' : b >= GiB * 1024 ? (b/GiB/1024).toFixed(1)+' TiB' :
   b >= GiB ? (b/GiB).toFixed(1)+' GiB' : (b*1024/GiB).toFixed(0)+' MiB';
 const pages = () => ({
-  live: [t('Live view','En vivo'),'radio'],
-  events: [t('Events','Eventos'),'history'],
+  live: [t('Live view','En vivo'),'liveScreen'],
+  events: [t('Events','Eventos'),'eventStack'],
   cameras: [t('Cameras','Cámaras'),'cctv'],
   storage: [t('Storage','Almacenamiento'),'hard-drive']
 });
@@ -89,7 +89,7 @@ function seedDemo() {
     ({entrance:'person',drive:'vehicle',patio:'pet',side:'motion'})[id],
     start_ms:base-minutes[i]*60000-(9*i%50)*1000,dur:8+(i*13)%35,thumb:true,
     protected_until_ms:i===3?base+59*day:0}));
-  state = {cameras,version:'0.8.7',storage:{
+  state = {cameras,version:'0.8.8',storage:{
     available:true,total:55.8*1024*GiB,free:43.2*1024*GiB,recordings:10.9*1024*GiB,other:1.7*1024*GiB,
     per_day:243*GiB,oldest_ms:base-45*day,root:'/recordings'},
     settings:{retention_mode:'free',retention_days:30,retention_free_gb:500,root:'/recordings',roots:['/recordings']},
@@ -152,23 +152,75 @@ function dropdown(el, options) {
   menu.style.left=Math.max(10, Math.min(innerWidth-menu.offsetWidth-12,rect.right-menu.offsetWidth))+'px';
   menu.style.top=(rect.bottom+menu.offsetHeight+16<innerHeight?rect.bottom+6:Math.max(8,rect.top-menu.offsetHeight-6))+'px';
 }
-const brand = () => `<div class="brand"><img src="${window.brandImage||'veoveo.svg?v=087'}" width="576" height="144" alt=""><span>VeoVeo</span></div>`;
+const brand = () => `<div class="brand"><img src="${appearance.logo()}" width="576" height="144" alt=""><span>VeoVeo</span></div>`;
 const language = () => btn('language',t('Change language','Cambiar idioma'),'globe','language',lang.toUpperCase()+icon('chevron-down',14),17);
+const themeTitle=()=>t('Appearance','Aspecto');
+const themeChoices=()=>[
+  ['light',t('Light','Claro'),'sun'],
+  ['dark',t('Dark','Oscuro'),'moon'],
+  ['system',t('System','Sistema'),'monitor']
+];
+const appearancePanel=(labels=false)=>`<div class="themePicker" role="group" aria-label="${themeTitle()}">
+  ${themeChoices().map(([key,title,symbol])=>`<button type="button" data-do="appearance:${key}" title="${title}" aria-label="${title}"
+    aria-pressed="${appearance.mode===key}">${icon(symbol,17)}${labels?title:''}</button>`).join('')}
+</div>`;
+const themeButton=()=>btn('themes',themeTitle(),'appearance','icon themeButton','',19);
 const addCam = () => btn('add',t('Add camera','Añadir cámara'),'plus','btn primary add','<span>'+t('Add camera','Añadir cámara')+'</span>',18);
+// Shortcuts never request additional camera streams or thumbnails.
+function refreshShortcuts() {
+  const group=$('#shortcuts');
+  if(!group)return;
+  const list=layoutCameras(), current=ui.page==='live'&&ui.mode==='single'?ui.primary:'';
+  const favorites=savedLayouts.favorites.map((view,i)=>view.order.some(id=>cam(id))?
+    btn('favorite:'+i,view.name,'bookmark','shortcut',`<span>${esc(view.name)}</span>`,16):'').join('');
+  const cameras=list.map(c=>{
+    const name=c.name||samples()[c.sample], status=cameraStatus(c);
+    const selected=c.id===current?' current':'';
+    return btn('quick:'+c.id,name+' · '+status,'video','shortcut'+selected,
+        `<span>${esc(name)}</span>${dot(c.status==='online'?'green':'red')}`,17);
+  }).join('');
+  const html=(favorites?`<h3>${t('Saved layouts','Vistas guardadas')}</h3>${favorites}`:'')+
+    (cameras?`<h3>${t('Quick view','Vista rápida')}</h3>${cameras}`:'');
+  if(group._content===html)return;
+  const target=group.contains(document.activeElement)&&document.activeElement.dataset.do;
+  group.innerHTML=html;
+  group._content=html;
+  if(target)$$('button',group).find(b=>b.dataset.do===target)?.focus({preventScroll:true});
+}
+const sidebarLabel=collapsed=>collapsed?t('Expand sidebar','Expandir barra lateral'):t('Collapse sidebar','Contraer barra lateral');
+function setSidebar(collapsed) {
+  app.classList.toggle('compact',collapsed);
+  const control=$('[data-do="sidebar"]');
+  if(control){
+    control.setAttribute('aria-expanded',String(!collapsed));
+    control.title=sidebarLabel(collapsed);
+    control.setAttribute('aria-label',control.title);
+  }
+}
+const narrowSidebar=matchMedia('(max-width: 1259px)');
+const sidebarState=()=>pref('sidebar')?pref('sidebar')==='compact':narrowSidebar.matches;
+narrowSidebar.addEventListener('change',()=>{if($('header'))setSidebar(sidebarState());});
 function shell() {
   document.documentElement.lang=lang;
   document.title='VeoVeo · '+pages()[ui.page][0];
   app.className=ui.wall?'wall':'';
-  app.innerHTML=`<header>${brand()}
+  app.innerHTML=`<header>
+    <div class="brandRow">${brand()}${btn('sidebar',sidebarLabel(false),'panel-left','icon','',19)}</div>
     <nav class="mobileNav" aria-label="${t('Main navigation','Navegación principal')}">${Object.entries(pages()).map(([key,[name,sym]])=>
-      pill('nav:'+key,name,sym,ui.page===key?'active':'')).join('')}</nav>
+      btn('nav:'+key,name,sym,ui.page===key?'active':'',`<span>${name}</span>`,20)).join('')}</nav>
+    <div id="shortcuts"></div>
     <div class="utilities">
       ${demo?pill('demo','Demo','flask-conical','demo'):''}
-      ${language()}<i class="sep"></i>
-      ${btn('settings',t('Settings','Ajustes'),'settings','icon','',21)}
+      ${appearancePanel()}
+      <div class="sidebarFooter">
+        ${btn('settings',t('Settings','Ajustes'),'settings','icon sidebarSettings',`<span>${t('Settings','Ajustes')}</span>`,20)}
+        ${themeButton()}${language()}
+      </div>
     </div></header>
     <button id="alarms" data-do="alerts" role="status" hidden></button><div id="warning" role="alert" hidden></div>
     ${recoveryReminder()}<main></main>`;
+  setSidebar(sidebarState());
+  refreshShortcuts();
 }
 function loginView({recover=false,reset=false,updatedUser=''}={}) {
   disposePlayers();
@@ -186,7 +238,7 @@ function loginView({recover=false,reset=false,updatedUser=''}={}) {
     <label>${t('Password','Contraseña')}<input name="password" type="password" required autocomplete="current-password"></label>
     <div class="error" role="alert"></div><button class="btn primary" type="submit">${t('Sign in','Entrar')}</button>
     ${recoveryAvailable?`<button id="forgotPassword" class="link" type="button">${t('Forgot password?','¿Olvidaste tu contraseña?')}</button>`:''}
-    <div class="row spread"><a href="?demo" class="link">${t('Explore demo','Explorar la demo')}</a>${language()}</div></form>`;
+    <div class="row spread"><a href="?demo" class="link">${t('Explore demo','Explorar la demo')}</a><div class="row">${themeButton()}${language()}</div></div></form>`;
   if(recoveryAvailable)$('#forgotPassword').onclick=()=>loginView({recover:true});
   if(updatedUser){
     $('#login [name=user]').value=updatedUser;
@@ -264,7 +316,7 @@ async function refresh(full=false) {
       }
     } else if(ui.page==='events') renderEventList();
     else if(ui.page==='storage') storageStats();
-    if(!demo)refreshMonitor();
+    if(!demo){refreshMonitor();refreshShortcuts();}
   } catch(err) {
     if(request!==requestId)return;
     if(!authenticated) {

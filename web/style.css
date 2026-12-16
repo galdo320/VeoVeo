@@ -163,7 +163,7 @@ aside{min-width:0;display:flex;flex-direction:column;gap:var(--gap)}
 .legends{padding-top:26px;max-width:105px;width:12%;font-weight:470}
 .legends div{line-height:var(--row);white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .ruler{position:relative;flex:1;cursor:crosshair;user-select:none;touch-action:none}
-.ticks{height:26px;position:relative}
+.ticks{height:26px;position:relative;overflow:hidden}
 .ticks span{position:absolute;transform:translateX(-50%);font-size:10.5px;color:#9ca7b8}
 .ticks:after{content:'';position:absolute;bottom:3px;left:0;right:0;height:5px;background:repeating-linear-gradient(to right,#454c5b 0 1px,transparent 1px 1.66%)}
 .track{height:var(--row);position:relative;overflow:hidden}
@@ -172,9 +172,7 @@ aside{min-width:0;display:flex;flex-direction:column;gap:var(--gap)}
 .track i.mark{min-width:5px;background:var(--tone);border-radius:2px}
 .track b{position:absolute;color:#ff8080}
 #needle{position:absolute;height:calc(100% - 12px);top:16px;width:2px;border-radius:2px;transform:translateX(-1px);background:#5796ff;pointer-events:none}
-#needle span{position:absolute;top:-18px;left:1px;transform:translateX(-50%);padding:2px 5px;color:#fff;background:#397aff;font-size:10.5px;line-height:15px;font-weight:580;border-radius:4px}
-#needle.right span{transform:none;left:auto;right:-4px}
-#needle.left span{transform:none;left:-4px}
+#needle span{position:absolute;top:-18px;left:1px;padding:2px 5px;color:#fff;background:#397aff;font-size:10.5px;line-height:15px;font-weight:580;border-radius:4px}
 #needle.drag{background:white}
 /* Keep the sample overlays pinned to the source frame at any tile size. */
 .feed{container-type:size}
@@ -371,7 +369,6 @@ option{background:var(--control)}
  .play{width:30px;height:30px}
  .chart{font-size:10px;margin-top:9px;gap:5px}
  .ticks span{font-size:9px}
- .ticks span:nth-child(even){display:none}
  .legends{width:22%;max-width:90px}
  .sideTitle{padding-block:9px 5px}
  .thumb{width:77px}

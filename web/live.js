@@ -131,6 +131,7 @@ function drawGrid() {
     } else mountVideo(media,c,tile.dataset.quality);
   });
   bindLayouts();
+  refreshShortcuts();
 }
 function disposePlayer(p) {
   p.dead=true;
@@ -727,7 +728,7 @@ function advanceWindow(p){
 }
 function tick() {
   const stamp=performance.now();
-  if(!document.hidden&&authenticated&&!demo){
+  if(!document.hidden&&authenticated){
     for(const clock of $$('.recorderClock time')){
       const text=timeOf(now(),true);
       if(clock.textContent!==text)clock.textContent=text;
@@ -971,14 +972,20 @@ function moveCursor(ms) {
   if(!el)return;
   const pct=Math.max(0,Math.min(100,(ms-anchor+ui.span)*100/ui.span));
   el.style.left=pct+'%';
-  el.className=(pct>94?'right':pct<6?'left':'')+(dragging?' drag':'');
+  el.className=dragging?'drag':'';
   el.firstChild.textContent=timeOf(ms,true);
   const width=el.parentNode.clientWidth;
-  const x=width*pct/100, left=pct>94?x-60:pct<6?x:x-30;
+  // Keep the whole time visible at both ends, including the AM/PM suffix.
+  const size=el.firstChild.offsetWidth, x=width*pct/100;
+  const left=Math.max(0,Math.min(x-size/2,width-size));
+  el.firstChild.style.left=(1+left-x)+'px';
+  let last=-Infinity;
   for(const tick of $$('.ticks span',el.parentNode)) {
     const pos=parseFloat(tick.style.left)*width/100;
-    const dense=width/(ui.span===day?8:6)<(state.settings.time_format==='12'?58:38);
-    tick.style.visibility=(dense&&Array.prototype.indexOf.call(tick.parentNode.children,tick)%2)||pos>left-25&&pos<left+el.firstChild.offsetWidth+20?'hidden':'';
+    const half=tick.offsetWidth/2+4;
+    const hide=pos-half<Math.max(0,last)||pos+half>width||(pos+half>left&&pos-half<left+size);
+    tick.style.visibility=hide?'hidden':'';
+    if(!hide)last=pos+half;
   }
   el.parentNode.setAttribute('aria-valuenow',Math.round(pct));
   el.parentNode.setAttribute('aria-valuetext',timeOf(ms,true));

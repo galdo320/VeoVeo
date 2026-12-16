@@ -25,6 +25,8 @@ def main():
             assert url.netloc == 'updates.invalid'
             if url.path == '/api/events':
                 return request.fulfill(json=[])
+            if url.path == '/api/me':
+                return request.fulfill(json={'user': 'fixture', 'admin': True})
             if url.path == '/api/state':
                 return request.fulfill(json=dict(now=int(time()*1000), cameras=[], version=status['current']))
             if url.path == '/api/updates':

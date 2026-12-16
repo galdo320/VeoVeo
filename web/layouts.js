@@ -49,6 +49,7 @@ function currentLayout(){
   return {order,primary:ui.primary,mode:ui.mode,size:gridCapacity,hideSide:ui.hideSide};
 }
 function persistLayouts(){
+  refreshShortcuts();
   if(demo)return;
   const value=JSON.stringify(savedLayouts);
   pref(layoutKey,value);

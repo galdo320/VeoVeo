@@ -28,7 +28,7 @@ def preferences():
         except ValueError:
             override = ''
     values.update(display_zone=override, host_zone=C.clock.NAME,
-                  time_format=C.setting('time_format', '24'), alert_delay=int(C.setting('alert_delay', '30')))
+                  time_format=C.setting('time_format', '12'), alert_delay=int(C.setting('alert_delay', '30')))
     values.update({k: C.setting(k, '0' if k == 'allow_fallback' else '1') == '1' for k in SWITCHES})
     return values
 

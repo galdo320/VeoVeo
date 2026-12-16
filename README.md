@@ -1,62 +1,96 @@
-# VeoVeo
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="web/veoveo.svg">
+    <img alt="VeoVeo" src="web/veoveo-ink.svg" width="252">
+  </picture>
+</h1>
 
-**A local video recorder for ONVIF and RTSP cameras.** Watch a live camera, find the moment you need on a timeline and save it as an MP4. The recorder runs on a Synology NAS or a computer with Docker Desktop. Open the dashboard in a browser.
-
-[![Verify VeoVeo](https://github.com/galdo320/VeoVeo/actions/workflows/verify.yml/badge.svg)](https://github.com/galdo320/VeoVeo/actions/workflows/verify.yml)
-[**0.8.7 app preview**](https://github.com/galdo320/VeoVeo/releases/tag/v0.8.7) · [Try the offline demo](https://github.com/galdo320/VeoVeo/releases/download/v0.8.0/VeoVeo-Demo.html) · [Roadmap](ROADMAP.md) · [Test results and limits](docs/VALIDATION.md)
-
-![Four demonstration cameras, recent activity and timeline previews](docs/screenshots/live.jpg)
-
-*The offline demo uses sample pictures and simulated events. A real installation detects motion. Person, vehicle and pet labels in the demo illustrate planned features.*
-
-## Choose where to record
-
-Existing 0.8 preview recorders can install the signed app from **Settings → Updates**. For a new installation, start with the platform kit below and then check for app updates.
-
-| Platform | Download | First start |
-| --- | --- | --- |
-| Synology DSM | [Synology ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.0/VeoVeo-Synology-0.8.0.zip) | Open **Synology Setup.html** on your computer. Create a [Container Manager project](docs/SYNOLOGY.md) on the NAS. |
-| macOS | [Mac ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.0/VeoVeo-Mac-0.8.0.zip) | Open Docker Desktop, extract the ZIP and double-click **Start VeoVeo.command**. [Desktop guide](docs/DESKTOP.md) |
-| Windows | [Windows ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.0/VeoVeo-Windows-0.8.0.zip) | Open Docker Desktop in Linux container mode, extract the ZIP and double-click **Start VeoVeo.cmd**. [Desktop guide](docs/DESKTOP.md) |
-
-> **Upgrading a working 0.7 recorder?** Keep it on its current installation until you are ready for a maintenance window. The preview adds media services that require a new project once. Read [Move an existing recorder](docs/MIGRATION.md) before you start. Test with copies and keep the original project available for rollback.
-
-The kits include the application, configuration and platform launcher or setup assistant. The first build requires internet access. Desktop kits use [Docker Desktop](https://docs.docker.com/desktop/) and open on the same computer at [127.0.0.1:8099](http://127.0.0.1:8099/). To view cameras on a phone or tablet, use the Synology installation on your trusted LAN. Keep the recorder private and leave port forwarding off.
-
-## Your first camera
-
-1. For a fresh installation from a ZIP kit, open **setup/VeoVeo-Setup.txt** in the extracted folder. Use the one-time code to create the VeoVeo administrator account. Choose a unique password. The initial username is **admin**. After updating, use **Settings → Username and password** to change the account. Store a recovery file privately.
-2. Enable local streaming on the camera. In **Add camera → Discover**, select a device and enter its camera login. If discovery is unavailable, choose **Manual setup** and enter the RTSP or RTSPS address supplied by the manufacturer. Desktop network isolation can limit multicast discovery.
-3. Review detected resolutions, codecs and frame rates. Choose a main profile for recording and an optional lighter stream. Clicking outside the setup dialog keeps the scan and your edits open. Select **Verify & add**. Confirm that a new recording plays back.
-4. Check **Storage**. A new library starts with a 5 GiB free-space target. Choose a reserve suited to your volume, especially if other applications share it. Protect important events and export a separate copy.
-
-## Watch and review
-
-- **Live video.** WebRTC shares the recorder’s incoming H.264 video before it is cut into segments. If the shared feed is unavailable, the viewer can use a separate camera connection. On failure, it can use recent recorder segments over WebRTC, then HLS. **Reconnect viewer** retries live playback on this device while recording continues. The grid and enlarged view default to **Main · Recording**. Use the quality selector on a tile to choose a detected profile, **Maximum** for the largest one or **Auto** for layout-based selection. Previous selections on this browser are remembered. Changing live quality leaves recording settings alone.
-- **Audio and zoom.** Enable camera audio, select the main profile and tap the speaker on a tile. Secondary and extra live profiles are video only. Enlarge it, double-tap or pinch to zoom up to 8×. Drag to pan and use the overview to find your position.
-- **More than four cameras.** Reorder tiles, save favorite layouts and page through cameras. For larger grids on a slower connection, choose **Auto** or a lighter profile. Capacity depends on your recorder, network and cameras.
-- **Recording check.** Open the camera menu and choose **Diagnostics → Check recording** to inspect the last completed file and review gaps over the past 24 hours.
-- **Playback.** Hover over or scrub the timeline for thumbnails. Skipping ahead or back, jumping between recordings and returning to live keep the same camera’s audio selection. A muted camera stays muted. Jump to an event, select a date or return to **Live**. The timeline follows the recorder clock.
-- **Export.** Choose **Export clip**, set the camera, start time and duration, then **Prepare MP4 → Download MP4**. A clip covers up to 15 continuous minutes and stops at a recording gap. **Cameras → Export CSV** saves a camera inventory.
-- **Updates.** Open **Settings → Updates → Check for updates**. Review the version and select **Install now**. Compatible signed releases install through the dashboard. [How updates and rollback work](docs/UPDATES.md)
+<p align="center"><strong>A local video recorder for ONVIF and RTSP cameras</strong><br>
+Watch live, rewind to a motion event and save the clip you need. Your recordings stay on your NAS or computer.</p>
 
 <p align="center">
-  <img src="docs/screenshots/phone.jpg" alt="Phone camera grid" width="23%">
-  <img src="docs/screenshots/zoom.jpg" alt="Landscape view with zoom and overview" width="72%">
+  <a href="https://github.com/galdo320/VeoVeo/releases/tag/v0.8.8"><strong>Get the 0.8.8 preview</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/galdo320/VeoVeo/releases/download/v0.8.8/VeoVeo-Demo.html">Download the offline demo</a> &nbsp; · &nbsp;
+  <a href="#installation">Install</a> &nbsp; · &nbsp;
+  <a href="ROADMAP.md">Roadmap</a>
 </p>
 
-[Tablet view](docs/screenshots/tablet.jpg) · [Saved layouts](docs/screenshots/layouts.jpg)
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/light.jpg">
+  <img alt="VeoVeo live view with four sample cameras, recent activity and a recording timeline" src="docs/screenshots/live.jpg" width="100%">
+</picture>
 
-## Learn how it works
+**Try it without cameras.** Download the demo HTML file and open it in a browser. Switch layouts, scrub the timeline and change themes offline. The screenshots use sample pictures and simulated activity. The recorder detects motion today. Person, vehicle and pet labels in the demo illustrate [planned local detection](ROADMAP.md).
 
-The recorder uses Python, SQLite, FFmpeg and NumPy. The browser client uses HTML, CSS and JavaScript. MediaMTX and a local UDP relay start with the project. Camera recording and playback run locally. GitHub distributes the software and serves manual update checks.
+## What's new in 0.8.8
 
-| Guide | What it covers |
+- **More room for video.** Open a camera or a saved layout from the desktop sidebar. Collapse it to focus on the picture. On smaller screens, reach the main views from the bottom bar.
+- **Dark, Light and System.** Choose an appearance in Settings while watching a stream. Each browser remembers its choice. Dark is the default. [See Dark](docs/screenshots/live.jpg) · [See Light](docs/screenshots/light.jpg)
+- **A faster way to review events.** Scan a thumbnail gallery or switch to a compact list. Both group recordings by day using the recorder's clock.
+- **12-hour time by default.** The timeline, event times and recorder clock use AM/PM. An existing 24-hour preference stays in place. Change it in **Settings → Clock and alerts → Time format**. This leaves the time zone and recorded timestamps alone.
+
+## Installation
+
+**Already running a compatible 0.8 preview?** Open **Settings → Updates → Check for updates**. Review the version, select **Install** and confirm **Install now**. The recorder backs up settings before restarting. Allow for a brief gap in recording. [Signed updates and rollback](docs/UPDATES.md)
+
+**Moving from 0.7?** The 0.8 preview adds media services. Follow the [migration guide](docs/MIGRATION.md) to prepare a separate project and keep your original installation available.
+
+For a new recorder, download one of the complete kits. Extract the ZIP and keep the folder together. The first build needs an internet connection.
+
+| Platform | Download | First launch |
+| --- | --- | --- |
+| Synology DSM | [Synology ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.8/VeoVeo-Synology-0.8.8.zip) | Open **Synology Setup.html** on your computer. Use the generated file to create a [Container Manager project](docs/SYNOLOGY.md) on the NAS. |
+| macOS | [Mac ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.8/VeoVeo-Mac-0.8.8.zip) | Start Docker Desktop and double-click **Start VeoVeo.command**. [Mac guide](docs/DESKTOP.md) |
+| Windows | [Windows ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.8/VeoVeo-Windows-0.8.8.zip) | Start Docker Desktop in Linux container mode and double-click **Start VeoVeo.cmd**. [Windows guide](docs/DESKTOP.md) |
+
+The desktop kits open on the same computer at [127.0.0.1:8099](http://127.0.0.1:8099/). For viewing on a phone or tablet, use the Synology project on your trusted local network. Keep the dashboard and media ports off the public internet.
+
+### Connect your first camera
+
+1. On a fresh kit installation, open `setup/VeoVeo-Setup.txt` in the project folder. Use the one-time code to create the administrator account. Sign in as **admin**, save the recovery file privately and choose a new username if you wish in **Settings → Username and password**.
+2. Enable local streaming on your camera. Choose **Add camera → Discover**, select the device and enter its camera login. When multicast discovery is unavailable, choose **Manual setup** and paste the RTSP or RTSPS address from the camera.
+3. Review the resolution, codec and frame rate of each detected profile. Choose the recording stream and an optional lighter feed. Select **Verify & add**. Repeat for other cameras, including different brands.
+4. After the first recording closes, open the camera menu and choose **Diagnostics → Check recording**. Play back a minute and review **Storage**. New libraries start with a 5 GiB free-space target. Set a reserve that also leaves room for other applications.
+
+## From live view to a saved clip
+
+### Watch a single camera or a whole grid
+
+The grid starts with the recording profile. Choose **Maximum** for the largest detected resolution or select a lighter stream on one tile. Your choice affects that viewer only. Drag cameras into place, save a layout and page through larger collections. Capacity depends on the recorder, camera streams and network.
+
+<p align="center">
+  <img src="docs/screenshots/phone.jpg" alt="Phone view with touch navigation" width="23%">
+  &nbsp;
+  <img src="docs/screenshots/tablet.jpg" alt="Portrait tablet with the live camera grid and timeline" width="38%">
+</p>
+
+WebRTC can share the recorder's incoming H.264 stream before it is split into files. The viewer can recover through other video paths, including HLS. For audio, enable sound on the camera and tap the speaker on its main stream. Extra live profiles are video only. Double-tap or pinch to zoom up to 8×, then drag to pan. The overview shows where you are in the frame.
+
+| Saved layouts | Zoom and overview |
 | --- | --- |
-| [Architecture](docs/ARCHITECTURE.md) | Video path, eight services, storage, time and network boundaries |
-| [Troubleshooting](docs/TROUBLESHOOTING.md) | Missing devices, slow video, silent audio, gaps and recovery |
-| [Validation](docs/VALIDATION.md) | Lab procedure, tested behavior and work remaining before a stable release |
-| [Release process](docs/UPDATES.md) | Preview channel, public signing fingerprint, backups and rollback |
-| [Contributing](CONTRIBUTING.md) | Build kits, run the tests and report issues without sharing private data |
+| [![Layout picker with saved camera arrangements](docs/screenshots/layouts.jpg)](docs/screenshots/layouts.jpg) | [![Zoomed camera with a miniature overview](docs/screenshots/zoom.jpg)](docs/screenshots/zoom.jpg) |
 
-Third-party notices are included for [HLS.js](web/vendor/hls-LICENSE.txt), [Inter](web/vendor/inter-LICENSE.txt) and [Lucide](web/vendor/lucide-LICENSE.txt). The project has not selected a license for its original code.
+### Find the moment
+
+Pick a day in **Events** or jump straight from recent activity to playback. Drag along the timeline to preview a recording before releasing. The viewer remembers the selected camera's audio when you jump between recordings and return to live.
+
+![Events grouped by recorder day in gallery view](docs/screenshots/events.jpg)
+
+Choose **Export clip**, set the start and duration, then select **Prepare MP4 → Download MP4**. Each clip can cover up to 15 continuous minutes and ends at a recording gap. Keep a separate copy of anything important.
+
+### Check cameras and storage
+
+| Cameras | Storage |
+| --- | --- |
+| [![Camera cards with live status and profile details](docs/screenshots/cameras.jpg)](docs/screenshots/cameras.jpg) | [![Volume use, recording estimates and retention settings](docs/screenshots/storage.jpg)](docs/screenshots/storage.jpg) |
+| Inspect stream profiles, check the last completed file and export a CSV inventory. | Review volume usage and daily estimates. Choose a cleanup policy and protect important events. |
+
+## Under the hood
+
+Python, SQLite, FFmpeg and NumPy handle recording, motion and storage. MediaMTX and a local UDP relay start with the project. The browser interface uses HTML, CSS and JavaScript and supports English and Spanish. GitHub hosts the downloads and answers update checks.
+
+[Architecture](docs/ARCHITECTURE.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Validation and limits](docs/VALIDATION.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+[![Verify VeoVeo](https://github.com/galdo320/VeoVeo/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/galdo320/VeoVeo/actions/workflows/verify.yml)
+
+Third-party notices cover [HLS.js](web/vendor/hls-LICENSE.txt), [Inter](web/vendor/inter-LICENSE.txt) and [Lucide](web/vendor/lucide-LICENSE.txt). A license for the original project code has yet to be selected.
