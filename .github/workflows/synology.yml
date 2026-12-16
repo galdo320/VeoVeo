@@ -1,0 +1,45 @@
+name: Verify Synology installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/synology.yml
+      - tools/synology_spk.py
+      - testlab/spk_smoke.py
+      - testlab/spk_smoke.sh
+
+permissions:
+  contents: read
+
+jobs:
+  signed-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install PyYAML
+      - name: Download and verify the public SPK
+        run: |
+          set -euo pipefail
+          version=$(python3 -B -c 'from tools.synology_spk import VERSION; print(VERSION)')
+          build=$(python3 -B -c 'from tools.synology_spk import BUILD; print(BUILD)')
+          cd "$RUNNER_TEMP"
+          package="VeoVeo-$version-$build-x86_64.spk"
+          pub="VeoVeo-App-$version.pub.pem"
+          for file in "$package" "$package.sig" "$pub"; do
+            curl --proto '=https' --proto-redir '=https' --retry 4 -fsSL "https://github.com/galdo320/VeoVeo/releases/download/v$version/$file" -o "$file"
+          done
+          echo "cba60f9dbf626463dd968e754eaaa20691e325cf6bab7219b836c2c65e4a17c5  $pub" | sha256sum -c -
+          openssl dgst -sha256 -verify "$pub" -signature "$package.sig" "$package"
+          echo "SPK_FILE=$RUNNER_TEMP/$package" >> "$GITHUB_ENV"
+      - name: Test enrollment, readiness and restart with the bundled images
+        env:
+          VEO_CI_RUNNER: ${{ runner.environment }}
+        run: bash testlab/spk_smoke.sh "$SPK_FILE"

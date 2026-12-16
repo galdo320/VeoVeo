@@ -10,42 +10,39 @@ Watch live, rewind to a motion event and save the clip you need. Your recordings
 
 ## Installation
 
-**Already using a 0.8 preview?** Open VeoVeo and choose **Settings → Updates → Check for updates → Install → Install now**. The dashboard downloads and verifies the signed update. Keep your existing project and files. Allow a brief pause while recording restarts. [Check or roll back an update](docs/UPDATES.md)
+**[Download VeoVeo for Synology · 0.8.12 preview · 269 MiB](https://github.com/galdo320/VeoVeo/releases/download/v0.8.12/VeoVeo-0.8.12-0015-x86_64.spk)**
+One `.spk` file for a new installation on an Intel or AMD **x86-64** NAS. Keep the file intact.
 
-**Moving from 0.7?** Follow the [migration guide](docs/MIGRATION.md) before starting a new project.
-
-### First installation · Choose one 0.8.11 preview download
-
-Pick the device that will stay on to record your cameras. Only that device needs VeoVeo. Open the dashboard in a browser to watch video and manage recordings.
-
-| Recorder | Download the complete kit | Install first | Open after extracting |
-| --- | --- | --- | --- |
-| **Synology NAS** | [VeoVeo-Synology-0.8.11.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.8.11/VeoVeo-Synology-0.8.11.zip) | **Container Manager** from DSM Package Center | [Synology Setup.html](#synology-nas) |
-| **Mac** | [VeoVeo-Mac-0.8.11.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.8.11/VeoVeo-Mac-0.8.11.zip) | [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) | [Start VeoVeo.command](#mac-and-windows) |
-| **Windows** | [VeoVeo-Windows-0.8.11.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.8.11/VeoVeo-Windows-0.8.11.zip) | [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/) | [Start VeoVeo.cmd](#mac-and-windows) |
-
-**What gets installed?** The kit starts a local container project with the dashboard, recorder, camera discovery, motion detection, storage management, updater and WebRTC media services. The first build needs internet access and can take several minutes. The kit includes its own launch instructions in `START-HERE.md`. You can complete setup without SSH, Termius or typing terminal commands.
-
-**Just looking?** [Download VeoVeo-Demo.html](https://github.com/galdo320/VeoVeo/releases/download/v0.8.11/VeoVeo-Demo.html) and open it in your browser. It works offline with sample images and simulated events.
+**Already running VeoVeo 0.8?** Use **Settings → Updates → Check for updates → Install → Install now**. Keep your existing installation in place. Recording pauses briefly while the services restart. [Update and rollback guide](docs/UPDATES.md) · [Moving from 0.7](docs/MIGRATION.md)
 
 ### Synology NAS
 
-Use a 64-bit NAS that supports **Container Manager → Project**. This preview ships as a project ZIP. Package Center installs Container Manager. You will use File Station and Container Manager for VeoVeo.
+You need DSM **7.2.1-69057** or later, **Container Manager 20.10.23-1432** or later, space for recordings and a trusted private LAN. Reserve TCP 8099 and UDP 8189 on the NAS. This SPK supports x86-64 only.
 
-1. **Extract the Synology ZIP on your computer.** In DSM File Station, upload the whole `VeoVeo` folder, including hidden files, to a private location with space for recordings. Check that `Dockerfile`, `deploy`, `web`, `nvr` and `setup` are together.
-2. **Prepare the network settings.** In DSM, open **Control Panel → Network → Network Interface**. On your computer, open **Synology Setup.html** from the extracted folder. Enter the NAS IPv4 address and matching subnet mask. Keep web port 8099 if available. Select **Download docker-compose.yml** and note the local address shown.
-3. **Start the project in DSM.** Choose **Container Manager → Project → Create**. Name it `veoveo`. Select the folder containing `Dockerfile`, choose **Upload** and select the downloaded `docker-compose.yml`. Leave Web Station off. Build and start the project.
-4. **Open your dashboard.** On the same trusted network, visit the address from step 2, for example `http://192.168.1.20:8099`. Use the same address on your phone or tablet. Leave port forwarding off. The dashboard uses TCP 8099 by default and WebRTC uses UDP 8189.
-5. Continue with [first sign-in](#first-sign-in). If the page does not open, see [Synology troubleshooting](docs/SYNOLOGY.md#if-it-does-not-start).
+1. **Get ready.** Sign in to DSM as a local administrator. In **Package Center**, install or start **Container Manager**. To check the downloaded package, open the [offline verifier](https://github.com/galdo320/VeoVeo/releases/download/v0.8.12/Verify-VeoVeo.html) on your computer and select the SPK. Look for **Signature verified**.
+2. **Install one file.** In **Package Center → Manual Install**, select `VeoVeo-0.8.12-0015-x86_64.spk`. Review the third-party notice and choose a volume with space for your video.
+3. **Create your VeoVeo account.** Enter a username and a separate password of at least 12 characters. Confirm it. Leave **NAS IPv4 address** blank on a single private LAN. Keep **Run after installation** enabled and finish.
+4. **Open VeoVeo** from Package Center and sign in. Save your recovery file in **Settings**, then [add your first camera](#add-a-camera-and-verify-recording). Other devices on the same subnet can use the NAS address with port 8099.
+
+The package includes the dashboard, recording and motion services, discovery, storage manager, updater and WebRTC. It loads both images locally and creates the project for you. You can skip the ZIP, terminal, setup code and network files.
+
+[Compatibility and troubleshooting](docs/SYNOLOGY-PACKAGE.md) · [What was tested](docs/VALIDATION.md) · [Optional manual project for Container Manager](docs/SYNOLOGY.md)
 
 ### Mac and Windows
+
+| Recorder | Download | Install first |
+| --- | --- | --- |
+| Mac | [VeoVeo-Mac-0.8.12.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.8.12/VeoVeo-Mac-0.8.12.zip) | [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) |
+| Windows | [VeoVeo-Windows-0.8.12.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.8.12/VeoVeo-Windows-0.8.12.zip) | [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/) |
+
+The first desktop build needs internet access and can take several minutes. Only the computer that records your cameras needs the ZIP.
 
 1. Install and open **Docker Desktop**. Wait for the engine to start. On Windows, use Linux containers.
 2. Extract your ZIP to a private folder with enough disk space. Open the extracted `VeoVeo` folder. Keep it in place.
 3. On **Mac**, double-click **Start VeoVeo.command**. On **Windows**, double-click **Start VeoVeo.cmd**. Leave the window open while the project builds. The launcher opens the browser and selects the setup file.
-4. Continue with [first sign-in](#first-sign-in). Reopen the dashboard on the same computer at [127.0.0.1:8099](http://127.0.0.1:8099/). Keep the computer awake and Docker Desktop running to record. [Desktop troubleshooting](docs/DESKTOP.md#if-startup-stops)
+4. Continue with [first sign-in for ZIP installations](#first-sign-in-for-zip-installations). Reopen the dashboard on the same computer at [127.0.0.1:8099](http://127.0.0.1:8099/). Keep the computer awake and Docker Desktop running to record. [Desktop troubleshooting](docs/DESKTOP.md#if-startup-stops)
 
-### First sign-in
+### First sign-in for ZIP installations
 
 The first start of a new ZIP installation creates **setup/VeoVeo-Setup.txt** inside the project folder. Open it in File Station on the NAS, Finder on Mac or File Explorer on Windows. Copy the one-time code into the welcome screen and choose a VeoVeo password with at least 12 characters. Setup signs you in automatically. Use **admin** for subsequent sign-ins. You can change both fields later in **Settings → Username and password**. If the dashboard offers a recovery file, keep it private.
 
@@ -61,16 +58,18 @@ The first start of a new ZIP installation creates **setup/VeoVeo-Setup.txt** ins
 <details>
 <summary>Which other files are on the release page?</summary>
 
-The dashboard uses the **VeoVeo-App** ZIP, signature and public key for updates. The standalone **VeoVeo-Synology-Setup.html** only generates a project file and is already included in the Synology kit. **SHA256SUMS.txt** lists download checksums. GitHub's **Source code** archives are for development. For a new recorder choose one platform ZIP above.
+- **VeoVeo-App** files are for the built-in updater. **SHA256SUMS.txt** lists checksums. The SPK signature and public key are also available for independent checks.
+- **VeoVeo-Synology-Setup.html** belongs to the optional manual [Synology ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.12/VeoVeo-Synology-0.8.12.zip).
+- The [Synology Sources archive](https://github.com/galdo320/VeoVeo/releases/download/v0.8.12/VeoVeo-Synology-Sources-0.8.12.tar) contains third-party sources and notices. GitHub's **Source code** links contain the VeoVeo project. These are optional developer downloads.
 
 </details>
 
-## What's new in 0.8.11
+## What's new in 0.8.12
 
-- **Automatic WebRTC recovery.** Camera tiles connect in sequence. Each can reconnect independently, with the recording profile and selected audio. If a tile switches to HLS, it keeps playing while VeoVeo checks for a working WebRTC stream in the background.
-- **Full screen.** Four live cameras fill a typical landscape display edge to edge. This can crop the sides slightly. Move the pointer or tap to reveal **Fit** for the whole image or **Fill** for edge-to-edge video. The browser remembers your choice. Press **Esc** or choose **Exit** to return.
+- **Synology installer.** One SPK includes the runtime, detects a single private LAN automatically and creates your account in the DSM wizard.
+- **Full screen.** Move the pointer or tap to reveal **Fit** and **Fill**. The selected option stays highlighted. **Fit** shows the entire frame and puts shared margins outside the grid. **Fill** covers the display and keeps the top-left timestamp visible, cropping the right or bottom edge when needed. Switching views preserves the live connections and leaves recordings unchanged. Press **Esc** or choose **Exit** to return.
 
-[Release notes](https://github.com/galdo320/VeoVeo/releases/tag/v0.8.11) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Roadmap](ROADMAP.md)
+[Release notes](https://github.com/galdo320/VeoVeo/releases/tag/v0.8.12) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Roadmap](ROADMAP.md)
 
 ## Explore VeoVeo
 
@@ -79,7 +78,7 @@ The dashboard uses the **VeoVeo-App** ZIP, signature and public key for updates.
   <img alt="VeoVeo live view with four sample cameras, recent activity and a recording timeline" src="docs/screenshots/live.jpg" width="100%">
 </picture>
 
-**Try it without cameras.** Download the demo HTML file and open it in a browser. Switch layouts, scrub the timeline and change themes offline. The screenshots use sample pictures and simulated activity. The recorder detects motion today. Person, vehicle and pet labels in the demo illustrate [planned local detection](ROADMAP.md).
+**Try it without cameras.** [Download the demo HTML file](https://github.com/galdo320/VeoVeo/releases/download/v0.8.12/VeoVeo-Demo.html) and open it in a browser. Switch layouts, scrub the timeline and change themes offline. The screenshots use sample pictures and simulated activity. The recorder detects motion today. Person, vehicle and pet labels in the demo illustrate [planned local detection](ROADMAP.md).
 
 - **Reorder cameras** in **Live view** or **Cameras**. Drag a camera or use the arrows and select **Save order**. The grid, timeline, camera list and shortcuts follow your order in this browser.
 - **Review events** grouped by camera and hour. Expand a group to play or protect individual clips.

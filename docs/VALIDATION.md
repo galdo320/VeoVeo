@@ -1,5 +1,13 @@
 # VeoVeo preview validation
 
+## 0.8.12 Synology installer and full screen
+
+- Build 0015 contains two Linux amd64 images. Offline checks compared all 76 application files with the release tree and checked ten layer digests. The publisher signature was verified. Altered package and signature samples failed verification.
+- Local tests simulated DSM installation and ran the packaged application code on macOS. They covered automatic address selection, administrator enrollment, English and Spanish sign-in, the updater, readiness checks, TCP and UDP forwarding, and account continuity after restart.
+- The Linux container test in [GitHub Actions](https://github.com/galdo320/VeoVeo/actions/workflows/synology.yml) checks the signed download on an isolated Ubuntu runner. It simulates the DSM volume layout. See the run for its result.
+- The local upgrade lab tested 0.8.11 to 0.8.12, rollback and recovery after a worker missed readiness. Full-screen tests covered four equal feeds, fit and fill selection, touch controls and layouts of up to 32 simulated cameras.
+- A fresh Package Center installation of this exact build on physical DSM remains unverified. A dashboard update on an existing recorder exercises a different path. Initial install time depends on the NAS and volume.
+
 ## 0.8.11 Four-camera live view and recovery
 
 The local lab used four generated H.264 video feeds at 2688 × 1520 and 20 fps with distinct audio tones. A loopback MediaMTX instance served WebRTC to WebKit and Brave. These results describe the test setup. Recovery time on a recorder depends on the camera, network and retry timing.

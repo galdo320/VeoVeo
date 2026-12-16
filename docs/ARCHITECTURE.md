@@ -58,4 +58,4 @@ For a filesystem backup, stop all project services first. Save the mounted confi
 
 ## Network scope
 
-The desktop launchers require loopback ports. The Synology assistant generates one private IPv4 binding for the web and media ports and supplies the selected subnet to the UDP relay. The subnet filter applies to UDP media. Restrict the HTTP listener to trusted clients using network controls. Never expose the HTTP dashboard to the public internet. The updater can reach GitHub. It has no recording directory, camera database or host Docker socket mounted.
+The desktop launchers require loopback ports. The Synology SPK limits both dashboard and WebRTC traffic to the selected private subnet. The optional Synology ZIP assistant generates one private IPv4 binding for the web and media ports and supplies the selected subnet to the UDP relay. For the ZIP, the subnet filter applies to UDP media. Restrict the HTTP listener to trusted clients using network controls. Never expose the HTTP dashboard to the public internet. The updater can reach GitHub. It has no recording directory, camera database or host Docker socket mounted.

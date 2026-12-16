@@ -2,6 +2,8 @@
 
 ## On the recorder
 
+These steps apply to compatible 0.8 installations, including the [Synology SPK](SYNOLOGY-PACKAGE.md). Leave the installed DSM package in place. The dashboard updates the application separately from the DSM package build number.
+
 1. Sign in as the administrator. Open **Settings → Updates → Check for updates**. The preview kits are already linked to the official publisher.
 2. Review the version. Allow a brief pause in recording while services restart. Choose **Install** and confirm **Install now** when you are ready.
 3. Reopen the dashboard if needed. Verify the version, camera status and a new recording. After a successful install, **Return to** offers the previous compatible version.
@@ -37,8 +39,8 @@ The second command is for a publisher with an external RSA signing key. A fork m
 
 | File | Purpose |
 | --- | --- |
-| `VeoVeo-App-0.8.11.zip` | Application code for the dashboard updater |
-| `VeoVeo-App-0.8.11.zip.sig` | Detached signature over the exact ZIP bytes |
-| `VeoVeo-App-0.8.11.pub.pem` | Public verification key |
+| `VeoVeo-App-0.8.12.zip` | Application code for the dashboard updater |
+| `VeoVeo-App-0.8.12.zip.sig` | Detached signature over the exact ZIP bytes |
+| `VeoVeo-App-0.8.12.pub.pem` | Public verification key |
 
 The separate platform ZIPs are first-install kits. The app signature covers the app ZIP only. Compare the kit's SHA-256 digest with the release checksums to catch damaged or incomplete downloads.

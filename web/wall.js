@@ -24,17 +24,33 @@ function wallLayout(count,width,height,ratio=16/9){
   }
   return best;
 }
+function wallRatio(tile){
+  const media=$('.media :is(video,img):not([hidden],[aria-hidden="true"])',tile);
+  if(media?.videoWidth&&media.videoHeight)return media.videoWidth/media.videoHeight;
+  if(media?.naturalWidth&&media.naturalHeight)return media.naturalWidth/media.naturalHeight;
+  const c=cam(tile.dataset.cam);
+  return c?.width&&c.height?c.width/c.height:16/9;
+}
 function fitWall(){
   if(!videoWall)return;
   const {grid,tiles}=videoWall;
-  if(!grid?.clientWidth||!grid.clientHeight||!tiles.length)return;
-  const {cols,rows}=wallLayout(tiles.length,grid.clientWidth,grid.clientHeight);
+  const width=app.clientWidth,height=app.clientHeight;
+  if(!width||!height||!tiles.length)return;
+  const ratios=tiles.map(wallRatio);
+  const narrow=Math.min(...ratios),wide=Math.max(...ratios);
+  const ratio=Math.max(narrow,Math.min(16/9,wide));
+  const {cols,rows}=wallLayout(tiles.length,width,height,ratio);
   // Fill a landscape 2x2 by default when only the edges would be lost.
   // On tall phones and ultrawide displays preserve the field of view.
-  const aspect=(grid.clientWidth/cols)/(grid.clientHeight/rows)/(16/9);
+  const aspect=(width/cols)/(height/rows);
   videoWall.crop=wallScale===null?ui.seek===null&&tiles.length===4&&cols===2&&
-    Math.min(aspect,1/aspect)>=.85:wallScale==='fill';
+    Math.min(aspect/wide,narrow/aspect)>=.85:wallScale==='fill';
   videoWall.drawFit();
+  // Fit the wall as a single image. Keep any unused space at its perimeter.
+  // For mixed aspect ratios, trim only the margins shared by every stream.
+  const fitRatio=Math.max(narrow,Math.min(aspect,wide))*cols/rows;
+  grid.style.setProperty('--wall-width',videoWall.crop?'100%':Math.min(width,height*fitRatio)+'px');
+  grid.style.setProperty('--wall-height',videoWall.crop?'100%':Math.min(height,width/fitRatio)+'px');
   grid.style.setProperty('--wall-columns',cols*2);
   grid.style.setProperty('--wall-rows',rows);
   const last=tiles.length%cols;
@@ -79,16 +95,22 @@ function mountVideoWall(){
   bar.setAttribute('role','group');
   bar.setAttribute('aria-label',t('Full screen','Pantalla completa'));
   bar.innerHTML=`<span>${icon('layout-grid',16)}${list.length}</span>
-    <button type="button" class="wallFit"></button>
+    <div class="wallScale" role="group" aria-label="${t('Video size','Tamaño de video')}">
+      <button type="button" class="wallFit" data-scale="fit" title="${t('Show the entire image','Mostrar la imagen completa')}">
+        ${icon('frameFit',16)}${t('Fit','Ajustar')}</button>
+      <button type="button" class="wallFill" data-scale="fill" title="${t('Fill each tile, cropping the right or bottom edge','Rellenar cada cuadro recortando el borde derecho o inferior')}">
+        ${icon('maximize',16)}${t('Fill','Rellenar')}</button>
+    </div>
     <button type="button" class="wallExit">${icon('minimize',18)}${t('Exit','Salir')}</button>`;
-  const fit=$('.wallFit',bar);
+  const choices=$$('[data-scale]',bar);
   wall.drawFit=()=>{
     app.classList.toggle('wallCrop',wall.crop);
-    fit.innerHTML=icon(wall.crop?'frameFit':'maximize',16)+(wall.crop?t('Fit','Ajustar'):t('Fill','Rellenar'));
-    fit.title=wall.crop?t('Show the entire image','Mostrar la imagen completa'):t('Fill each tile by cropping the edges','Rellenar cada cuadro recortando los bordes');
+    for(const button of choices){
+      button.setAttribute('aria-pressed',String(button.dataset.scale===(wall.crop?'fill':'fit')));
+    }
   };
-  fit.onclick=()=>{
-    wallScale=wall.crop?'fit':'fill';
+  for(const button of choices)button.onclick=()=>{
+    wallScale=button.dataset.scale;
     pref('wallScale',wallScale);
     fitWall();
     revealWall();
@@ -97,7 +119,10 @@ function mountVideoWall(){
   wall.bar=bar;
   app.append(bar);
   wall.observer=new ResizeObserver(fitWall);
-  wall.observer.observe(grid);
+  wall.observer.observe(app);
+  // The actual decoded dimensions may arrive after the wall opens.
+  grid.addEventListener('resize',fitWall,true);
+  grid.addEventListener('load',fitWall,true);
   fitWall();
   revealWall();
 }
@@ -118,6 +143,8 @@ function leaveVideoWall(restore=true){
   videoWall=null;
   clearTimeout(wall.timer);
   wall.observer.disconnect();
+  wall.grid.removeEventListener('resize',fitWall,true);
+  wall.grid.removeEventListener('load',fitWall,true);
   for(const name of ['pointermove','pointerdown','focusin','keydown'])app.removeEventListener(name,revealWall);
   if(nativeWall()===app){
     const exit=document.exitFullscreen||document.webkitExitFullscreen;
@@ -134,6 +161,8 @@ function leaveVideoWall(restore=true){
     else{tile.style.removeProperty('grid-column');tile.style.removeProperty('grid-row');}
   }
   wall.grid.inert=false;
+  wall.grid.style.removeProperty('--wall-width');
+  wall.grid.style.removeProperty('--wall-height');
   wall.grid.style.removeProperty('--wall-columns');
   wall.grid.style.removeProperty('--wall-rows');
   app.classList.remove('videoWall','wallCrop','wallIdle');

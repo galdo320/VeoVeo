@@ -1,4 +1,6 @@
-# VeoVeo on Synology
+# Manual Synology project (ZIP)
+
+**For a new x86-64 installation, [use the single SPK](SYNOLOGY-PACKAGE.md).** The instructions below apply only to the [optional project ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.12/VeoVeo-Synology-0.8.12.zip). Choose one installation method.
 
 Use a NAS that supports [Container Manager projects](https://kb.synology.com/en-global/DSM/help/ContainerManager/docker_project) and 64-bit Linux containers. The first build downloads images and packages. Allow extra time for that build. The setup assistant itself works offline.
 

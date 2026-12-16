@@ -35,8 +35,32 @@ def main():
             assert page.locator('.wallControls').count() == 1
             assert page.evaluate("getComputedStyle($('.media img')).objectFit") == mode, page.evaluate(
                 "[innerWidth,innerHeight,$('#grid').clientWidth,$('#grid').clientHeight,wallScale,videoWall.crop,ui.seek,app.className]")
+            assert page.evaluate("getComputedStyle($('#grid')).gap") == '0px'
+            assert page.evaluate("""() => {
+                const r=$('.wallControls').getBoundingClientRect();
+                return r.left>=0 && r.right<=innerWidth+1 && r.bottom<=innerHeight+1;
+            }""")
+            controls=page.locator('.wallScale [aria-pressed="true"]')
+            assert controls.get_attribute('data-scale') == ('fill' if mode == 'cover' else 'fit')
+
+        def check_four(width, height, mode):
+            # Check the bounds of the rendered images, not just the tile count.
+            page.set_viewport_size(dict(width=width, height=height))
+            aspect = 2688 / 1520
+            w, h = width / 2, height / 2
+            if mode == 'contain':
+                w, h = min(w, h * aspect), min(h, w / aspect)
+            page.wait_for_function("""([w,h])=>videoWall.tiles.every((tile,i)=>{
+                const img=$('.media img',tile), r=img.getBoundingClientRect();
+                const near=(a,b)=>Math.abs(a-b)<1;
+                return img.naturalWidth===2688 && img.naturalHeight===1520 &&
+                    near(r.width,w) && near(r.height,h) &&
+                    near(r.x,innerWidth/2-(1-i%2)*w) && near(r.y,innerHeight/2-(i<2?h:0));
+            })""",arg=[w,h])
+            geometry(4,mode)
             if mode == 'cover':
-                assert page.evaluate("getComputedStyle($('#grid')).gap") == '0px'
+                assert page.evaluate("""videoWall.tiles.every(tile=>
+                    getComputedStyle($('.media img',tile)).objectPosition==='0% 0%')""")
 
         start()
         geometry(4, "cover")
@@ -58,6 +82,37 @@ def main():
         page.wait_for_function("!videoWall")
         # Emulate browsers that deny the native request.
         page.evaluate("() => { app.requestFullscreen=()=>Promise.reject(new Error('not supported')); }")
+        start()
+        geometry(4)  # The previous Fit choice survives reopening.
+        page.evaluate("""async () => {
+            window.fourFeeds=$$('#grid .media img');
+            const frame=document.createElement('canvas');
+            frame.width=2688;
+            frame.height=1520;
+            const ctx=frame.getContext('2d');
+            ctx.fillStyle='#145880';
+            ctx.fillRect(0,0,frame.width,frame.height);
+            ctx.fillStyle='white';
+            ctx.font='bold 40px monospace';
+            ctx.fillText('01-01-2026 12:34:56',64,80);
+            const stamp=frame.toDataURL();
+            await Promise.all(fourFeeds.map(img=>{
+                img.src=stamp;
+                return img.decode();
+            }));
+        }""")
+        check_four(3456,2170,'contain')
+        page.locator('.wallFill').focus()
+        page.keyboard.press('Space')
+        check_four(3456,2170,'cover')
+        check_four(2400,1080,'cover')
+        page.locator('.wallFit').focus()
+        page.keyboard.press('Enter')
+        check_four(2400,1080,'contain')
+        assert page.evaluate("fourFeeds.every(img=>img.isConnected)")
+        page.keyboard.press('Escape')
+        assert page.evaluate("""!$('#grid').style.getPropertyValue('--wall-width') &&
+                             !$('#grid').style.getPropertyValue('--wall-height')""")
         for i, n in enumerate((1, 2, 3, 4, 5, 6, 7, 9, 10, 20, 25, 32)):
             w, h = [(1440, 900), (390, 844), (844, 390), (320, 620), (1024, 768),
                     (1920, 1080)][i % 6]

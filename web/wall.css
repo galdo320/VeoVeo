@@ -65,7 +65,8 @@ html:has(#app.videoWall),body:has(#app.videoWall){overflow:hidden;overscroll-beh
  display:contents!important;
 }
 #app.videoWall #grid{
- display:grid;position:absolute;inset:0;gap:2px;min-height:0;width:100%;height:100%;padding:0;margin:0;
+ display:grid;position:absolute;inset:0;gap:0;min-height:0;padding:0;margin:auto;
+ width:var(--wall-width,100%);height:var(--wall-height,100%);
  grid-template-columns:repeat(var(--wall-columns),minmax(0,1fr));
  grid-template-rows:repeat(var(--wall-rows),minmax(0,1fr));background:#000;pointer-events:none;
 }
@@ -74,8 +75,8 @@ html:has(#app.videoWall),body:has(#app.videoWall){overflow:hidden;overscroll-beh
  outline:0;border:0;background:#000;animation:none;
 }
 #app.videoWall #grid .media :is(video,img){object-fit:contain;background:#000}
-#app.videoWall.wallCrop #grid{gap:0}
-#app.videoWall.wallCrop #grid .media :is(video,img){object-fit:cover}
+/* Keep the date and time burned into the upper-left corner of camera feeds. */
+#app.videoWall.wallCrop #grid .media :is(video,img){object-fit:cover;object-position:left top}
 #app.videoWall #grid .sampleFrame{width:100%;height:100%;aspect-ratio:auto}
 #app.videoWall.wallIdle{cursor:none}
 #app.videoWall .wallControls{
@@ -85,9 +86,20 @@ html:has(#app.videoWall),body:has(#app.videoWall){overflow:hidden;overscroll-beh
  color:#fff;border-radius:32px;padding:5px;box-shadow:0 6px 30px #0005;transition:opacity .18s ease;
 }
 .wallControls>span,.wallControls button{display:flex;align-items:center;gap:7px;font-size:14px;font-weight:550}
-.wallControls>span{padding:0 14px 0 13px;border-right:1px solid #ffffff40;font-variant-numeric:tabular-nums}
-#app.videoWall .wallControls button{padding-inline:14px;border-radius:24px;height:44px;color:white}
-#app.videoWall .wallControls :is(button:hover,.wallExit){background:#ffffff26}
+.wallControls>span{padding:0 10px;color:#e3e6ed;font-variant-numeric:tabular-nums}
+.wallControls .wallScale{display:flex;gap:2px;border-radius:24px;background:#0004}
+#app.videoWall .wallControls button{padding-inline:14px;border-radius:24px;height:44px;color:white;background:transparent}
+#app.videoWall .wallControls button:hover{background:#ffffff26}
+#app.videoWall .wallControls button[aria-pressed=true]{background:#f4f6fa;color:#12161c;box-shadow:0 1px 4px #0003}
+#app.videoWall .wallControls button:focus-visible{outline-color:#7ec2ff;outline-offset:0}
+@media(max-width:440px){
+ #app.videoWall .wallControls button{padding-inline:10px}
+ .wallControls .wallScale svg{display:none}
+ .wallControls>span{padding:0 5px}
+}
+@media(max-width:350px){
+ .wallControls>span{display:none}
+}
 #app.videoWall.wallIdle .wallControls{opacity:0;pointer-events:none}
 #app.videoWall .wallControls:has(:focus-visible){opacity:1;pointer-events:auto}
 @media(prefers-reduced-motion:reduce){#app.videoWall .wallControls{transition:none}}
