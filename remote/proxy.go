@@ -26,12 +26,12 @@ var rtcPath = regexp.MustCompile("^/api/cameras/[a-z0-9_-]{1,32}/webrtc$")
 
 // Both listeners come from the same authenticated tsnet node. They are never
 // opened on a host interface. Stop both if either listener fails.
-func serveProxy(ctx context.Context, panel net.Listener, media net.PacketConn, ip netip.Addr) error {
+func serveProxy(ctx context.Context, panel net.Listener, media net.PacketConn, ip netip.Addr, viewers *activity) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 2)
-	go func() { done <- servePanel(ctx, panel, ip) }()
-	go func() { done <- serveMedia(ctx, media) }()
+	go func() { done <- servePanel(ctx, panel, ip, viewers) }()
+	go func() { done <- serveMedia(ctx, media, viewers) }()
 	err := <-done
 	cancel()
 	return errors.Join(err, <-done)
@@ -42,7 +42,7 @@ func tailnetIPv4(ip netip.Addr) bool {
 	return tsaddr.IsTailscaleIPv4(ip) && ip != tsaddr.TailscaleServiceIP()
 }
 
-func servePanel(ctx context.Context, ln net.Listener, ip netip.Addr) error {
+func servePanel(ctx context.Context, ln net.Listener, ip netip.Addr, viewers *activity) error {
 	if !tailnetIPv4(ip) {
 		ln.Close()
 		return errors.New("missing tailnet address")
@@ -59,6 +59,7 @@ func servePanel(ctx context.Context, ln net.Listener, ip netip.Addr) error {
 	defer transport.CloseIdleConnections()
 	server := &http.Server{
 		Handler:           panelHandler(ip, transport),
+		ConnState:         viewers.connState,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		MaxHeaderBytes:    32 << 10,
 		ReadHeaderTimeout: 8 * time.Second,
@@ -132,14 +133,14 @@ func panelHandler(ip netip.Addr, transport http.RoundTripper) http.Handler {
 	})
 }
 
-func serveMedia(ctx context.Context, conn net.PacketConn) error {
+func serveMedia(ctx context.Context, conn net.PacketConn, viewers *activity) error {
 	dst := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8189}
-	return relayMedia(ctx, conn, dst, 64, 90*time.Second)
+	return relayMedia(ctx, conn, dst, 64, 90*time.Second, viewers)
 }
 
 // One connected loopback socket per source IP and port. The four simultaneous
 // cameras of one phone each keep their own ICE and SRTP return path.
-func relayMedia(ctx context.Context, conn net.PacketConn, dst *net.UDPAddr, limit int, idle time.Duration) error {
+func relayMedia(ctx context.Context, conn net.PacketConn, dst *net.UDPAddr, limit int, idle time.Duration, viewers *activity) error {
 	type peer struct {
 		socket *net.UDPConn
 		seen   time.Time
@@ -219,12 +220,21 @@ func relayMedia(ctx context.Context, conn net.PacketConn, dst *net.UDPAddr, limi
 					if err != nil {
 						return
 					}
+					if !viewers.beginPacket() {
+						return
+					}
 					// Never queue stale frames for retransmission.
 					conn.WriteTo(frame[:length], to)
+					viewers.endPacket()
 				}
 			})
 		}
-		if _, err := p.socket.Write(buf[:n]); err != nil {
+		if !viewers.beginPacket() {
+			return nil
+		}
+		_, err = p.socket.Write(buf[:n])
+		viewers.endPacket()
+		if err != nil {
 			p.socket.Close()
 			delete(peers, key)
 			continue

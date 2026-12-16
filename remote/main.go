@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
+	"strings"
 	"syscall"
 	"time"
 
@@ -85,7 +88,7 @@ type activeProxy struct {
 	done   chan error
 }
 
-func bind(ctx context.Context, server tailnet, ip netip.Addr) (activeProxy, error) {
+func bind(ctx context.Context, server tailnet, ip netip.Addr, viewers *activity) (activeProxy, error) {
 	if !tailnetIPv4(ip) {
 		return activeProxy{}, errors.New("no tailnet IPv4 address")
 	}
@@ -102,7 +105,7 @@ func bind(ctx context.Context, server tailnet, ip netip.Addr) (activeProxy, erro
 	p := activeProxy{cancel: cancel, done: make(chan error, 1)}
 	go func() {
 		defer close(p.done)
-		p.done <- serveProxy(child, panel, media, ip)
+		p.done <- serveProxy(child, panel, media, ip, viewers)
 	}()
 	return p, nil
 }
@@ -115,7 +118,24 @@ func (p *activeProxy) stop() {
 	}
 }
 
-func run(ctx context.Context, server *tsnet.Server, out *json.Encoder) error {
+// Only the supervisor's input pipe accepts a drain request. EOF remains
+// the unconditional shutdown signal, including for older supervisors.
+func readCommands(ctx context.Context, in io.Reader, requests chan<- struct{}, cancel context.CancelFunc) {
+	defer cancel()
+	scanner := bufio.NewScanner(in)
+	for scanner.Scan() {
+		if scanner.Text() == "drain" {
+			select {
+			case requests <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}
+}
+
+func supervise(ctx context.Context, server *tsnet.Server, out *json.Encoder, requests <-chan struct{}) error {
+	viewers := &activity{}
 	current := event{State: "starting"}
 	if err := out.Encode(current); err != nil {
 		return err
@@ -156,7 +176,7 @@ func run(ctx context.Context, server *tsnet.Server, out *json.Encoder) error {
 		if next != current {
 			proxy.stop()
 			if next.State == "online" {
-				proxy, err = bind(ctx, server, netip.MustParseAddr(next.IP))
+				proxy, err = bind(ctx, server, netip.MustParseAddr(next.IP), viewers)
 				if err != nil {
 					return err
 				}
@@ -173,6 +193,14 @@ func run(ctx context.Context, server *tsnet.Server, out *json.Encoder) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-requests:
+			if current.State == "online" && viewers.drain() {
+				proxy.stop()
+				return out.Encode(event{State: "drained"})
+			}
+			if err := out.Encode(event{State: "busy"}); err != nil {
+				return err
+			}
 		case <-proxy.done:
 			if ctx.Err() == nil {
 				return errors.New("remote service stopped")
@@ -183,19 +211,53 @@ func run(ctx context.Context, server *tsnet.Server, out *json.Encoder) error {
 	}
 }
 
+var stableVersion = regexp.MustCompile("^v[0-9]+[.][0-9]+[.][0-9]+$")
+
+// Report the module that was actually linked, never a build argument.
+func linkedVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, mod := range info.Deps {
+			if mod.Path == "tailscale.com" && mod.Replace == nil && stableVersion.MatchString(mod.Version) {
+				return strings.TrimPrefix(mod.Version, "v")
+			}
+		}
+	}
+	return ""
+}
+
+// Platform and protocol check only. Do not start a node or touch its state.
+func selfTest() bool {
+	v := &activity{}
+	ip := netip.MustParseAddr("100.64.1.2")
+	st := &ipnstate.Status{BackendState: "Running", TailscaleIPs: []netip.Addr{ip}}
+	return linkedVersion() != "" && statusEvent(st) == (event{State: "online", IP: ip.String()}) &&
+		!tailnetIPv4(netip.MustParseAddr("127.0.0.1")) && v.drain() && !v.beginPacket()
+}
+
 func main() {
 	log.SetOutput(io.Discard)
 	os.Clearenv()
 	syscall.Umask(0077)
+	out := json.NewEncoder(os.Stdout)
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "--version":
+			if version := linkedVersion(); version != "" {
+				io.WriteString(os.Stdout, version+"\n")
+				return
+			}
+		case "--self-test":
+			if selfTest() && out.Encode(event{State: "ok"}) == nil {
+				return
+			}
+		}
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	go func() {
-		_, _ = io.Copy(io.Discard, os.Stdin)
-		cancel()
-	}()
-	out := json.NewEncoder(os.Stdout)
+	requests := make(chan struct{})
+	go readCommands(ctx, os.Stdin, requests, cancel)
 	if len(os.Args) == 3 && os.Args[1] == "--state" && privateDir(os.Args[2]) {
-		if run(ctx, newNode(os.Args[2]), out) == nil || ctx.Err() != nil {
+		if supervise(ctx, newNode(os.Args[2]), out, requests) == nil || ctx.Err() != nil {
 			return
 		}
 	}

@@ -18,4 +18,11 @@ trap 'rm -f "$tmp/veoveo"; rmdir "$tmp"' EXIT
 go build -mod=readonly -trimpath -buildvcs=false -tags="$tags" -ldflags="-s -w -buildid=" -o "$tmp/veoveo" .
 # Use the Go standard library for deterministic compression on macOS and Linux.
 unset GOOS GOARCH
-go run -mod=readonly -trimpath -buildvcs=false ./cmd/pack "$tmp/veoveo" "$output/VeoVeo-Tailscale-0.8.13-linux-amd64.gz"
+asset=VeoVeo-Tailscale-0.8.14-linux-amd64.gz
+# The component release workflow names its artifact after the linked module.
+# notices.py checks the actual version before using it as a filename.
+python3 notices.py "$tmp/veoveo" "$output/VeoVeo-Tailscale-Notices.txt" "${TSNET_VERSION:-}"
+if [ -n "${TSNET_VERSION:-}" ]; then
+    asset="VeoVeo-Tailscale-$TSNET_VERSION-linux-amd64.gz"
+fi
+go run -mod=readonly -trimpath -buildvcs=false ./cmd/pack "$tmp/veoveo" "$output/$asset"

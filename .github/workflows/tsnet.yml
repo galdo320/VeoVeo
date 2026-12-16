@@ -1,0 +1,121 @@
+name: Verified tsnet component
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['remote/**', 'tsverify/**', 'tools/tsnet_release.py', '.github/workflows/tsnet.yml']
+
+permissions:
+  contents: read
+concurrency:
+  group: tsnet-stable-1
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'galdo320/VeoVeo' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.stable.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: stable
+        name: Check the official stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/tsnet_release.py check
+
+  build:
+    needs: check
+    if: needs.check.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      TSNET_VERSION: ${{ needs.check.outputs.version }}
+      GOTOOLCHAIN: local
+      GOPROXY: https://proxy.golang.org
+      GOSUMDB: sum.golang.org
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: remote/go.mod
+          cache: false
+      - name: Test isolated nodes, viewer safety and four video and audio feeds
+        working-directory: remote
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+          go get "tailscale.com@v$TSNET_VERSION"
+          go mod tidy
+          go mod verify
+          tags=$(sed -n 's/^tags=//p' build.sh)
+          test -n "$tags"
+          go test -v -mod=readonly -tags="$tags" -count=1 -timeout 5m . | tee "$RUNNER_TEMP/tsnet-tests"
+          grep -q -- '--- PASS: TestUpdateMedia ' "$RUNNER_TEMP/tsnet-tests"
+          ! grep -q -- '--- SKIP:' "$RUNNER_TEMP/tsnet-tests" || exit 1
+      - name: Build twice and validate the exact Linux binary
+        run: |
+          set -euo pipefail
+          mkdir candidate repeated
+          sh remote/build.sh candidate
+          sh remote/build.sh repeated
+          diff -qr candidate repeated
+          gzip -dc "candidate/VeoVeo-Tailscale-$TSNET_VERSION-linux-amd64.gz" > "$RUNNER_TEMP/tsnode"
+          chmod 500 "$RUNNER_TEMP/tsnode"
+          test "$("$RUNNER_TEMP/tsnode" --version)" = "$TSNET_VERSION"
+          "$RUNNER_TEMP/tsnode" --self-test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate
+          path: candidate/
+          retention-days: 2
+          if-no-files-found: error
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      TSNET_VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      # Only trusted main-branch code runs in the signing job. Candidate
+      # executables and notices are treated strictly as data.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tsverify/go.mod
+          cache: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: candidate
+          path: candidate
+      - name: Sign and verify the manifest using the recorder policy
+        run: |
+          set -euo pipefail
+          python3 tools/tsnet_release.py manifest
+          cosign sign-blob --yes --bundle bundle.json manifest.json
+          cd tsverify
+          go test -mod=readonly ./...
+          go run -mod=readonly . ../manifest.json ../bundle.json
+      - name: Publish the signed stable component
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/tsnet_release.py publish

@@ -161,9 +161,10 @@ func TestMediaRelay(t *testing.T) {
 	defer cancel()
 	edge := testTailnet{udpTestSocket(t), net.IPv4(100, 87, 0, 11)}
 	mtx := udpTestSocket(t)
+	viewers := &activity{}
 	done := make(chan error, 1)
 	go func() {
-		done <- relayMedia(ctx, edge, mtx.LocalAddr().(*net.UDPAddr), 4, 400*time.Millisecond)
+		done <- relayMedia(ctx, edge, mtx.LocalAddr().(*net.UDPAddr), 4, 400*time.Millisecond, viewers)
 	}()
 	read := func(c *net.UDPConn) (string, *net.UDPAddr) {
 		t.Helper()
@@ -196,6 +197,10 @@ func TestMediaRelay(t *testing.T) {
 		}
 		paths[msg] = addr
 	}
+	if viewers.drain() {
+		t.Fatal("ignored recent traffic to media server")
+	}
+	expireActivity(viewers)
 	for name, addr := range paths {
 		send(mtx, addr, name)
 	}
@@ -204,6 +209,9 @@ func TestMediaRelay(t *testing.T) {
 		if msg != name || addr.String() != edge.LocalAddr().String() {
 			t.Fatal("datagram reached the wrong peer")
 		}
+	}
+	if viewers.drain() {
+		t.Fatal("ignored media flowing to the viewer")
 	}
 	send(extra, edge.LocalAddr(), "full")
 	mtx.SetReadDeadline(time.Now().Add(70 * time.Millisecond))
@@ -229,7 +237,7 @@ func TestProxyStop(t *testing.T) {
 	}
 	media := udpTestSocket(t)
 	done := make(chan error, 1)
-	go func() { done <- serveProxy(ctx, panel, media, netip.MustParseAddr("100.87.0.10")) }()
+	go func() { done <- serveProxy(ctx, panel, media, netip.MustParseAddr("100.87.0.10"), &activity{}) }()
 	cancel()
 	requireRelayStopped(t, done)
 	if err := panel.Close(); err == nil {

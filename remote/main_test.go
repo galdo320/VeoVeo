@@ -77,18 +77,29 @@ func TestPrivateState(t *testing.T) {
 	}
 }
 
+func TestLocalTailnet(t *testing.T) {
+	exerciseTailnet(t, nil)
+}
+
 // Two real tsnet nodes join a disposable local test control server. Only
 // loopback fakes occupy the panel and media ports. Never contact an existing
 // application or enroll a real device when running this test.
-func TestLocalTailnet(t *testing.T) {
+func exerciseTailnet(t *testing.T, transfer func([4]net.Conn)) {
+	t.Helper()
 	control := localControl(t, false)
 	panel, err := net.Listen("tcp4", "127.0.0.1:8099")
 	if err != nil {
+		if os.Getenv("CI") == "true" {
+			t.Fatal("loopback TCP 8099 required for release tests", err)
+		}
 		t.Skip("loopback TCP 8099 unavailable")
 	}
 	defer panel.Close()
 	media, err := net.ListenPacket("udp4", "127.0.0.1:8189")
 	if err != nil {
+		if os.Getenv("CI") == "true" {
+			t.Fatal("loopback UDP 8189 required for release tests", err)
+		}
 		t.Skip("loopback UDP 8189 unavailable")
 	}
 	defer media.Close()
@@ -126,8 +137,9 @@ func TestLocalTailnet(t *testing.T) {
 	r, w := io.Pipe()
 	defer r.Close()
 	done := make(chan error, 1)
+	requests := make(chan struct{})
 	go func() {
-		done <- run(ctx, nas, json.NewEncoder(w))
+		done <- supervise(ctx, nas, json.NewEncoder(w), requests)
 		w.Close()
 	}()
 	var ip string
@@ -152,6 +164,15 @@ func TestLocalTailnet(t *testing.T) {
 		t.Fatalf("panel or ICE address failed, status %d", resp.StatusCode)
 	}
 
+	resp, err = client.Post("http://"+ip+":8099/api/tailscale", "application/json", bytes.NewReader([]byte("{}")))
+	if err != nil {
+		t.Fatal("remote permission check failed", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatal("remote settings change was not denied")
+	}
+
 	var streams [4]net.Conn
 	for i := range streams {
 		conn, err := viewer.Dial(ctx, "udp", net.JoinHostPort(ip, "8189"))
@@ -174,6 +195,23 @@ func TestLocalTailnet(t *testing.T) {
 			t.Fatalf("lost or crossed UDP flow %d, %v", i, err)
 		}
 	}
+	select {
+	case requests <- struct{}{}:
+	case <-ctx.Done():
+		t.Fatal("node did not accept drain request")
+	}
+	var response event
+	if err := dec.Decode(&response); err != nil || response != (event{State: "busy"}) {
+		t.Fatal("active viewers must postpone the restart", response, err)
+	}
+	if transfer != nil {
+		transfer(streams)
+	}
+	resp, err = client.Get("http://" + ip + ":8099/api/state")
+	if err != nil {
+		t.Fatal("busy response interrupted viewers", err)
+	}
+	resp.Body.Close()
 	cancel()
 	select {
 	case err := <-done:
