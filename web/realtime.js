@@ -156,6 +156,29 @@ function transportSetting(){
     optionsHtml([['auto',t('Automatic · WebRTC first','Automático · Preferir WebRTC')],['hls',t('Standard · HLS','Estándar · HLS')]],
       !enabled||pref('transport')==='hls'?'hls':'auto')+'</select></label><p>'+hint+'</p></div>';
 }
+// The private Tailscale endpoint forwards the existing encrypted ICE/DTLS
+// datagrams. Keep the SDP fingerprints, codecs, and ICE credentials intact.
+// LAN replies carry no such header and must never depend on remote access.
+function tailnetAnswer(answer,ip){
+  if(ip==null)return answer;
+  const octets=ip.split('.');
+  if(ip==='100.100.100.100'||octets.length!==4||octets[0]!=='100'||Number(octets[1])<64||Number(octets[1])>127||
+     octets.some(n=>!/^(?:0|[1-9]\d{0,2})$/.test(n)||Number(n)>255))throw Error('Invalid Tailscale endpoint');
+  let count=0;
+  const lines=[];
+  for(const line of answer.split(/\r?\n/)){
+    if(!line.startsWith('a=candidate:')){lines.push(line);continue;}
+    const parts=line.trim().split(/ +/);
+    if(parts[1]!=='1'||parts[2]?.toLowerCase()!=='udp'||parts[5]!=='8189'||
+       parts[6]!=='typ'||parts[7]!=='host')continue;
+    parts[4]=ip;
+    lines.push(parts.join(' '));
+    count++;
+  }
+  if(!count)throw Error('No WebRTC endpoint');
+  return lines.join('\r\n');
+}
+
 function openPeer(p,play,fail){
   const pc=new RTCPeerConnection({iceServers:[],bundlePolicy:'max-bundle'});
   const stream=new MediaStream(), path='cameras/'+p.c.id+'/webrtc';
@@ -245,7 +268,8 @@ function openPeer(p,play,fail){
     if(!p.ready){
       if(!viewer)return fail(t('No answer from the bridge','El puente no respondió'));
       if(pc.connectionState!=='connected'&&!['connected','completed'].includes(pc.iceConnectionState))
-        return fail(t('No WebRTC connection to the LAN bridge','Sin conexión WebRTC al puente local'));
+        return fail(ice.tailnet?t('No WebRTC connection over Tailscale','Sin conexión WebRTC por Tailscale'):
+          t('No WebRTC connection to the LAN bridge','Sin conexión WebRTC al puente local'));
       if(p.videoPackets===0)return fail(t('No video packets received','No se recibieron paquetes de video'));
       if(p.videoPackets>0&&p.decodedFrames===0)return fail(t('Video arrived but did not decode','Llegó video pero no se pudo decodificar'));
       return fail(t('First frame timeout','Demora del primer cuadro'));
@@ -319,9 +343,12 @@ function openPeer(p,play,fail){
     if(closed){closeViewer(viewer);return;}
     if(['camera','tap','recorder'].includes(result.source))ice.source=result.source;
     stage=t('Browser rejected the media format','El navegador rechazó el formato multimedia');
-    await pc.setRemoteDescription({type:'answer',sdp:result.answer});
+    const tailIP=response.headers?.get?.('X-VeoVeo-Tailnet-IPv4');
+    const sdp=tailnetAnswer(result.answer,tailIP);
+    ice.tailnet=!!tailIP;
+    await pc.setRemoteDescription({type:'answer',sdp});
     if(closed)return;
-    ice.remote=(result.answer.match(/^a=candidate:/gm)||[]).length;
+    ice.remote=(sdp.match(/^a=candidate:/gm)||[]).length;
     iceState();
     statsTimer=setTimeout(()=>{if(!closed)sample();},3000);
     const check=async(retry=false)=>{

@@ -130,7 +130,7 @@
 #setupPane .waiting, #setupPane .setupEmpty { color: var(--text); padding-block: 36px }
 #setupPane .setupEmpty svg { color: var(--blue) }
 #setupPane .setupHint { font-size: 12px; line-height: 1.55 }
-#setupPane .spinner, #updates .spinner { border-color: var(--line); border-top-color: var(--blue) }
+#setupPane .spinner, :is(#updates, #remoteAccess) .spinner { border-color: var(--line); border-top-color: var(--blue) }
 #setupPane .streamGuide { display: grid; gap: 6px }
 #setupPane .streamGuide .row { cursor: pointer }
 #setupPane .streamGuide input[type=checkbox]:checked { background: #10836d }
@@ -177,21 +177,21 @@
 .layoutEditor .link { white-space: normal; text-align: left }
 
 /* Release status and recorder diagnostics. Data rows remain legible at low contrast. */
-#updates .updateBanner {
+:is(#updates, #remoteAccess) .updateBanner {
   --tone: var(--blue);
   background: color-mix(in srgb,var(--tone) 10%,transparent);
   border-radius: 16px;
   box-shadow: none;
 }
-#updates .updateBanner.success { --tone: var(--green) }
-#updates .updateBanner.problem { --tone: var(--danger) }
-#updates .updateBanner>span {
+:is(#updates, #remoteAccess) .updateBanner.success { --tone: var(--green) }
+:is(#updates, #remoteAccess) .updateBanner.problem { --tone: var(--danger) }
+:is(#updates, #remoteAccess) .updateBanner>span {
   color: var(--tone);
   background: var(--panel);
   border-radius: 13px;
   box-shadow: 0 1px 4px #0001;
 }
-#updates .updateBanner small, #updates p { color: var(--low) }
+:is(#updates, #remoteAccess) .updateBanner small, #updates p { color: var(--low) }
 #updates details, #updates .btn:not(.primary) { border-color: var(--line) }
 #updates summary { color: var(--text) }
 #updates .updateTrack { background: var(--field); font-size: 13px }
@@ -199,6 +199,26 @@
 #updates .updateKey { background: var(--field); border-color: var(--line) }
 #updates .updateKey code, #exportWhen, #findRecording output { color: var(--blue) }
 #exportStatus.error { color: var(--danger) }
+#remoteAccess { overflow-wrap: anywhere; gap: 14px }
+#remoteAccess .remoteContent { gap: 13px }
+#remoteAccess p, #remoteAccess .remoteContent small { color: var(--low); font-size: 13px; line-height: 1.5 }
+#remoteAccess .btn, #remoteAccess .link {
+  min-height: 44px;
+  white-space: normal;
+  height: auto;
+  padding-block: 9px;
+  text-align: center;
+}
+#remoteAccess input { font-variant-numeric: tabular-nums; -webkit-user-select: all; user-select: all }
+#remoteAccess .remoteGuide {
+  display: grid;
+  gap: 7px;
+  padding: 14px;
+  background: var(--field);
+  border-radius: 14px;
+}
+#remoteAccess .remoteGuide strong { font-size: 14px }
+#remoteAccess .link { align-self: center; margin: -6px 0 -8px }
 #diagnostics .adviceItem {
   --tone: var(--blue);
   color: var(--text);

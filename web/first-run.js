@@ -88,6 +88,7 @@ async function loadAccountButton(slot){
   try{
     const me=await api('me');
     if(!slot.isConnected||!authenticated||!modal.open||!me.admin||!me.user)return;
+    slot.insertAdjacentHTML('beforebegin',pill('remoteAccess',t('Remote access','Acceso remoto'),'shield'));
     slot.insertAdjacentHTML('afterend',pill('account',t('Username and password','Usuario y contraseña'),'user'));
     slot.nextElementSibling.onclick=()=>openAccount(me.user);
     slot.remove();

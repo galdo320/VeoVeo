@@ -1,5 +1,21 @@
 # VeoVeo preview validation
 
+## 0.8.13 Remote access on Synology
+
+This preview adds [opt-in Tailscale access](TAILSCALE.md) to compatible x86-64 Synology SPK installations. Build 0016 is the first-install package. The results below describe an isolated local test. A fresh installation of this build on physical DSM, a physical iPhone and a connection over the public internet were outside that test.
+
+The lab ran two independent Go `tsnet` nodes with the release build tags, local Tailscale `testcontrol` coordination and local STUN and DERP services. Playwright ran WebKit with its iPhone 14 Pro profile. The harness checked that VeoVeo offered the recorder's private address and UDP 8189 for each WebRTC connection, then bridged the browser's loopback traffic into the viewer node. The test used no personal tailnet or external identity provider.
+
+| Check | Local result |
+| --- | --- |
+| Four simultaneous main streams | WebKit decoded four synthetic H.264 feeds at 2688 × 1520 and 20 fps. A two-second sample of each recorded video stream measured about 2.60 Mb/s. |
+| Audio | The browser detected a distinct Opus tone on each track. All tiles started muted. Tapping each speaker in turn selected one audio track at a time while the four videos continued. The test muted the physical output. |
+| Playback delay | The generator embedded a clock in the pixels. The browser read 40 distinct frames per source against the same machine clock. The 95th percentile ranged from 250 to 280 ms across the four feeds. The highest observed value was 290 ms. |
+| Recovery | When one WebRTC publisher stopped, its tile continued via 1520p HLS and retained audio selection through a failed retry. After the test restored availability, the tile returned to WebRTC in 16.6 seconds. The three other players stayed connected. |
+| Settings | With simulated status responses, WebKit and Chromium covered explicit opt-in, login, approval, copying the address, offline retry, disabling, restricted remote controls and administrator-only visibility. English and Spanish layouts were checked at widths from 320 to 1366 pixels. |
+
+The timing measures generated frames through browser playback. It excludes physical camera capture and screen hardware. A relay, limited home upload, mobile coverage, phone decoding or camera buffering can add delay. A real connection needs its own [four-camera playback check](TAILSCALE.md#verify-four-cameras-and-sound) to establish whether it meets the one-second target.
+
 ## 0.8.12 Synology installer and full screen
 
 - Build 0015 contains two Linux amd64 images. Offline checks compared all 76 application files with the release tree and checked ten layer digests. The publisher signature was verified. Altered package and signature samples failed verification.

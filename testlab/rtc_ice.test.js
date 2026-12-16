@@ -44,7 +44,7 @@ test('a direct source can fail over once before or after the first frame',()=>{
   }
 });
 
-async function session({ok=true,result={},report,local=true}={}){
+async function session({ok=true,result={},report,local=true,tailIP}={}){
   const timers=new Map(), c={id:'gate',enabled:true,recording:true,motion:{},video_codec:'h264'};
   const players=[], liveFailures=new Map();
   class Peer {
@@ -58,7 +58,7 @@ async function session({ok=true,result={},report,local=true}={}){
       if(local)this.onicecandidate({candidate:{candidate:'private-local'}});
       this.onicecandidate({candidate:null});
     }
-    async setRemoteDescription(){}
+    async setRemoteDescription(description){this.remoteDescription=description;}
     async getStats(){if(!report)throw Error('unavailable');return report;}
     close(){this.iceConnectionState='closed';this.oniceconnectionstatechange();}
   }
@@ -66,7 +66,8 @@ async function session({ok=true,result={},report,local=true}={}){
     AbortController,RTCPeerConnection:Peer,MediaStream:class {getTracks(){return [];}},
     setTimeout:(fn,ms)=>{timers.set(ms,fn);return ms;},clearTimeout:ms=>timers.delete(ms),
     setInterval(){},clearInterval(){},performance:{now:()=>9000},now:()=>9000,
-    fetch:async()=>({ok,json:async()=>({viewer:'private-viewer',answer,...result})}),
+    fetch:async()=>({ok,json:async()=>({viewer:'private-viewer',answer,...result}),
+      headers:tailIP===undefined?undefined:{get:name=>name==='X-VeoVeo-Tailnet-IPv4'?tailIP:null}}),
     t:en=>en,esc:String,cam:()=>c,players,liveFailures,recentFeed:new Map(),
     demo:false,pref:()=>null,state:{webrtc:true,settings:{},storage:{available:true}},
     document:{hidden:false},$:()=>({}),liveProfiles:()=>[],describeStream:()=>'',dot:()=>'',
@@ -92,6 +93,66 @@ async function session({ok=true,result={},report,local=true}={}){
   const tick=async ms=>{timers.get(ms)();await flush();};
   return {ctx,start,p:await start(),panel,tick,failure:()=>failures.get(c.id)};
 }
+
+test('Tailscale rewrites only host UDP 8189 for RTP, preserving media, ICE and DTLS',()=>{
+  const ctx=vm.createContext({});
+  scripts[0].runInContext(ctx);
+  const ip='100.64.17.2';
+  const media=['v=0','m=video 9 UDP/TLS/RTP/SAVPF 96','a=ice-ufrag:example','a=ice-pwd:example',
+    'a=fingerprint:sha-256 AA:BB','a=rtpmap:96 H264/90000'];
+  const candidates=[
+    'a=candidate:1 1 UDP 100 192.0.2.9 8189 typ host generation 0',
+    'a=candidate:2 1 tcp 99 192.0.2.9 8189 typ host tcptype passive',
+    'a=candidate:3 2 udp 98 192.0.2.9 8189 typ host',
+    'a=candidate:4 1 udp 97 192.0.2.9 8889 typ host',
+    'a=candidate:5 1 udp 96 192.0.2.9 8189 typ srflx raddr 192.0.2.8 rport 8189',
+  ];
+  const audio=['a=end-of-candidates','m=audio 9 UDP/TLS/RTP/SAVPF 111','a=rtpmap:111 opus/48000/2'];
+  const last='a=candidate:6 1 udp 95 2001:db8::1 8189 typ host';
+  const sdp=[...media,...candidates,...audio,last,''].join('\n');
+  assert.equal(ctx.tailnetAnswer(sdp,null),sdp);
+  assert.equal(ctx.tailnetAnswer(sdp,undefined),sdp);
+  assert.equal(ctx.tailnetAnswer(sdp,ip),
+    [...media,candidates[0].replace('192.0.2.9',ip),...audio,last.replace('2001:db8::1',ip),''].join('\r\n'));
+  assert.throws(()=>ctx.tailnetAnswer([...media,...candidates.slice(1)].join('\r\n'),ip),/No WebRTC endpoint/);
+});
+
+test('Tailscale rejects malformed and non-tailnet IPv4 destinations before applying SDP',async()=>{
+  const ctx=vm.createContext({});
+  scripts[0].runInContext(ctx);
+  for(const ip of ['100.64.0.1','100.127.255.254'])
+    assert.equal(ctx.tailnetAnswer(answer,ip),answer.replace('192.0.2.9',ip));
+  for(const ip of ['', '192.0.2.9','100.63.255.255','100.128.0.0','100.64.01.2','100.74.0.256',
+      '100.64.0','100.70.1.1:8189','100.64.1.2\r\na=sendrecv','::1'])
+    assert.throws(()=>ctx.tailnetAnswer(answer,ip),/Invalid Tailscale endpoint/);
+  const s=await session({tailIP:'192.0.2.200'});
+  assert.equal(s.ctx.peer.remoteDescription,undefined);
+  assert.ok(s.failure());
+  assert.doesNotMatch(s.panel()+JSON.stringify(s.failure()),/192\.0\.2|candidate:|private-/);
+});
+
+test('current and failed Tailscale sessions report the network without disclosing addresses',async()=>{
+  const ip='100.64.17.2';
+  const report=new Map([['pair',{type:'candidate-pair',requestsSent:4,responsesReceived:0}]]);
+  const s=await session({tailIP:ip,report});
+  assert.equal(s.ctx.peer.remoteDescription.sdp,answer.replace('192.0.2.9',ip));
+  assert.equal(s.p.ice.tailnet,true);
+  assert.match(s.panel(),/WebRTC · Current.*Private network.*Tailscale/);
+  await s.tick(3000);
+  await s.tick(8500);
+  assert.equal(s.failure().ice.tailnet,true);
+  assert.match(s.panel(),/Tailscale.*UDP 8189.*VeoVeo.*WebRTC · Last failure.*Private network.*Tailscale/s);
+  assert.doesNotMatch(s.panel()+JSON.stringify(s.failure().ice),/100\.64\.17|192\.0\.2|private-|candidate:|recorder’s LAN/);
+  assert.match(s.ctx.rtcAdvice({tailnet:true,state:'connected'}),/Tailscale.*one camera/);
+  s.ctx.t=(_,es)=>es;
+  assert.match(s.panel(),/Tailscale.*UDP 8189.*VeoVeo.*WebRTC · Último fallo.*Red privada.*Tailscale/s);
+  assert.match(s.ctx.rtcAdvice({tailnet:true,state:'completed'}),/Tailscale.*una sola cámara/);
+  const lan=await session({tailIP:null});
+  assert.equal(lan.ctx.peer.remoteDescription.sdp,answer);
+  assert.equal(lan.p.ice.tailnet,false);
+  assert.doesNotMatch(lan.panel(),/Tailscale/);
+  lan.p.closePeer();
+});
 
 test('ICE counts survive HLS, without retaining addresses, candidate IDs or SDP',async()=>{
   const report=new Map([

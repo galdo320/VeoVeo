@@ -2,16 +2,16 @@
 
 Serves: the app, live HLS from RAM, snapshots, motion thumbnails, recorded
 clips built on demand with stream copy, and the JSON the UI needs.
-Only explicit update requests contact the configured public release source.
+Updates and optional remote access use the configured public release source.
 """
 import hashlib, json, mimetypes, os, re, secrets, sqlite3, subprocess, tempfile, threading, time
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
-from . import common as C, first_run
+from . import common as C, first_run, tailnet
 from . import protection, storage, onboarding, update_client, monitor, bookmarks, record_health, preview, realtime
 
-VERSION = '0.8.12'
+VERSION = '0.8.13'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
 _account_lock = threading.RLock()
@@ -512,6 +512,27 @@ class Handler(BaseHTTPRequestHandler):
 
     do_HEAD = do_GET
 
+    def remote_access(self, data=None):
+        if (self.session() or {}).get('user') != first_run.administrator():
+            return self.send_error_json(403, 'Administrator access required.')
+        if self.headers.get('X-VeoVeo-Remote'):
+            if self.command == 'GET':
+                return self.send_json({'ok': True, 'state': 'remote', 'enabled': True})
+            return self.send_error_json(403, 'Use the local panel.')
+        if self.command == 'GET':
+            return self.send_json(tailnet.node.status())
+        host = self.headers.get('Host', '').lower()
+        if (not host or self.headers.get('Origin', '').lower() not in ('http://' + host, 'https://' + host)
+                or self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json'
+                or self.headers.get('Sec-Fetch-Site', 'same-origin') not in ('same-origin', 'none')):
+            return self.send_error_json(403, 'Use the local panel.')
+        if not isinstance(data, dict) or set(data) != {'action'}:
+            return self.send_error_json(400, 'Invalid remote access request.')
+        try:
+            return self.send_json(tailnet.node.action(data['action']))
+        except ValueError:
+            return self.send_error_json(400, 'Unsupported remote access request.')
+
     def updates(self, data=None):
         if (self.session() or {}).get('user') != first_run.administrator():
             return self.send_error_json(403, 'Administrator access required.')
@@ -539,6 +560,8 @@ class Handler(BaseHTTPRequestHandler):
                     if session['user'] == first_run.administrator():
                         state.update(recovery_available=True, recovery_saved=C.setting(first_run.RECOVERY_SAVED) == '1')
             return self.send_json(state)
+        if path == '/api/tailscale':
+            return self.remote_access()
         if path == '/api/updates':
             return self.updates()
         if path == '/api/me':
@@ -797,6 +820,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return self.send_error_json(413, 'Invalid login request size.')
             return self.login(self.body_json())
+        if path == '/api/tailscale':
+            length = self.headers.get('Content-Length', '')
+            if not re.fullmatch('[0-9]{1,4}', length) or not 0 < int(length) <= 256:
+                self.close_connection = True
+                return self.send_error_json(413, 'Invalid remote access request size.')
         if path.endswith('/webrtc') and int(self.headers.get('Content-Length') or 0) > 65536:
             self.close_connection = True
             return self.send_error_json(413, 'Offer too large.')
@@ -806,6 +834,8 @@ class Handler(BaseHTTPRequestHandler):
 
     @_authenticated_change
     def _post(self, path, data):
+        if path == '/api/tailscale':
+            return self.remote_access(data)
         if path == '/api/updates':
             return self.updates(data)
         rtc = re.fullmatch(r'/api/cameras/([a-z0-9_-]{1,32})/webrtc', path)
@@ -1002,8 +1032,10 @@ def main():
     C.log('web', 'Web interface started', 'http://0.0.0.0:%d · UI %s' % (C.PORT, WEB_DIR))
     monitor.start(camera_states, storage)
     try:
+        tailnet.node.resume()
         srv.serve_forever()
     finally:
+        tailnet.node.shutdown()
         realtime.shutdown()
         preview.shutdown()
         srv.server_close()

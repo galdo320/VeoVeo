@@ -96,6 +96,7 @@ async function dispatch(el) {
     }
     case 'settings':case 'demo':return settings();
     case 'preferences':return openPreferences();
+    case 'remoteAccess':return openRemoteAccess();
     case 'recoveryFile':return openRecoveryDownload();
     case 'skipRecovery':return skipRecovery();
     case 'alerts':return showAlarms();

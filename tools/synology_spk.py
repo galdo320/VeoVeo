@@ -23,7 +23,7 @@ from tools import release
 
 ROOT = release.ROOT
 VERSION = release.VERSION
-BUILD = '0015'
+BUILD = '0016'
 PACKAGE = 'VeoVeoNVR'
 DATA = f'/var/packages/{PACKAGE}/var/recorder'
 MEDIA_CONFIG = '342dc7a774f94783fd4414e8b04b665f2013e90ab9f8520896be707485465c51'

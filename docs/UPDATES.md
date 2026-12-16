@@ -12,6 +12,14 @@ The panel never asks for a DSM or GitHub password. Compatible updates require ou
 
 The 0.8 preview uses runtime **2**. Application updates cover the dashboard and compatible worker code. The base image, updater, supervisor, Docker configuration and media services belong to the installation kit. A new runtime requires a new kit. See [the 0.7 migration procedure](MIGRATION.md).
 
+## Optional Tailscale component
+
+On a compatible x86-64 Synology SPK, updating to **0.8.13** adds **Settings → Remote access**. Installing this update alone leaves remote access off. To opt in, follow the [iPhone guide](TAILSCALE.md) on the recorder's LAN. The recorder joins your private network as a separate device. The NAS Tailscale package, if installed, keeps its own settings and update cycle.
+
+VeoVeo maintains this integration independently using Tailscale's official [tsnet Go library](https://tailscale.com/docs/features/tsnet). The [module manifest](../remote/go.mod) pins version 1.106.7. Use of the library does not imply endorsement by Tailscale.
+
+The signed VeoVeo app pins SHA-256 digests for both the compressed download and the extracted component. On first use, the recorder automatically downloads the component from GitHub and checks both digests before launch. A matching local copy can be reused. Component changes are delivered through signed VeoVeo releases. If verification fails, keep the recorder local and check for a compatible update.
+
 ## What the recorder checks
 
 The preview channel reads recent public [GitHub releases](https://docs.github.com/en/rest/releases/releases) from `galdo320/VeoVeo`. It accepts numeric tags from v0.8.0 onward, including prereleases. The stable channel uses the latest stable release. Drafts are ignored. A newer version can be installed only after all five current application workers report ready.
@@ -39,8 +47,10 @@ The second command is for a publisher with an external RSA signing key. A fork m
 
 | File | Purpose |
 | --- | --- |
-| `VeoVeo-App-0.8.12.zip` | Application code for the dashboard updater |
-| `VeoVeo-App-0.8.12.zip.sig` | Detached signature over the exact ZIP bytes |
-| `VeoVeo-App-0.8.12.pub.pem` | Public verification key |
+| `VeoVeo-App-0.8.13.zip` | Application code for the dashboard updater |
+| `VeoVeo-App-0.8.13.zip.sig` | Detached signature over the exact ZIP bytes |
+| `VeoVeo-App-0.8.13.pub.pem` | Public verification key |
 
 The separate platform ZIPs are first-install kits. The app signature covers the app ZIP only. Compare the kit's SHA-256 digest with the release checksums to catch damaged or incomplete downloads.
+
+For remote access, publish `VeoVeo-Tailscale-0.8.13-linux-amd64.gz` and `VeoVeo-Tailscale-Notices.txt` with the same release. The [build script](../remote/build.sh) produces the compressed Linux binary. Confirm that both SHA-256 digests match the [values pinned by the app](../nvr/tailnet.py) before signing the app ZIP. Users do not need to install either file manually.

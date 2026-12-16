@@ -75,6 +75,13 @@ function rtcAdvice(ice){
     'Verifica el flujo H.264 principal y el audio de la cámara en Cambiar flujos y vuelve a intentar WebRTC.');
   if(ice?.code==='signaling_failed')return t('Check that the recorder can reach its WebRTC bridge, then retry WebRTC.',
     'Comprueba la conexión del grabador con su puente WebRTC y vuelve a intentar WebRTC.');
+  if(ice?.tailnet){
+    if(ice.selected||['connected','completed'].includes(ice.state))
+      return t('WebRTC connected over Tailscale. Retry with one camera or a lower live quality. Recording quality stays the same.',
+        'WebRTC se conectó por Tailscale. Prueba con una sola cámara o baja la calidad en vivo. La calidad de grabación se mantiene.');
+    return t('Check that Tailscale is connected and your tailnet allows UDP 8189 to the VeoVeo device. Then retry WebRTC.',
+      'Comprueba que Tailscale esté conectado y que tu red de Tailscale permita UDP 8189 hacia el dispositivo VeoVeo. Luego reintenta WebRTC.');
+  }
   if(ice?.remote!=null&&!ice.selected&&!['connected','completed'].includes(ice.state)){
     if(!ice.remote)return t('The bridge offered no network path. Check its LAN address in the recorder settings.',
       'El puente no ofreció una ruta de red. Verifica su dirección local en la configuración del grabador.');
@@ -96,6 +103,7 @@ function rtcRows(ice,row,previous=false){
   const counts=(...values)=>values.map(v=>v??'—').join(' / ');
   const v=ice.video;
   return '<h3>'+(previous?t('WebRTC · Last failure','WebRTC · Último fallo'):t('WebRTC · Current','WebRTC · Actual'))+'</h3>'+
+    (ice.tailnet?row(t('Private network','Red privada'),'Tailscale'):'')+
     (source?row(t('Source','Origen'),source):'')+
     (ice.code?row(t('Bridge error','Error del puente'),ice.code):'')+
     (v?row(t('Video packets · received / lost','Paquetes de video · recibidos / perdidos'),counts(v.packetsReceived,v.packetsLost))+
