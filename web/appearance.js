@@ -67,8 +67,8 @@ const appearance = (() => {
   }
   function logo(theme = document.documentElement.dataset.theme) {
     return theme === 'light'
-      ? window.inkBrandImage || 'veoveo-ink.svg?v=089'
-      : window.brandImage || 'veoveo.svg?v=089';
+      ? window.inkBrandImage || 'veoveo-ink.svg?v=0810'
+      : window.brandImage || 'veoveo.svg?v=0810';
   }
   function choose(value) {
     mode = normalize(value);

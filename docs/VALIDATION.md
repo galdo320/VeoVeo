@@ -1,5 +1,20 @@
 # VeoVeo preview validation
 
+## 0.8.10 Camera wall, camera order and grouped events
+
+The candidate passed 229 Python tests and 25 JavaScript tests. The UI checks used Playwright Chromium and WebKit with local fixtures.
+
+| Area | What was verified |
+| --- | --- |
+| Full screen | Tested layouts with 1, 2, 3, 4, 5, 6, 7, 9, 10, 20, 25 and 32 simulated tiles. Checked for overlapping or clipped images, rotation, hidden controls, Fit and Fill, Escape, returning to playback, native exit in Chromium and the viewport fallback. Six generated HLS feeds exercised real player reuse and audio selection on entry and exit. |
+| Reordering | Twenty test entries across pages, drag and drop, keyboard and touch controls, cancellation, reloading, favorites and changes in camera inventory. |
+| Events | Tested a 218-event fixture, the 500-result notice, camera filtering, protection, opening individual clips, time zone differences and a repeated daylight saving hour. |
+| Dialogs | Outside clicks and taps preserved the camera search, fields, chosen profiles and open settings. Tested desktop and phone sizes, light and dark themes, English and Spanish. |
+| Camera previews | Tested fresh, stale and broken local HLS inputs. A generated H.264 recording with a missing main playlist yielded a snapshot via the local video-only playlist without another camera connection. |
+| Updates | A disposable 0.8.9 recorder applied the candidate with a test signature and rolled back. The session, settings, test recording and four camera entries survived. A second test exercised automatic rollback on a failed worker readiness check. |
+
+Tile counts test layout capacity. Actual simultaneous decoding depends on stream profiles, the browser, the network and the recorder. The tests do not establish a guaranteed camera count or a latency target.
+
 ## 0.8.9 Live view and appearance
 
 The local checkout passed 227 Python tests and 25 JavaScript tests. The browser and update tests below used disposable recorder data.

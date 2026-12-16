@@ -1,7 +1,7 @@
 'use strict';
 const optionsHtml = (items,value) => items.map(([key,title])=>`<option value="${esc(key)}" ${key===value?'selected':''}>${title}</option>`).join('');
 const cameraSelect = (id,value,all=true) => `<select id="${id}" aria-label="${pages().cameras[0]}">${optionsHtml([
-  ...(all?[['all',t('All cameras','Todas las cámaras')]]:[]),...cams().map(c=>[c.id,camName(c)])
+  ...(all?[['all',t('All cameras','Todas las cámaras')]]:[]),...layoutCameras().map(c=>[c.id,camName(c)])
 ],value)}</select>`;
 function welcome() {
   return `<div class="welcome card"><span class="welcomeLens">${icon('cctv',39)}</span>
@@ -43,25 +43,72 @@ function eventRow(ev,archive=false) {
   </div>`;
 }
 const emptyEvents = () => `<div class="empty">${icon('history',26)}${t('No events found','Sin eventos')}</div>`;
+// API results arrive newest first. Subtract recorder-local minutes and seconds
+// to keep half-hour offsets and the two occurrences of a DST hour separate.
+function eventGroups(clips,byKind=false) {
+  const groups=new Map();
+  for(const ev of clips){
+    const stamp=recorderStamp(ev.start_ms);
+    const hourStart=Math.floor(ev.start_ms/1000)-Number(stamp.slice(14,16))*60-Number(stamp.slice(17));
+    const key=hourStart+'/'+(byKind?ev.kind:'')+'/'+ev.cam;
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(ev);
+  }
+  return groups;
+}
+function activityGroup(key,[latest,...earlier],open) {
+  const row=eventRow(latest);
+  if(!earlier.length)return row;
+  const count=earlier.length;
+  return `<div class="activityGroup">${row}
+    <details data-group="${esc(key)}" ${open?'open':''}>
+      <summary>${t(count+' more in the same hour',count+' más en la misma hora')}${icon('chevron-down',15)}</summary>
+      <div>${earlier.map(ev=>`<button type="button" data-do="event:${ev.id}"
+        title="${camName(cam(ev.cam))} · ${esc(recorderLabel(ev.start_ms,{dateStyle:'medium',timeStyle:'medium'}))}">
+        ${icon('play',13)}${timeOf(ev.start_ms,true)}${isLocked(ev)?icon('lock',12):''}</button>`).join('')}</div>
+    </details></div>`;
+}
+// Keep open groups and keyboard focus across background updates, including
+// when a new event moves a group to the top of the list.
+function eventViewState(el) {
+  const opened=new Set($$('details[open]',el).map(node=>node.dataset.group));
+  const active=el.contains(document.activeElement)?document.activeElement:null;
+  const action=active?.dataset.do, group=active?.closest('details')?.dataset.group;
+  return {opened,restore(){
+    if(!active)return;
+    const button=action && $$('[data-do]',el).find(node=>node.dataset.do===action);
+    const summary=group && $$('details',el).find(node=>node.dataset.group===group)?.querySelector('summary');
+    (button||summary)?.focus({preventScroll:true});
+  }};
+}
 function renderActivity() {
   const el=$('#activity');
   if(!el)return;
   const previousTop=$('.eventList',el)?.scrollTop||0;
   const filtered=ui.activityFilter!=='all';
+  const signature=JSON.stringify([lang,ui.activityFilter,recorderZone(),timeFormat(),
+    events.map(ev=>[ev.id,ev.cam,ev.kind,ev.start_ms,ev.thumb,isLocked(ev),ago(ev.start_ms)])]);
+  if(el.eventSignature===signature)return;
+  const {opened,restore}=eventViewState(el);
+  const groups=[...eventGroups(events,true)].slice(0,12);
   el.innerHTML=`<div class="sideTitle">
     <h2>${icon('pulse',19)}${t('Recent activity','Actividad reciente')}</h2>
     ${btn('filter',t('Filter by camera','Filtrar por cámara'),'list-filter','icon'+(filtered?' blue':''),'',20)}
   </div>
     ${filtered?pill('clearSide',camName(cam(ui.activityFilter)),'x','btn small filter'):''}
-    <div class="eventList">${events.length?events.slice(0,12).map(e=>eventRow(e)).join(''):emptyEvents()}</div>
+    <div class="eventList">${groups.length?groups.map(([key,clips])=>activityGroup(key,clips,opened.has(key))).join(''):emptyEvents()}</div>
     <button class="viewAll" data-do="nav:events">${t('View all events','Ver todos los eventos')}${icon('arrow-right',16)}</button>`;
   $('.eventList',el).scrollTop=previousTop;
+  restore();
+  el.eventSignature=signature;
 }
 function eventsView() {
   const types=[['all',t('All events','Todos los eventos')],['locked',t('Protected','Protegidos')]];
   if(demo)types.push(...Object.entries(kinds()).map(([id,[label]])=>[id,label]));
   const exportLabel=t('Export clip','Exportar clip');
   const layout=pref('archive-layout')==='list'?'list':'grid';
+  const choice=pref('archive-grouped');
+  const grouped=choice===null?events.length>=30:choice==='true';
   const modes=[['grid',t('Grid','Cuadrícula')],['list',t('List','Lista')]];
   $('main').innerHTML=`<div class="toolbar eventsToolbar">
     <h1>${pages().events[0]}</h1>
@@ -78,8 +125,18 @@ function eventsView() {
       <select id="typeFilter" aria-label="${pages().events[0]}">${optionsHtml(types,ui.typeFilter)}</select>
       <input type="date" aria-label="${t('Date','Fecha')}" id="eventDay" max="${dateOf(now())}" value="${ui.eventDay}">
       ${btn('clearEvents',t('Clear filters','Limpiar filtros'),'rotate-ccw','btn square')}
+      <button type="button" class="btn archiveGrouping" aria-pressed="${grouped}">
+        ${icon('eventStack',17)}${t('Group by camera & hour','Agrupar por cámara y hora')}
+      </button>
     </div>
     <section class="archive" data-view="${layout}"></section>`;
+  const grouping=$('.archiveGrouping');
+  grouping.onclick=()=>{
+    const enabled=String(grouping.getAttribute('aria-pressed')!=='true');
+    grouping.setAttribute('aria-pressed',enabled);
+    pref('archive-grouped',enabled);
+    renderEventList();
+  };
   const switches=$$('[data-archive-mode]');
   for(const button of switches)button.onclick=()=>{
     const mode=button.dataset.archiveMode;
@@ -93,27 +150,76 @@ function eventsView() {
   for(const el of $$('.archiveFilters input,.archiveFilters select'))el.onchange=()=>{ui[el.id]=el.value;refresh();};
   renderEventList();
 }
+// One mark per minute with activity. A quiet interval stays blank instead of
+// implying that a recording was missing or that motion lasted the whole hour.
+function activityMinutes(clips) {
+  const minutes=new Set(clips.map(ev=>Number(recorderStamp(ev.start_ms).slice(14,16))));
+  const marks=[...minutes].map(minute=>`M${minute*4+2} 1v10`).join('');
+  return `<span class="activityMinutes" title="${t('Minutes with activity','Minutos con actividad')}" aria-hidden="true">
+    <svg viewBox="0 0 240 12" preserveAspectRatio="none" width="100%" height="12">
+      <path d="M1 6H240" stroke="var(--edge)" stroke-dasharray="2 2" stroke-width="5"/>
+      <path d="${marks}" stroke="currentColor" stroke-width="2"/>
+    </svg>
+    <span><span>:00</span><span>:15</span><span>:30</span><span>:45</span><span>:59</span></span>
+  </span>`;
+}
+function archiveGroup(key,clips,open) {
+  const latest=clips[0], first=clips[clips.length-1], count=clips.length;
+  const locked=clips.filter(isLocked).length;
+  const preview=clips.find(thumb);
+  const seconds=timeOf(first.start_ms)===timeOf(latest.start_ms);
+  const range=count===1?timeOf(first.start_ms,true):timeOf(first.start_ms,seconds)+' – '+timeOf(latest.start_ms,seconds);
+  return `<details class="archiveGroup" data-group="${esc(key)}" ${open?'open':''}>
+    <summary>
+      <span class="groupPreview">${preview?`<img loading="lazy" decoding="async" src="${thumb(preview)}" alt="">`:icon('video-off',20)}</span>
+      <span class="groupCaption"><strong>${camName(cam(latest.cam))}</strong><small>${range}</small></span>
+      ${activityMinutes(clips)}
+      ${locked?`<span class="groupLocked" title="${t('Protected','Protegidos')}">${icon('lock',14)}${locked}</span>`:''}
+      <span class="groupCount">${count} ${count===1?t('event','evento'):t('events','eventos')}</span>
+      ${icon('chevron-down',17)}
+    </summary>
+    <div class="clipStrip"></div>
+  </details>`;
+}
 function renderEventList() {
   const archive=$('.archive');
   if(!archive)return;
-  const today=dateOf(now());
+  const today=dateOf(now()),grouped=$('.archiveGrouping').getAttribute('aria-pressed')==='true';
   // Keep focus, image loads and scroll position intact on unchanged background polls.
-  const signature=JSON.stringify([today,recorderZone(),state.settings?.time_format,
+  const signature=JSON.stringify([today,grouped,recorderZone(),state.settings?.time_format,
     events.map(ev=>[ev.id,ev.cam,ev.kind,ev.start_ms,ev.dur,ev.thumb,isLocked(ev)])]);
   if(archive.eventSignature===signature)return;
-  const days=new Map();
+  const {opened,restore}=eventViewState(archive);
+  const days=new Map(),groups=new Map();
   for(const ev of events){
     const key=dateOf(ev.start_ms);
     if(!days.has(key))days.set(key,[]);
     days.get(key).push(ev);
   }
-  archive.innerHTML=events.length?[...days].map(([date,clips])=>{
+  const limit=events.length>=500?`<p class="archiveLimit">${t(
+    'Counts cover the latest 500 matches. Filter by camera or date to narrow the list.',
+    'Los conteos incluyen las últimas 500 coincidencias. Filtra por cámara o fecha para acotar la lista.')}</p>`:'';
+  archive.innerHTML=events.length?limit+[...days].map(([date,clips])=>{
     const label=date===today?t('Today','Hoy'):recorderLabel(clips[0].start_ms,{dateStyle:'long'});
+    const dayGroups=grouped?eventGroups(clips):null;
+    if(grouped)for(const [key,items] of dayGroups)groups.set(key,items);
     return `<section class="archiveDay">
       <h2><time datetime="${date}">${label}</time><span>${clips.length}</span></h2>
-      <div class="clipStrip">${clips.map(ev=>eventRow(ev,true)).join('')}</div>
+      ${grouped?[...dayGroups].map(([key,items])=>archiveGroup(key,items,opened.has(key))).join(''):
+        `<div class="clipStrip">${clips.map(ev=>eventRow(ev,true)).join('')}</div>`}
     </section>`;
-  }).join('')+(events.length===500?'<p>'+t('Showing the latest 500. Filter by date to see earlier events.','Últimos 500. Elige una fecha para ver eventos anteriores.')+'</p>':''):emptyEvents();
+  }).join(''):emptyEvents();
+  // Large archives only need the individual player buttons for expanded groups.
+  for(const details of $$('.archiveGroup',archive)){
+    const fill=()=>{
+      const strip=$('.clipStrip',details);
+      if(details.open && !strip.childElementCount)
+        strip.innerHTML=groups.get(details.dataset.group).map(ev=>eventRow(ev,true)).join('');
+    };
+    details.ontoggle=fill;
+    if(details.open)fill();
+  }
+  restore();
   archive.eventSignature=signature;
 }
 let openedEvent;
@@ -171,12 +277,16 @@ function camerasView() {
   const cameraCard=c=>{
     const name=camName(c);
     const ok=c.recording||c.status==='online'&&!c.recording_enabled;
+    const previous=!c.live.snapshot&&events.find(ev=>ev.cam===c.id&&ev.thumb);
+    const image=c.live.snapshot?snap(c):previous&&thumb(previous);
     const streamCount=c.streams?.profiles?.length>1?liveProfiles(c).length+t(' streams',' flujos'):
       c.live.sub?t('Dual stream','Doble flujo'):t('Main stream','Flujo principal');
     const spec=(label,stream)=>`<small class="streamSpec"><span>${label}</span>${esc(describeStream(stream))}</small>`;
     return `<section class="card cameraItem">
       <button type="button" data-do="watch:${c.id}" class="camImage" aria-label="${t('Live view','En vivo')} · ${name}">
-        ${c.live.snapshot?`<img loading="lazy" decoding="async" src="${snap(c)}" alt="${name}">`:icon('cctv',40)}
+        <span class="noPreview">${icon('cctv',27)}${t('Preview unavailable','Vista previa no disponible')}</span>
+        ${image?`<img loading="lazy" decoding="async" src="${image}" alt="${name}">`:''}
+        ${previous?`<span class="previewTime">${t('Event','Evento')} · ${dayLabel(previous.start_ms)} · ${timeOf(previous.start_ms)}</span>`:''}
         <span class="openCamera">${icon('radio',19)}${t('Live view','En vivo')}</span>
       </button>
       <div class="camInfo">
@@ -187,7 +297,8 @@ function camerasView() {
           <span>${icon('activity',15)}${c.motion.enabled?t('Motion on','Movimiento activo'):t('Motion off','Movimiento apagado')}</span>
         </div>
         ${spec(t('Recording','Grabación'),c.streams?.main||c)}
-        ${c.streams?.sub?spec(t('Secondary','Secundario'),c.streams.sub):''}
+        ${c.streams?.sub?spec(t('Secondary','Secundario'),c.streams.sub):
+          `<small class="streamSpec"><span>${t('Secondary','Secundario')}</span>${hasSub(c)?t('Enabled','Activo'):t('Off','Desactivado')}</small>`}
         <div class="row camActions">
           ${pill('edit:'+c.id,t('Configure','Configurar'),'settings-2')}
           ${!demo?pill('streams:'+c.id,t('Change streams','Cambiar flujos'),'radio','btn streamSettings'):''}
@@ -197,8 +308,11 @@ function camerasView() {
     </section>`;
   };
   $('main').innerHTML=`<div class="toolbar cameraToolbar"><h1>${pages().cameras[0]}</h1>
-    ${cams().length?`<div class="row">${btn('inventory',t('Export camera inventory as CSV','Exportar inventario de cámaras en CSV'),'download','btn exportInventory','<span>'+t('Export CSV','Exportar CSV')+'</span>')}${addCam()}</div>`:''}</div>
-    ${!cams().length?welcome():`<div class="cameraList">${cams().map(cameraCard).join('')}</div>`}`;
+    ${cams().length?`<div class="row">${orderButton()}${btn('inventory',t('Export camera inventory as CSV','Exportar inventario de cámaras en CSV'),'download','btn exportInventory','<span>'+t('Export CSV','Exportar CSV')+'</span>')}${addCam()}</div>`:''}</div>
+    ${!cams().length?welcome():`<div class="cameraList">${layoutCameras().map(cameraCard).join('')}</div>`}`;
+  for(const image of $$('.camImage img')){
+    image.onerror=()=>{image.nextElementSibling?.classList.contains('previewTime')&&image.nextElementSibling.remove();image.remove();};
+  }
 }
 function sampleCameraForm() {
   const name=t('Add camera','Añadir cámara');

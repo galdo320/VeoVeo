@@ -54,6 +54,10 @@ main .cameraList{
 }
 .cameraList .camImage:focus-visible{outline-offset:-4px}
 .camImage img{transition:transform .28s}
+.camImage .noPreview{display:grid;justify-items:center;gap:6px;font-weight:500;font-size:13px;padding-bottom:26px}
+.camImage:has(img) .noPreview{display:none}
+.camImage .previewTime{position:absolute;left:10px;top:10px;color:white;background:#101319dc;
+ padding:5px 9px;border-radius:10px;font-size:12px;font-variant-numeric:tabular-nums}
 .cameraItem .openCamera{right:13px;bottom:12px;padding:6px 11px}
 .cameraList .camInfo{flex:1;padding:16px 18px 17px;gap:6px}
 .camInfo .camHeading,.camInfo .camFeatures,.camInfo .camState,.camFeatures span{display:flex;align-items:center}
@@ -128,4 +132,58 @@ main .welcome p{margin-bottom:4px}
 }
 @media (max-width:370px){
  .archive[data-view=list] .eventKind{position:absolute;left:13px;top:12px;min-width:0;gap:0;font-size:0;padding:3px;background:#080b13ba}
+}
+
+/* Compact summaries keep original clips and protection controls within reach. */
+.archiveFilters .archiveGrouping[aria-pressed=true]{
+ background:var(--soft);color:var(--blue);border-color:color-mix(in srgb,var(--blue) 32%,transparent)
+}
+.archiveGroup,.activityGroup{min-width:0}
+.archiveGroup{border-radius:var(--radius);background:var(--panel);box-shadow:var(--shadow);border:1px solid var(--line)}
+.archiveGroup+.archiveGroup{margin-top:9px}
+.archiveGroup summary,.activityGroup summary{
+ display:flex;align-items:center;gap:12px;list-style:none;cursor:pointer;border-radius:inherit;color:var(--low)
+}
+.archiveGroup summary{padding:10px 16px 10px 10px}
+.archiveGroup summary::-webkit-details-marker,.activityGroup summary::-webkit-details-marker{display:none}
+.archiveGroup[open] summary>svg,.activityGroup details[open] summary>svg{transform:rotate(180deg)}
+.archiveGroup .clipStrip{padding:0 12px 12px}
+.groupPreview{display:flex;flex:none;width:82px;height:48px;border-radius:10px;overflow:hidden;background:var(--field);align-items:center;justify-content:center}
+.groupPreview img{width:100%;height:100%;object-fit:cover}
+.activityMinutes{display:grid;gap:3px;width:clamp(180px,32%,480px);color:var(--blue);margin-right:12px}
+.activityMinutes>span{display:flex;justify-content:space-between;color:var(--muted);font-size:10px;font-variant-numeric:tabular-nums}
+.groupCaption{display:grid;gap:3px;flex:1;min-width:0}
+.groupCaption strong{color:var(--text);font-size:14px;font-weight:610;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.archive .groupCaption small{font-size:12px;font-variant-numeric:tabular-nums}
+.groupCount,.groupLocked{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:550}
+.groupCount{background:var(--soft);color:var(--blue);border-radius:20px;padding:5px 10px}
+.archive[data-view=list] .groupPreview{width:62px;height:36px}
+.archive[data-view=list] .archiveGroup .clipStrip{border:none;box-shadow:none;padding-bottom:5px}
+.archive[data-view=list] .archiveGroup .event{border-top:1px solid var(--line)}
+.activityGroup{border-bottom:1px solid var(--line);padding-bottom:4px}
+.activityGroup details{padding:0 10px}
+.activityGroup summary{justify-content:center;color:var(--blue);background:var(--soft);border-radius:10px;min-height:32px;font-size:12px;font-weight:540;gap:4px}
+.activityGroup details>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(117px,1fr));gap:5px;padding-top:5px}
+.activityGroup details button{font-size:11px;gap:4px;font-variant-numeric:tabular-nums;min-height:36px;background:var(--field);border-radius:9px}
+.activityGroup details button svg{color:var(--blue)}
+@media(hover:hover){
+ .archiveGroup summary:hover,.activityGroup details button:hover{background:var(--hover)}
+}
+@media(max-width:850px){
+ .activityMinutes{display:none}
+}
+@media(max-width:650px){
+ .archiveFilters .archiveGrouping{grid-column:1/-1}
+ .archiveGroup summary{display:grid;grid-template-columns:68px minmax(0,1fr) auto auto;gap:4px 8px;padding:9px}
+ .archiveGroup .groupPreview,.archive[data-view=list] .groupPreview{width:100%;height:45px;grid-row:1/3}
+ .groupCaption{display:contents}
+ .groupCaption strong{grid-column:2}
+ .archive .groupCaption small{grid-column:2/4;grid-row:2;font-size:11px}
+ .groupCount{grid-column:3;grid-row:1;padding:2px 6px;font-size:11px}
+ .groupLocked{grid-column:4;grid-row:2;gap:2px;font-size:10px}
+ .archiveGroup summary>svg{grid-column:4;grid-row:1;justify-self:end}
+ .archiveGroup .clipStrip{padding:0 7px 7px}
+}
+@media(pointer:coarse){
+ .activityGroup summary,.activityGroup details button{min-height:44px}
 }

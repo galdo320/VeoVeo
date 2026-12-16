@@ -29,9 +29,9 @@ function setLayout(view){
 }
 if(savedLayouts.current)setLayout(savedLayouts.current);
 
-function layoutCameras(){
-  // Keep camera management, discovery and the recorder's own ordering intact.
-  const order=savedLayouts.current?.order;
+// Resolve IDs against the latest inventory. A refresh may add or remove
+// cameras while the editor is open or after a favorite was saved.
+function layoutCameras(order=savedLayouts.current?.order){
   if(!order)return cams();
   const remaining=new Map(cams().map(c=>[c.id,c])), result=[];
   for(const id of order)if(remaining.has(id)){
@@ -70,7 +70,7 @@ function applyLayout(view){
   if(!order.has(ui.sound))ui.sound='';
   // Reordering must not detach an active video. Only rebuild when the set of
   // players, focused stream or toolbar controls actually change.
-  if(oldStart===cameraPage().start&&before.mode===ui.mode&&before.size===gridCapacity&&
+  if((ui.mode==='single'||oldStart===cameraPage().start)&&before.mode===ui.mode&&before.size===gridCapacity&&
      (ui.mode!=='focus'||before.primary===ui.primary)&&
      tiles.length===list.length&&tiles.every(tile=>order.has(tile.dataset.cam))){
     for(const tile of tiles){
@@ -79,6 +79,8 @@ function applyLayout(view){
       tile.classList.toggle('layoutLast',index===tiles.length-1);
     }
     if(before.hideSide!==ui.hideSide)setViewerPanels(ui.wall,ui.hideSide);
+    const picker=$('#singleCam');
+    if(picker)picker.innerHTML=optionsHtml(layoutCameras().map(c=>[c.id,camName(c)]),ui.primary);
     paintTracks();
   }else render();
   savedLayouts.current=currentLayout();
@@ -130,8 +132,8 @@ function layoutDrag(container,selector,swap){
   container.ondragend=clear;
 }
 // Only the numbered grip owns a touch drag. The camera name remains a normal
-// scrolling surface, and a tap on either part still selects the camera.
-function layoutTouch(slots,swap){
+// scrolling surface even when the list is longer than the viewport.
+function layoutTouch(slots,swap,selector='button'){
   let suppressClick=false;
   slots.addEventListener('click',event=>{
     if(suppressClick&&event.detail)event.stopImmediatePropagation();
@@ -141,14 +143,14 @@ function layoutTouch(slots,swap){
     suppressClick=false;
     const grip=event.target.closest('.layoutGrip');
     if(!grip||event.pointerType==='mouse')return;
-    const source=grip.closest('button'),events=new AbortController(),options={signal:events.signal};
+    const source=grip.closest(selector),events=new AbortController(),options={signal:events.signal};
     const {pointerId,clientX:x,clientY:y}=event;
     let target,tag,frame,left=x,top=y;
     source.draggable=false;
     function highlight(){
       target?.classList.remove('layoutTarget');
-      const hit=document.elementFromPoint(left,top)?.closest('#layoutSlots button');
-      target=hit!==source?hit:null;
+      const hit=document.elementFromPoint(left,top)?.closest(selector);
+      target=hit!==source&&slots.contains(hit)?hit:null;
       target?.classList.add('layoutTarget');
     }
     function scroll(){
@@ -207,6 +209,86 @@ function bindLayouts(){
     for(const action of $$('.feedAction',grid))action.draggable=true;
     layoutDrag(grid,'.feed',swapCameras);
   }
+}
+
+// Draft the full order, including other pages. Only Save changes a view.
+function openCameraOrder(){
+  const initial=ui.page==='live'?currentLayout().order:layoutCameras().map(c=>c.id);
+  const original=cams().map(c=>c.id), draft=initial.slice();
+  popup(t('Camera order','Orden de cámaras'),`<section id="orderEditor">
+    <p>${t('Drag a number or use the arrows to move a camera.','Arrastra un número o usa las flechas para mover una cámara.')}</p>
+    <ol id="orderRows" aria-labelledby="modalTitle" role="list"></ol>
+    <div role="status" id="orderStatus"></div>
+    <div class="orderDetails">
+      <small>${demo?t('Demo changes last until reload.','Los cambios de prueba duran hasta recargar.'):
+        t('Saved in this browser only.','Se guarda solo en este navegador.')}</small>
+      <button class="link" id="orderReset" type="button">${t('Reset','Restablecer')}</button>
+    </div>
+    <div class="orderActions">
+      <button class="btn" type="button" data-do="close">${t('Cancel','Cancelar')}</button>
+      <button class="btn primary" type="button" id="orderSave">${t('Save order','Guardar orden')}</button>
+    </div>
+  </section>`);
+  const rows=$('#orderRows'), reset=$('#orderReset'), save=$('#orderSave'), status=$('#orderStatus');
+  function draw(){
+    rows.innerHTML=draft.map((id,i)=>{
+      const name=camName(cam(id));
+      const arrow=(step,label,disabled)=>`<button type="button" data-step="${step}" class="icon"
+        aria-label="${label} · ${name}" title="${label}" ${disabled?'disabled':''}>${icon('chevron-down',17)}</button>`;
+      return `<li draggable="true" data-cam="${esc(id)}" tabindex="-1">
+        <b class="layoutGrip" aria-hidden="true">${i+1}</b><span>${name}</span>
+        ${arrow(-1,t('Move up','Subir'),i===0)}${arrow(1,t('Move down','Bajar'),i===draft.length-1)}
+      </li>`;
+    }).join('');
+    reset.disabled=draft.every((id,i)=>id===original[i]);
+    save.disabled=draft.every((id,i)=>id===initial[i]);
+  }
+  function move(id,to,step){
+    const from=draft.indexOf(id);
+    if(from===to||from<0||to<0||to>=draft.length)return;
+    draft.splice(from,1);
+    draft.splice(to,0,id);
+    draw();
+    const row=rows.children[to];
+    const button=step&&$('button[data-step="'+step+'"]:enabled',row);
+    (button||row).focus({preventScroll:true});
+    row.scrollIntoView({block:'nearest'});
+    status.textContent=$('span',row).textContent+' · '+(to+1)+t(' of ',' de ')+draft.length;
+  }
+  rows.onclick=e=>{
+    const button=e.target.closest('button');
+    if(!button)return;
+    const id=button.closest('li').dataset.cam, step=Number(button.dataset.step);
+    move(id,draft.indexOf(id)+step,step);
+  };
+  rows.onkeydown=e=>{
+    const row=e.target.closest('li');
+    if(!row||e.metaKey||e.ctrlKey||e.altKey)return;
+    const id=row.dataset.cam, i=draft.indexOf(id);
+    const destinations={ArrowUp:i-1,ArrowDown:i+1,Home:0,End:draft.length-1};
+    if(!Object.hasOwn(destinations,e.key))return;
+    e.preventDefault();
+    move(id,destinations[e.key],e.target.dataset.step);
+  };
+  const drop=(from,to)=>move(from,draft.indexOf(to));
+  layoutDrag(rows,'li',drop);
+  layoutTouch(rows,drop,'li');
+  reset.onclick=()=>{
+    draft.splice(0,draft.length,...original);
+    draw();
+    rows.scrollTop=0;
+    status.textContent=t('Camera order reset.','Orden de cámaras restablecido.');
+  };
+  save.onclick=()=>{
+    const view=currentLayout(), {start,size}=cameraPage();
+    view.order=layoutCameras(draft).map(c=>c.id);
+    // Stay on the same grid page and keep a single player on its camera.
+    if(view.mode==='focus'||(view.mode==='grid'&&!view.order.slice(start,start+size).includes(view.primary)))
+      view.primary=view.order[start]||view.order[0]||'';
+    modal.close();
+    applyLayout(view);
+  };
+  draw();
 }
 
 function openLayouts(){

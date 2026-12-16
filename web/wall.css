@@ -1,0 +1,92 @@
+/* Keep both actions named, including on a phone where there is no hover. */
+.toolbar .reorderCameras,.liveToolbar .fullScreen{border-radius:999px}
+#app .liveToolbar .tools .fullScreen{background:var(--accent);color:white;border-color:transparent}
+#app .liveToolbar .tools .add{background:var(--field);color:var(--text);border:1px solid var(--line);box-shadow:none}
+#app .liveToolbar .tools :is(.fullScreen,.reorderCameras){width:auto;white-space:nowrap;flex:none}
+#app .liveToolbar .tools .fullScreen:hover{filter:brightness(1.12)}
+#app .liveToolbar{flex-wrap:wrap;row-gap:8px;padding-block:10px}
+.liveToolbar .tools{flex-wrap:wrap;justify-content:flex-end}
+@media(max-width:1440px){
+ #app .liveToolbar .tools :is(.add,#layoutTools){width:38px;padding:0}
+ #app .liveToolbar .tools :is(.add,#layoutTools) span{display:none}
+ #app .liveToolbar .tools :is(.reorderCameras,.fullScreen){padding-inline:11px}
+}
+@media(max-width:1100px){
+ #app .liveToolbar .tools{flex-shrink:1}
+ #app .liveToolbar .tools :is(.reorderCameras,.fullScreen){font-size:12px;padding-inline:9px;gap:5px}
+ .liveToolbar:has(.cameraPager) .heading{flex-direction:column;align-items:start;gap:2px}
+}
+@media(max-width:900px){
+ #app .liveToolbar:has(.tools){display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+ #app .liveToolbar .tools{display:contents}
+ #app .liveToolbar .heading{order:-4;flex:auto}
+ #app .liveToolbar .reorderCameras{order:-3}
+ #app .liveToolbar .fullScreen{order:-2}
+ #app .liveToolbar::after{content:'';order:-1;flex-basis:100%;height:0;margin:-3px}
+ #app .liveToolbar .cameraPager{order:2;flex:auto}
+ #app .liveToolbar #singleCam{flex:1;min-width:65px;max-width:240px}
+ #app .liveToolbar .tools .panelSwitch{margin-left:auto}
+ #app .liveToolbar .tools .btn.add{margin:0}
+ #app .cameraToolbar>.row{flex-wrap:wrap}
+ #app .cameraToolbar .reorderCameras{width:auto;padding-inline:10px}
+}
+@media(max-width:540px){
+ #app .liveToolbar:has(.tools){gap:5px}
+ #app .liveToolbar .cameraPager{flex-basis:100%}
+ #app .liveToolbar .heading{flex-direction:column;align-items:start;gap:1px}
+ #app .liveToolbar .tools :is(.reorderCameras,.fullScreen){height:38px;padding-inline:10px}
+ #app .cameraToolbar{flex-wrap:wrap;padding-block:12px;gap:9px}
+ #app .cameraToolbar :is(.exportInventory,.btn.add){width:38px;padding:0}
+ #app .cameraToolbar :is(.exportInventory,.btn.add) span{display:none}
+ #app .cameraToolbar>.row{gap:5px}
+}
+@media(max-width:410px){
+ #app .liveToolbar .tools :is(.reorderCameras,.fullScreen){font-size:12px;padding-inline:9px}
+ #app .liveToolbar .reorderCameras svg,#app .cameraToolbar .reorderCameras svg{display:none}
+ #app .liveToolbar #singleCam{order:2;flex-basis:100%;max-width:none}
+}
+@media(max-width:360px){
+ #app .liveToolbar .fullScreen svg{display:none}
+ #app .liveToolbar .tools :is(.reorderCameras,.fullScreen){padding-inline:7px;font-size:11.5px}
+}
+
+/* Isolate the camera wall from all normal workspace sizing and navigation.
+   Keep the same media nodes, even on engines without element full screen. */
+html:has(#app.videoWall),body:has(#app.videoWall){overflow:hidden;overscroll-behavior:none}
+#app.videoWall{
+ position:fixed;inset:0;z-index:4000;width:100%;height:100vh;height:100dvh;min-height:0;
+ display:block;background:#000;padding:0;margin:0;overflow:hidden;isolation:isolate;
+}
+#app.videoWall>:not(main,.wallControls,#warning),#app.videoWall .liveToolbar,
+#app.videoWall aside,#app.videoWall #timeline,#app.videoWall~#toast,
+#app.videoWall #grid .feed :is(.overlay,.feedDock,.feedAction,.audioResume,.detection,.zoneFrame,.zone),
+#app.videoWall #grid .feed::after,#app.videoWall #grid .feed::before{display:none!important}
+#app.videoWall :is(main,.console,.monitor){
+ display:contents!important;
+}
+#app.videoWall #grid{
+ display:grid;position:absolute;inset:0;gap:2px;min-height:0;width:100%;height:100%;padding:0;margin:0;
+ grid-template-columns:repeat(var(--wall-columns),minmax(0,1fr));
+ grid-template-rows:repeat(var(--wall-rows),minmax(0,1fr));background:#000;pointer-events:none;
+}
+#app.videoWall #grid .feed{
+ width:100%;height:100%;min-height:0;min-width:0;border-radius:0;box-shadow:none;
+ outline:0;border:0;background:#000;animation:none;
+}
+#app.videoWall #grid .media :is(video,img){object-fit:contain;background:#000}
+#app.videoWall.wallCrop #grid .media :is(video,img){object-fit:cover}
+#app.videoWall #grid .sampleFrame{width:100%;height:100%;aspect-ratio:auto}
+#app.videoWall.wallIdle{cursor:none}
+#app.videoWall .wallControls{
+ position:absolute;z-index:4;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);
+ display:flex;align-items:center;gap:6px;white-space:nowrap;background:rgb(18 20 24 / .88);
+ -webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);border:1px solid #ffffff36;
+ color:#fff;border-radius:32px;padding:5px;box-shadow:0 6px 30px #0005;transition:opacity .18s ease;
+}
+.wallControls>span,.wallControls button{display:flex;align-items:center;gap:7px;font-size:14px;font-weight:550}
+.wallControls>span{padding:0 14px 0 13px;border-right:1px solid #ffffff40;font-variant-numeric:tabular-nums}
+#app.videoWall .wallControls button{padding-inline:14px;border-radius:24px;height:44px;color:white}
+#app.videoWall .wallControls :is(button:hover,.wallExit){background:#ffffff26}
+#app.videoWall.wallIdle .wallControls{opacity:0;pointer-events:none}
+#app.videoWall .wallControls:has(:focus-visible){opacity:1;pointer-events:auto}
+@media(prefers-reduced-motion:reduce){#app.videoWall .wallControls{transition:none}}

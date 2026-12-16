@@ -57,6 +57,7 @@ function bindCameraPager() {
   };
 }
 wideGrid.addEventListener('change',()=>{
+  if(videoWall)return;
   if($('#grid')&&ui.mode==='grid'&&cams().length>4) {
     if(gridCapacity===4){
       $('.cameraPager')?.replaceWith(document.createRange().createContextualFragment(cameraPager()));
@@ -99,11 +100,11 @@ function liveView() {
     ${cams().length?`<div class="row tools">
       ${single ? cameraSelect('singleCam',ui.primary,false):''}
       <div class="segment">${layouts.map(([mode,sym,title])=>btn('layout:'+mode,title,sym,ui.mode===mode?'picked':'')).join('')}</div>
-      ${layoutTools()}
+      ${orderButton()}${layoutTools()}
       <div class="panelSwitch">
         ${btn('wall','','','btn square')}
         ${btn('hideSide','','','btn square sideToggle')}
-      </div>${addCam()}
+      </div>${addCam()}${wallButton()}
     </div>`:''}</div>
     ${!cams().length?welcome():`<div class="console">
        <div class="monitor"><div id="grid"></div><section id="timeline" class="card"></section></div>
@@ -121,8 +122,13 @@ function drawGrid() {
   if(!list.some(c=>c.id===ui.sound))ui.sound='';
   grid.className=single?'single':ui.mode;
   grid.style.setProperty('--rows',Math.max(1,list.length-1));
-  grid.innerHTML=list.map((c,i)=>{
-    const large=single || (ui.mode==='focus'&&i===0);
+  grid.innerHTML=list.map((c,i)=>feedTile(c,single || (ui.mode==='focus'&&i===0))).join('');
+  $$('.feed',grid).forEach((tile,i)=>attachFeed(tile,list[i]));
+  bindLayouts();
+  refreshShortcuts();
+  if(videoWall)mountVideoWall();
+}
+function feedTile(c,large) {
     const quality=chooseLive(c,large);
     const rec=liveBadge(c);
     return `<article class="feed ${large?'large':''}" data-cam="${c.id}" data-quality="${quality}">
@@ -146,9 +152,9 @@ function drawGrid() {
         </div>
       </div>
       </div></article>`;
-  }).join('');
-  $$('.feed',grid).forEach((tile,i)=>{
-    const c=list[i], media=$('.media',tile);
+}
+function attachFeed(tile,c) {
+    const media=$('.media',tile);
     if(demo) {
       media.innerHTML=`<img alt="" src="${snap(c)}">`;
       if(ui.boxes && c.sample==='entrance' && c.motion.enabled) media.innerHTML+=`<div class="detection"><span>${icon('user',12)}${kinds().person[0]}</span></div>`;
@@ -156,9 +162,6 @@ function drawGrid() {
         ? '<div class="videoMessage">'+icon('video-off')+t('No recording','Sin grabación')+'</div>'
         : '<div class="sampleFrame">'+media.innerHTML+(ui.zones?zoneRects(c.motion.zones):'')+'</div>';
     } else mountVideo(media,c,tile.dataset.quality);
-  });
-  bindLayouts();
-  refreshShortcuts();
 }
 function disposePlayer(p) {
   p.dead=true;
@@ -622,7 +625,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     }
     else if(video.paused&&p.ready)playLive();
   },1000);
-  if(wantsRTC(p)){
+  if(!tile.dataset.wallHls&&wantsRTC(p)){
     p.engine='WebRTC';p.delivery='rtc';
     if(document.hidden)return parkPeer();
     try{openPeer(p,playLive,fallback);}catch{fallback(t('WebRTC unavailable','WebRTC no disponible'));}
@@ -945,6 +948,7 @@ function goTo(ms,play=ui.seek===null?!!ui.sound:ui.playing,retain=false) {
     anchor:Math.min(now(),ui.seek+ui.span*.55);
   if(!$('#timeline'))return;
   $('h1').textContent=ui.seek===null?pages().live[0]:t('Playback','Reproducción');
+  $('[data-do="fullscreen"]')?.replaceWith(document.createRange().createContextualFragment(wallButton()));
   drawGrid(); timelineControls(); updateTimeline();
 }
 async function updateTimeline() {

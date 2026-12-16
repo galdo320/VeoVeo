@@ -129,7 +129,7 @@ def main():
             assert camera['host'] in page.inner_text('#chooseStreams .found')
 
         def check_profile_change(name):
-            # Keep CH3 for recording and CH1 for the grid. Losing CH2 changes
+            # Keep CH3 for recording and CH1 for motion. Losing CH2 changes
             # the index of CH3, so stale positions would now select CH4.
             before = db.execute('SELECT COUNT(*) FROM cameras').fetchone()[0]
             page.click('[data-which="0"][data-index="2"]')
@@ -174,6 +174,7 @@ def main():
         assert page.input_value('#connectionType')=='onvif'
         page.select_option('#connectionType','rtsp')
         assert page.input_value('#newCam [name=url_main]')=='rtsp://10.23.14.24:554/'
+        assert 'motion detection' in page.inner_text('#newCam #subHint')
         assert page.locator('#connectionType option').count()==2
         page.select_option('#connectionType','onvif')
         expire_setup()
@@ -234,6 +235,12 @@ def main():
                 page.screenshot(path=OUT/'VeoVeo-Flujos.jpg',quality=94)
                 page.set_viewport_size({'width':390,'height':844})
                 page.click('[data-which="1"][data-index="2"]')
+                assert '720p' in page.inner_text('#chooseStreams #subHint')
+                page.uncheck('#chooseStreams [name=dual]')
+                assert '1520p' in page.inner_text('#chooseStreams #subHint')
+                assert page.locator('[data-which="1"]:visible').count() == 0
+                page.check('#chooseStreams [name=dual]')
+                assert page.get_attribute('[data-which="1"][aria-pressed=true]', 'data-index') == '2'
                 expire_setup()  # Both the device and profiles have expired.
             if i == 2:
                 check_profile_change(name)
@@ -253,11 +260,17 @@ def main():
         assert page.input_value('#newCam [name=host]') == '10.20.30.11'
         page.fill('#newCam [name=host]', 'rtsp://10.20.30.11:8554/ch2')
         identify()
+        assert page.get_attribute('[data-which="1"][aria-pressed=true]', 'data-index') == '2'
         page.uncheck('input[name=dual]')
+        assert 'recording stream' in page.inner_text('#chooseStreams #subHint')
         expire_setup()
         verify()
-        page.wait_for_function('!document.querySelectorAll(".camInfo")[1].textContent.includes("Grid")')
+        assert not db.execute("SELECT url_sub FROM cameras WHERE name='Driveway'").fetchone()['url_sub']
         assert page.locator('.camInfo').count() == 5
+        click('streams:driveway')
+        identify()
+        assert not page.is_checked('#chooseStreams [name=dual]')
+        page.click('dialog [data-do=close]')
         with page.expect_download() as done:
             click('inventory')
         csv = done.value.path().read_text(encoding='utf-8-sig')

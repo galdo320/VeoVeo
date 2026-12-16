@@ -89,7 +89,7 @@ function seedDemo() {
     ({entrance:'person',drive:'vehicle',patio:'pet',side:'motion'})[id],
     start_ms:base-minutes[i]*60000-(9*i%50)*1000,dur:8+(i*13)%35,thumb:true,
     protected_until_ms:i===3?base+59*day:0}));
-  state = {cameras,version:'0.8.9',storage:{
+  state = {cameras,version:'0.8.10',storage:{
     available:true,total:55.8*1024*GiB,free:43.2*1024*GiB,recordings:10.9*1024*GiB,other:1.7*1024*GiB,
     per_day:243*GiB,oldest_ms:base-45*day,root:'/recordings'},
     settings:{retention_mode:'free',retention_days:30,retention_free_gb:500,root:'/recordings',roots:['/recordings']},
@@ -166,6 +166,8 @@ const appearancePanel=(labels=false)=>`<div class="themePicker" role="group" ari
     aria-pressed="${appearance.mode===key}">${icon(symbol,17)}${labels?title:''}</button>`).join('')}
 </div>`;
 const themeButton=()=>btn('themes',themeTitle(),'appearance','icon themeButton','',19);
+const orderButton = () => cams().length>1?btn('reorder',t('Reorder cameras','Reordenar cámaras'),'sortCameras',
+  'btn reorderCameras','<span>'+t('Reorder','Reordenar')+'</span>'):'';
 const addCam = () => btn('add',t('Add camera','Añadir cámara'),'plus','btn primary add','<span>'+t('Add camera','Añadir cámara')+'</span>',18);
 // Shortcuts never request additional camera streams or thumbnails.
 function refreshShortcuts() {
@@ -225,6 +227,7 @@ function shell() {
   requestAnimationFrame(appearance.checkContrast);
 }
 function loginView({recover=false,reset=false,updatedUser=''}={}) {
+  if(videoWall)leaveVideoWall(false);
   disposePlayers();
   document.documentElement.lang=lang;
   if(needsSetup&&!demo)return firstRunView();
@@ -302,7 +305,7 @@ async function refresh(full=false) {
     authenticated=true;
     const recover=failed;
     failed=false;
-    if (!cam(ui.primary)) ui.primary=cams()[0]?.id||'';
+    if (!cam(ui.primary)) ui.primary=layoutCameras()[0]?.id||'';
     if(recover&&$('#warning'))$('#warning').hidden=true;
     if(full || old!==signature() || !$('main')) render();
     else if(ui.page==='live' && cams().length) {
@@ -334,7 +337,10 @@ async function refresh(full=false) {
   }
 }
 function render() {
-  if(ui.page!=='live'||!cams().length)ui.wall=false;
+  if(ui.page!=='live'||!cams().length){
+    if(videoWall)leaveVideoWall(false);
+    ui.wall=false;
+  }
   disposePlayers();
   shell();
   $('nav .active')?.setAttribute('aria-current','page');

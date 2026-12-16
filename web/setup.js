@@ -186,7 +186,11 @@ function addCamera(existing=null) {
       manual?`<p>${device?t('Check the port and complete the stream path shown by your camera.','Comprueba el puerto y completa la ruta de video indicada por la cámara.'):t('Paste the stream URL provided by the camera. Add the login in the separate fields below.','Pega el enlace de video de la cámara. Escribe los datos de acceso en los campos de abajo.')}</p>
         ${camField(device?deviceName(device):'')}
         <label>${t('Main stream','Flujo principal')}<input type="url" required name="url_main" placeholder="rtsp://…" autocomplete="off" value="${esc(prefix)}"></label>
-        <label>${t('Secondary stream (optional)','Flujo secundario (opcional)')}<input type="url" name="url_sub" placeholder="${esc(prefix)||'rtsp://…'}" autocomplete="off"></label>
+        <div class="streamGuide">
+          <label>${t('Secondary stream (optional)','Flujo secundario (opcional)')}<input type="url" name="url_sub" placeholder="${esc(prefix)||'rtsp://…'}" autocomplete="off" aria-describedby="subHint"></label>
+          <p id="subHint">${t('Use a lower resolution for motion detection and snapshots. Leave blank to reuse the main stream without a second connection.',
+            'Usa una resolución menor para detectar movimiento y generar miniaturas. Déjalo en blanco para usar el flujo principal sin abrir otra conexión.')}</p>
+        </div>
         <button type="button" class="link" id="moreUrls">${icon('plus',16)}${t('Add live stream','Añadir flujo en vivo')}</button>`:'';
     const test=manual?t('Test connection','Probar conexión'):t('Detect streams','Detectar flujos');
     pane.innerHTML=`<form id="newCam" class="form">${selected}${protocol}${intro}${auth()}${manual?audio:''}
@@ -256,16 +260,32 @@ function addCamera(existing=null) {
       if(requested>=0)main=requested;
       const secondary=profiles.findIndex(s=>s.name==='RTSP 2');
       sub=credentials.url_sub&&secondary>=0&&secondary!==main?secondary:null;
+    }else if(existing?.host===result.host && existing.streams?.source===result.source){
+      // Reopening the same camera should not silently enable a second connection
+      // or move it to a different channel when the list has been reordered.
+      const previous=role=>{
+        const saved=existing.streams.profiles?.find(p=>p.id===role);
+        if(!saved?.name)return null;
+        const matches=recommended.filter(p=>p.name===saved.name && p.width===saved.width &&
+          p.height===saved.height && p.video_codec===saved.video_codec);
+        return matches.length===1?matches[0].index:null;
+      };
+      main=previous('main')??main;
+      sub=existing.streams.sub?(previous('sub')??sub):null;
+      if(sub===main)sub=null;
     }
     const labels=[t('Recording','Grabación'),t('Secondary','Secundario')];
     pane.innerHTML=`<form id="chooseStreams" class="form">
       <div class="row spread found"><strong>${t('Streams','Flujos')} · ${profiles.length}</strong><small>${esc(result.host)}</small></div>
+      <div class="streamGuide">
+        <label class="row spread">${t('Secondary stream (optional)','Flujo secundario (opcional)')}<input type="checkbox" name="dual" aria-describedby="subHint" ${profiles.length<2?'disabled':''}></label>
+        <p id="subHint" aria-live="polite"></p>
+      </div>
       <div class="profiles"><div class="profileHead"><span>${t('Resolution and format','Resolución y formato')}</span><span>${labels[0]}</span><span>${labels[1]}</span></div>
       ${profiles.map((s,i)=>`<div class="profileRow">
         <div><strong>${s.width} × ${s.height}</strong><small>${esc([s.name, (s.video_codec||'').toUpperCase(), s.fps?s.fps+' fps':'',streamRate(s)].filter(Boolean).join(' · '))}</small></div>
         ${labels.map((label,k)=>`<button type="button" class="roleBtn" data-index="${i}" data-which="${k}" aria-label="${label} · ${esc(s.name)} · ${s.height}p">${icon('check',15)}</button>`).join('')}</div>`).join('')}</div>
-      <label class="row spread">${t('Use a secondary stream','Usar un flujo secundario')}<input type="checkbox" name="dual" ${profiles.length<2?'disabled':''}></label>
-      <p>${result.missed?t(result.missed+' channels unavailable. ',result.missed+' canales sin respuesta. '):''}${t('The grid uses recording quality by default. Choose any listed stream in Live view. Motion detection uses the secondary stream when enabled.','La cuadrícula usa la calidad de grabación por defecto. Puedes elegir cualquier flujo de la lista en la vista en vivo. La detección de movimiento usa el secundario si está activo.')}</p>
+      <p class="recordingHint">${result.missed?t(result.missed+' channels unavailable. ',result.missed+' canales sin respuesta. '):''}${t('Live view uses recording quality by default. You can switch streams there without changing your recordings.','La vista en vivo usa la calidad de grabación por defecto. Allí puedes cambiar de flujo sin afectar las grabaciones.')}</p>
       ${camField(credentials.name||(device?deviceName(device):t('Camera','Cámara')))}
       ${result.source==='onvif'?`<details><summary>${t('Different RTSP login','Otros datos de acceso RTSP')}</summary>${auth('rtsp_')}</details>`:''}
       ${audio}<div class="result" role="status"></div><div class="actions">
@@ -290,8 +310,20 @@ function addCamera(existing=null) {
       $('.result',form).textContent=t('The available streams changed. Review your choices before saving.',
         'Los flujos disponibles cambiaron. Revisa tu selección antes de guardar.');
     }
+    let lastSub=sub;
     const sync=()=>{
       dual.checked=sub!==null;
+      if(dual.checked)lastSub=sub;
+      $('.profiles',form).classList.toggle('singleStream',!dual.checked);
+      const resolution=profileResolution(profiles[sub??main]);
+      $('#subHint',form).textContent=dual.checked
+        ?t(`Motion detection and snapshots use a second connection at ${resolution}. Auto can use this stream for video-only previews.`,
+           `La detección de movimiento y las miniaturas usan otra conexión a ${resolution}. La calidad automática puede usar este flujo para vistas sin audio.`)
+        :t(`Motion detection and snapshots share the ${resolution} recording stream.`,
+           `La detección de movimiento y las miniaturas usan el flujo de grabación a ${resolution}.`)+
+          (dual.disabled?t(' Only one stream is available.',' Solo hay un flujo disponible.'):
+            t(' A lower resolution can reduce processing and requires another connection.',
+              ' Una resolución menor puede reducir la carga del grabador y requiere otra conexión.'));
       for(const b of $$('.roleBtn',form)){
         const index=Number(b.dataset.index),isSub=b.dataset.which==='1';
         b.setAttribute('aria-pressed',String(index===(isSub?sub:main)));
@@ -304,7 +336,11 @@ function addCamera(existing=null) {
       else {if(sub===index)sub=main;main=index;}
       sync();
     };
-    dual.onchange=()=>{sub=dual.checked?profiles.findLastIndex((s,i)=>i!==main):null;sync();};
+    dual.onchange=()=>{
+      sub=dual.checked && lastSub!==main ? lastSub : null;
+      if(dual.checked && sub===null)sub=profiles.findLastIndex((s,i)=>i!==main);
+      sync();
+    };
     sync();
     $('#backSource',root).onclick=()=>sourceForm(device,result.host,result.source);
     form.onsubmit=e=>{

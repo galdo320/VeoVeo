@@ -131,7 +131,13 @@
 #setupPane .setupEmpty svg { color: var(--blue) }
 #setupPane .setupHint { font-size: 12px; line-height: 1.55 }
 #setupPane .spinner, #updates .spinner { border-color: var(--line); border-top-color: var(--blue) }
+#setupPane .streamGuide { display: grid; gap: 6px }
+#setupPane .streamGuide .row { cursor: pointer }
+#setupPane .streamGuide input[type=checkbox]:checked { background: #10836d }
+#setupPane .streamGuide p, #setupPane .recordingHint { color: var(--low); line-height: 1.45; text-wrap: pretty }
 #setupPane .profiles { background: transparent; border: 1px solid var(--line); border-radius: 14px; overflow: hidden }
+#setupPane .profiles.singleStream :is(.profileRow,.profileHead) { grid-template-columns: minmax(0,1fr) 92px }
+#setupPane .profiles.singleStream :is(.profileHead span:last-child,[data-which="1"]) { display: none }
 #setupPane .profileHead { background: var(--field); color: var(--low); font-weight: 530 }
 #setupPane .profileRow { border-color: var(--line) }
 #setupPane .profileRow small { text-wrap: pretty }

@@ -115,6 +115,8 @@ async function dispatch(el) {
       if(ui.mode===id)return;
       if(id==='single'&&ui.sound)ui.primary=ui.sound;
       ui.mode=id;return render();
+    case 'reorder':return openCameraOrder();
+    case 'fullscreen':return enterVideoWall();
     case 'wall':return setViewerPanels(!ui.wall,ui.hideSide);
     case 'hideSide':return setViewerPanels(ui.wall,!ui.hideSide);
     case 'watch':
@@ -176,7 +178,7 @@ async function dispatch(el) {
     case 'edit':return editCamera(c);
     case 'sound':return toggleAudio(id);
     case 'snapshot':return saveFrame(id);
-    case 'filter':return dropdown(el,[['all',t('All cameras','Todas las cámaras')],...cams().map(item=>[item.id,item.name||samples()[item.sample]])].map(([key,title])=>['feed:'+key,title,'',ui.activityFilter===key]));
+    case 'filter':return dropdown(el,[['all',t('All cameras','Todas las cámaras')],...layoutCameras().map(item=>[item.id,item.name||samples()[item.sample]])].map(([key,title])=>['feed:'+key,title,'',ui.activityFilter===key]));
     case 'clearSide':case 'feed':ui.activityFilter=id||'all';return refresh();
     case 'clearEvents':ui.activityFilter='all';return navigate('events');
     case 'history':ui.activityFilter=id;return navigate('events');
@@ -208,12 +210,7 @@ async function dispatch(el) {
 }
 document.addEventListener('click',e=>{
   menu.hidden=true;
-  // Camera setup holds private fields and the scan in this dialog only.
-  // Keep them until the user explicitly closes, cancels or saves the form.
-  if(e.target===modal&&!$('#setup',modal)) {
-    const r=modal.getBoundingClientRect();
-    if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)modal.close();
-  }
+  // Backdrop clicks never discard a dialog. Use its own controls or Escape.
   const el=e.target.closest('[data-do]');
   if(el)dispatch(el).catch(err=>toast(err.message));
 });
@@ -221,6 +218,7 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Escape'){
     if(!menu.hidden){menu.hidden=true;return;}
     if(modal.open)return;
+    if(videoWall)return leaveVideoWall();
     if(enlarged)return exitZoom();
     if(ui.wall)setViewerPanels(false,ui.hideSide);
     else if(ui.mode!=='grid'&&ui.page==='live'&&authenticated){ui.mode='grid';render();}

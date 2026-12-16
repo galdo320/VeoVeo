@@ -35,6 +35,42 @@
 #layoutSlots button.layoutTarget{background:#244577;border-color:var(--blue);box-shadow:inset 0 0 0 1px var(--blue)}
 .layoutEditor:has(+ .layoutDragTag)>p{visibility:hidden}
 .layoutSource{opacity:.68}
+#orderEditor{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+#orderEditor p{margin:0;color:var(--low);font-size:14px;line-height:1.45}
+#orderRows{margin:0;padding:4px;max-height:clamp(128px,calc(90dvh - 285px),440px);
+  overflow:auto;overscroll-behavior:contain;list-style:none;border-radius:16px;
+  background:var(--field);border:1px solid var(--line)}
+#orderRows li{position:relative;display:flex;align-items:center;padding:3px 4px 3px 0;min-height:54px;cursor:grab;
+  border-radius:11px;user-select:none;-webkit-user-select:none}
+#orderRows li+li::before{content:"";position:absolute;inset:0 10px auto 10px;height:1px;background:var(--line)}
+#orderRows li:focus-within{background:var(--hover)}
+#orderRows .layoutGrip{display:flex;align-items:center;justify-content:space-evenly;flex:none;
+  width:56px;height:44px;padding-right:4px;color:var(--blue);font-size:13px;font-weight:600;
+  font-variant-numeric:tabular-nums;touch-action:none;-webkit-touch-callout:none}
+#orderRows .layoutGrip::before{content:"";width:12px;height:18px;
+  background:radial-gradient(var(--muted) 1px,transparent 1.6px) 0 0 / 6px 6px}
+#orderRows span{flex:1;overflow-wrap:anywhere;font-size:14px;font-weight:550;color:var(--text)}
+#orderRows button{width:44px;height:44px;border-radius:12px;flex:none;color:var(--blue)}
+#orderRows button:disabled{color:var(--muted)}
+#orderRows [data-step="-1"] svg{transform:rotate(180deg)}
+#orderRows li.layoutTarget{background:var(--soft);box-shadow:inset 0 0 0 2px var(--blue)}
+#orderStatus{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+#orderEditor .orderDetails,#orderEditor .orderActions{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#orderEditor .orderDetails{margin-top:-10px}
+#orderEditor .link{min-height:40px;color:var(--blue);font-size:13px}
+#orderEditor small{font-size:12px;color:var(--low)}
+#orderEditor .btn{min-height:42px}
+@media(max-width:360px){
+ #orderRows .layoutGrip{width:46px;padding-right:0}
+ #orderEditor .btn{padding-inline:10px}
+}
+@media(max-height:465px){
+ #orderEditor{gap:8px}
+ #orderEditor p,#orderEditor .link{font-size:12px}
+ #orderEditor .orderDetails{margin-top:0}
+ #orderEditor .link{min-height:26px}
+ #orderEditor .btn{min-height:36px}
+}
 #grid .layoutTarget{outline:3px solid var(--blue);outline-offset:-3px}
 #grid .enlarged .feedAction{-webkit-user-drag:none}
 /* Preserve centered third tile when CSS order differs from DOM order. */

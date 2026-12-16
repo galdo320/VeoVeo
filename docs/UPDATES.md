@@ -37,8 +37,8 @@ The second command is for a publisher with an external RSA signing key. A fork m
 
 | File | Purpose |
 | --- | --- |
-| `VeoVeo-App-0.8.9.zip` | Application code for the dashboard updater |
-| `VeoVeo-App-0.8.9.zip.sig` | Detached signature over the exact ZIP bytes |
-| `VeoVeo-App-0.8.9.pub.pem` | Public verification key |
+| `VeoVeo-App-0.8.10.zip` | Application code for the dashboard updater |
+| `VeoVeo-App-0.8.10.zip.sig` | Detached signature over the exact ZIP bytes |
+| `VeoVeo-App-0.8.10.pub.pem` | Public verification key |
 
 The separate platform ZIPs are first-install kits. The app signature covers the app ZIP only. Compare the kit's SHA-256 digest with the release checksums to catch damaged or incomplete downloads.

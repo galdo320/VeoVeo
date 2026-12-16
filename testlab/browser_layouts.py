@@ -101,6 +101,14 @@ def main():
             window.originalPlayers=[...players];
             window.startedAt=originalPlayers[0].video.currentTime;
         }""")
+        click('[data-do="fullscreen"]')
+        page.wait_for_function('players.length===6 && players.every(p=>p.ready && p.video.currentTime>0)')
+        page.evaluate("window.extraPlayers=players.filter(p=>!originalPlayers.includes(p))")
+        assert page.evaluate("originalPlayers.every(p=>players.includes(p)) && !originalPlayers[0].video.muted")
+        click('.wallExit')
+        order('1234')
+        assert page.evaluate('''players.length===4 && originalPlayers.every(p=>players.includes(p)&&!p.dead)
+            && extraPlayers.every(p=>p.dead&&!p.video.isConnected) && !originalPlayers[0].video.muted''')
         if touch:
             click('#layoutTools')
             drag_touch('1', '4')

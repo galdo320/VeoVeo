@@ -1,4 +1,4 @@
-"""Offline WebKit test for the camera setup dialog. All requests use local fixtures."""
+"""Offline WebKit tests for modal dialogs. All requests use local fixtures."""
 from pathlib import Path
 from secrets import token_urlsafe
 from urllib.parse import urlsplit
@@ -70,6 +70,7 @@ def test_setup(browser, width, height, touch, language):
         rect = dialog.bounding_box()
         assert rect['x'] > 2
         (page.touchscreen.tap if touch else page.mouse.click)(2, height // 2)
+        assert dialog.is_visible(), 'Backdrop dismissed a dialog'
 
     def click(selector):
         button = page.locator(selector).first
@@ -96,6 +97,14 @@ def test_setup(browser, width, height, touch, language):
     assert page.locator('.profileRow').count() == 6
     click('[data-which="0"][data-index="2"]')
     click('[data-which="1"][data-index="4"]')
+    hint = page.inner_text('#subHint')
+    assert '720p' in hint and ('sin audio' if language == 'es' else 'video-only') in hint
+    click('#chooseStreams [name=dual]')
+    hint = page.inner_text('#subHint')
+    assert '1520p' in hint and ('grabación' if language == 'es' else 'recording') in hint
+    assert not page.locator('[data-which="1"]:visible').count()
+    outside()
+    click('#chooseStreams [name=dual]')
     page.uncheck('#chooseStreams [name=audio]')
     page.fill('#chooseStreams [name=name]', name)
     outside()
@@ -134,14 +143,24 @@ def test_setup(browser, width, height, touch, language):
     click('[data-do=add]')
     click('dialog .modalTitle [data-do=close]')
     page.wait_for_selector('dialog', state='hidden')
+    click('[data-do="edit:door"]')
+    page.fill('#edit [name=name]', name + ' draft')
+    page.fill('#edit [name=cooldown]', '25')
+    outside()
+    assert page.input_value('#edit [name=name]') == name + ' draft'
+    assert page.input_value('#edit [name=cooldown]') == '25'
+    click('#edit [data-do=close]')
+    page.wait_for_selector('dialog', state='hidden')
     click('[data-do=settings]')
     outside()
+    assert page.locator('#appSettings').is_visible()
+    page.keyboard.press('Escape')
     page.wait_for_selector('dialog', state='hidden')
     stores = page.evaluate('JSON.stringify([localStorage, sessionStorage])')
     assert name not in stores and password not in stores
     assert not errors, errors
     page.close()
-    print(f'PASS setup, explicit refresh and close · {width} × {height} · {language}')
+    print(f'PASS setup, stream roles, camera settings and explicit close · {width} × {height} · {language}')
 
 
 if __name__ == '__main__':

@@ -5,8 +5,8 @@ and measures how much of the picture changed. It never identifies people,
 vehicles, animals or packages.
 
 The worker generates snapshots and, when configured, low-resolution HLS.
-Without a working substream it reads the recorder's local main HLS instead
-of competing for another full-resolution connection.
+Without a working substream it reads the recorder's local HLS outputs
+instead of competing for another full-resolution connection.
 
 This process is deliberately separate from the recorder: if it crashes,
 recording is untouched.
@@ -52,15 +52,28 @@ class MotionWorker(threading.Thread):
     def cam(self):
         return C.db().execute('SELECT * FROM cameras WHERE id=?', (self.cam_id,)).fetchone()
 
-    def build_cmd(self, cam, local=False):
+    def local_playlist(self, cam, failed=None):
+        # A live fMP4 manifest can advance even when its decoder fails.
+        # H.264 recorders publish the same video as MPEG-TS for Safari.
+        order = ('picture', 'main') if failed == 'main' else ('main', 'picture')
+        for quality in order:
+            if quality == 'picture' and (cam['video_codec'] or '').lower() not in ('h264', 'avc'):
+                continue
+            if fresh_playlist(self.cam_id, quality):
+                return quality
+        return None
+
+    def build_cmd(self, cam, local=False, *, use_picture=False):
         main, sub = C.cam_urls(cam)
         local = local or not sub or sub == main
         clear_playlist(self.cam_id, 'sub')
         snap = os.path.join(C.LIVE_DIR, 'live', self.cam_id, 'snapshot.jpg')
         cmd = [C.FFMPEG, '-hide_banner', '-loglevel', 'warning', '-threads', '1', '-filter_threads', '1']
         if local:
-            cmd += ['-nostdin', '-re', '-live_start_index', '-1', '-m3u8_hold_counters', '8',
-                    '-analyzeduration', '1000000', '-i', os.path.join(C.live_dir(self.cam_id, 'main'), 'index.m3u8')]
+            quality = 'picture' if use_picture else 'main'
+            cmd += ['-nostdin', '-protocol_whitelist', 'file', '-re', '-live_start_index', '-1',
+                    '-m3u8_hold_counters', '8', '-analyzeduration', '1000000', '-f', 'hls',
+                    '-i', os.path.join(C.live_dir(self.cam_id, quality), 'index.m3u8')]
         else:
             cmd += C.input_args(sub)
         cmd += ['-map', '0:v:0', '-vf', 'fps=%d,scale=%d:%d' % (FPS, W, H), '-pix_fmt', 'gray',
@@ -95,12 +108,14 @@ class MotionWorker(threading.Thread):
         retry_sub_at = 0
         sub_backoff = 30
         waiting = False
+        failed_playlist = None
         while not self.stop_flag.is_set():
             cam = self.cam()
             if not cam or not cam['enabled']:
                 break
             # The recorder always gets the first camera session.
-            if not fresh_playlist(self.cam_id) and not self.main_receiving(cam):
+            playlist = self.local_playlist(cam, failed_playlist)
+            if not playlist and (time.monotonic() < retry_sub_at or not self.main_receiving(cam)):
                 if not waiting:
                     C.set_worker_state(self.cam_id, self.role, 'waiting')
                     waiting = True
@@ -112,7 +127,8 @@ class MotionWorker(threading.Thread):
                 main, sub = C.cam_urls(cam)
                 separate = bool(sub and sub != main)
                 local = started < retry_sub_at or not separate
-                self.proc = C.spawn(self.build_cmd(cam, local), stdout=subprocess.PIPE,
+                cmd = self.build_cmd(cam, local, use_picture=playlist == 'picture')
+                self.proc = C.spawn(cmd, stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, bufsize=0)
                 C.set_worker_state(self.cam_id, self.role, 'starting')
                 self.detect_loop(retry_sub_at if separate and local else 0)
@@ -128,6 +144,8 @@ class MotionWorker(threading.Thread):
                     # A healthy fallback must not suppress the native grid stream forever.
                     backoff = 2
                     continue
+                else:
+                    failed_playlist = playlist
             except Exception as e:
                 C.log(cam['name'], 'Motion detection error (recording not affected)', type(e).__name__, 'warn')
             finally:
