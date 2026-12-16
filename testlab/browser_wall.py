@@ -23,7 +23,7 @@ def main():
         wall = page.locator('[data-do="fullscreen"]')
         start = wall.tap if touch else wall.click
 
-        def geometry(n):
+        def geometry(n, mode="contain"):
             page.wait_for_function("""n=>{
               const tiles=$$('#grid .feed').map(tile=>tile.getBoundingClientRect());
               const inside=r=>r.left>=0&&r.top>=0&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1&&r.width>0&&r.height>0;
@@ -33,10 +33,13 @@ def main():
             assert page.evaluate("""() => !$$('#app header,.liveToolbar,#timeline,aside,.feedDock,.feedAction,.overlay,.detection')
                 .some(el=>el.getClientRects().length) && $('#grid').inert""")
             assert page.locator('.wallControls').count() == 1
-            assert page.evaluate("getComputedStyle($('.media img')).objectFit") == "contain"
+            assert page.evaluate("getComputedStyle($('.media img')).objectFit") == mode, page.evaluate(
+                "[innerWidth,innerHeight,$('#grid').clientWidth,$('#grid').clientHeight,wallScale,videoWall.crop,ui.seek,app.className]")
+            if mode == 'cover':
+                assert page.evaluate("getComputedStyle($('#grid')).gap") == '0px'
 
         start()
-        geometry(4)
+        geometry(4, "cover")
         if not touch:
             page.wait_for_function('document.fullscreenElement===app')
         page.wait_for_function("app.classList.contains('wallIdle')")
@@ -47,7 +50,7 @@ def main():
             page.mouse.move(75, 90)
         page.wait_for_function("!app.classList.contains('wallIdle')")
         page.click('.wallFit')
-        assert page.evaluate("getComputedStyle($('.media img')).objectFit") == 'cover'
+        geometry(4)
         if not touch:
             page.evaluate('document.exitFullscreen()')
         else:

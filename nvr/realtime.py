@@ -121,9 +121,11 @@ class Source(threading.Thread):
         self.origin = 'recorder' if preview else 'tap' if tap else 'camera'
         self.established = False
         self.done = threading.Event()
+        self.ready = threading.Event()
+        self.error = 'publisher_unavailable'
+        self.proc = None
         args = preview or tap
-        cmd = _publish(args, self.path, self.audio) if args else _command(row, self.path)
-        self.proc = C.spawn(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.command = _publish(args, self.path, self.audio) if args else _command(row, self.path)
 
     def retire(self):
         # Under _lock. Preserve the remaining viewers, WHEP path and process
@@ -137,9 +139,18 @@ class Source(threading.Thread):
                     other.slot = self.cid
                     _pool[self.cid] = other
 
-    def publishing(self):
-        # Called by the reaper and any concurrent viewers. Never replace a
-        # working publisher, or restart one after it has served a viewer.
+    def _launch(self, command):
+        # On Linux nvr.child ties the process to the thread that spawned it.
+        # Only this source's own thread may launch either publisher. An HTTP
+        # thread can disappear as soon as its connection is closed.
+        try:
+            self.proc = C.spawn(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+
+    def _publishing(self):
+        # Never replace a working publisher or restart one after it has served a viewer.
         with _lock:
             if self.done.is_set() or not self.viewers or _pool.get(self.slot) is not self:
                 self.retire()
@@ -152,16 +163,18 @@ class Source(threading.Thread):
             if not args:
                 return False
             self.origin = 'recorder'
-            try:
-                self.proc = C.spawn(_publish(args, self.path, self.audio),
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except (OSError, ValueError, subprocess.SubprocessError):
-                return False
-            return self.proc.poll() is None
+        return self._launch(_publish(args, self.path, self.audio)) and self.proc.poll() is None
 
     def run(self):
         try:
-            while not self.done.wait(.5) and self.publishing():
+            if self.done.is_set() or not self._launch(self.command):
+                self.error = 'source_unavailable'
+                return
+            self.command = None
+            while self._publishing():
+                self.ready.set()
+                if self.done.wait(.5):
+                    break
                 old = []
                 with _lock:
                     for key, (_, end, uri) in list(self.viewers.items()):
@@ -177,6 +190,7 @@ class Source(threading.Thread):
                 self.retire()
                 paths = [uri for _, _, uri in self.viewers.values()]
                 self.viewers.clear()
+            self.ready.set()  # Release pending offers even on startup failure.
             end_process(self.proc)
             for uri in paths:
                 _drop(uri)
@@ -184,9 +198,11 @@ class Source(threading.Thread):
     def connect(self, key, offer):
         path = '/' + self.path + '/whep'
         deadline = time.monotonic()+5
+        if not self.ready.wait(5):
+            return 'publisher_unavailable'
         while time.monotonic()<deadline:
-            if not self.publishing():
-                return 'publisher_unavailable'
+            if self.done.is_set():
+                return self.error
             status, location, answer = _exchange('POST', path, offer)
             if status in (404, 503):
                 self.done.wait(.18)
@@ -283,7 +299,11 @@ def request(cid, session, data):
             except (OSError, ValueError, subprocess.SubprocessError):
                 return 503, 'source_unavailable'
             _pool[slot] = src
-            src.start()
+            try:
+                src.start()
+            except RuntimeError:
+                src.retire()
+                return 503, 'source_unavailable'
         src.viewers[key] = (session, time.monotonic()+LEASE, None)
     try:
         result = src.connect(key, offer)

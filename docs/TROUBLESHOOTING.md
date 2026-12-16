@@ -18,6 +18,8 @@ Select **Diagnostics → Check recording** from the camera menu. The report coun
 
 ## The tile shows a still picture or falls back to HLS
 
+Choose **Settings → Live video on this device → Automatic · WebRTC first** and select the main H.264 profile. The grid staggers camera connections to give each decoder time to start. Leave the tab visible while the cameras connect. If the viewer switches to HLS, it continues playing while it checks for WebRTC in the background. Retry intervals grow from six seconds up to 90 seconds after repeated failures. An explicit HLS selection, a recording being played back or an extra live profile stays on its chosen path.
+
 Check **Diagnostics → WebRTC · Current → Source**. **Shared live feed** takes the recording stream before segmentation. **Direct camera** opens a separate reader if sharing is unavailable. **Recorder relay** uses completed segments for recovery and adds delay. HLS is the last fallback. **Camera options → Reconnect viewer** in Live view requests a fresh stream without restarting the recording. **Cameras → Reconnect** restarts the camera connection and can interrupt recording.
 
 If ICE is connected and packets arrive but decoded frames stay at zero, check the keyframe, loss and retransmission counters. Increasing packet loss or repeated freezes can point to delivery problems. A zero keyframe count means the decoder has yet to produce a complete keyframe. The previous failure stays visible after recovery. Counters alone do not locate a lost packet.

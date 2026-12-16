@@ -1,4 +1,9 @@
 """Media relay contract with no network access."""
+from concurrent.futures import ThreadPoolExecutor
+import select
+import subprocess
+import sys
+import threading
 import unittest
 from pathlib import Path
 import socket
@@ -22,6 +27,7 @@ class RealtimeTests(unittest.TestCase):
         self.db=C.db()
         self.db.execute("INSERT INTO cameras(id,name,url_main,audio,video_codec,audio_codec,added_ms) VALUES('lab','Lab','rtsp://lab.invalid/video',1,'h264','aac',1)")
         self.enterContext(patch.object(rt,'enabled',return_value=True))
+        self.real_spawn = C.spawn
         self.spawn=self.enterContext(patch.object(C,'spawn'))
         self.spawn.return_value.poll.return_value=None
         self.exchange=self.enterContext(patch.object(rt,'_exchange',side_effect=self.reply))
@@ -122,12 +128,81 @@ class RealtimeTests(unittest.TestCase):
         self.assertEqual(rt._pool['lab'].origin,'recorder')
 
     def test_failed_tap_recovers_once_without_opening_camera(self):
-        self.spawn.side_effect=[Mock(**{'poll.return_value':1}),Mock(**{'poll.return_value':None})]
+        owners = []
+        def launch(*args, **kwargs):
+            owners.append(threading.current_thread())
+            return Mock(**{'poll.return_value':1 if len(owners) == 1 else None})
+        self.spawn.side_effect = launch
         with patch.object(rt,'_tap_input',return_value=['-i','unix:/local/feed.sock']), \
                 patch.object(rt,'fresh_playlist',return_value=True), \
                 patch.object(C,'cam_urls',side_effect=AssertionError('Second reader')):
             self.assertEqual(self.post(self.path,self.request)[1]['source'],'recorder')
         self.assertEqual(self.spawn.call_count,2)
+        self.assertEqual(owners, [rt._pool['lab'], rt._pool['lab']])
+
+    def test_failed_launch_releases_offer_and_slot(self):
+        self.spawn.side_effect = FileNotFoundError()
+        self.assertEqual(self.post(self.path, self.request), (503, {'ok':False, 'code':'source_unavailable'}))
+        self.assertNotIn('lab', rt._pool)
+        self.exchange.assert_not_called()
+        self.spawn.side_effect = None
+        self.assertEqual(self.post(self.path, self.request)[0], 200)
+
+    def test_stop_during_launch_reaps_publisher(self):
+        started, resume = threading.Event(), threading.Event()
+        def launch(*args, **kwargs):
+            started.set()
+            resume.wait(4)
+            return self.spawn.return_value
+        self.spawn.side_effect = launch
+        with ThreadPoolExecutor(max_workers=1) as requests:
+            future = requests.submit(self.transient_offer)
+            try:
+                self.assertTrue(started.wait(3))
+                source = rt._pool['lab']
+                rt.stop_camera('lab')
+            finally:
+                resume.set()
+            self.assertEqual(future.result(timeout=5)[0], 503)
+        source.join(2)
+        self.assertFalse(source.is_alive())
+        self.assertNotIn('lab', rt._pool)
+        self.spawn.return_value.terminate.assert_called_once()
+        self.exchange.assert_not_called()
+
+    def transient_offer(self):
+        try:
+            return self.post(self.path, self.request)
+        finally:
+            C.close_db()
+
+    @unittest.skipIf(sys.platform == 'win32', 'Requires select on a pipe')
+    def test_publisher_outlives_http_thread(self):
+        # Use a disposable child in place of FFmpeg. On Linux this runs the
+        # actual wrapper. Wait for exec so the parent-death signal is armed.
+        def launch(*args, **kwargs):
+            return self.real_spawn([sys.executable, '-B', '-c',
+                                    'import time; print("ready", flush=True); time.sleep(30)'],
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.spawn.side_effect = launch
+        def reply(method, path, offer=None):
+            if method == 'POST':
+                pipe = rt._pool['lab'].proc.stdout
+                self.addCleanup(pipe.close)
+                self.assertTrue(select.select([pipe], [], [], 5)[0])
+                self.assertEqual(pipe.readline(), b'ready\n')
+            return self.reply(method, path, offer)
+        self.exchange.side_effect = reply
+        with ThreadPoolExecutor(max_workers=1) as requests:
+            status, viewer = requests.submit(self.transient_offer).result(timeout=8)
+            self.assertEqual(status, 200)
+            source = rt._pool['lab']
+        # The request thread has exited. A second request must be able to renew.
+        with self.assertRaises(subprocess.TimeoutExpired):
+            source.proc.wait(timeout=.3)
+        self.assertEqual(self.post(self.path, {'viewer':viewer['viewer'], 'action':'renew'})[0], 200)
+        rt.shutdown()
+        self.assertIsNotNone(source.proc.poll())
 
     def test_audio_disabled_and_logout(self):
         self.db.execute('UPDATE cameras SET audio=0')

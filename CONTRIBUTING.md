@@ -44,6 +44,7 @@ python3 -B -m testlab.browser_event_groups
 python3 -B -m testlab.browser_layouts
 python3 -B -m testlab.browser_controls
 python3 -B -m testlab.browser_realtime
+python3 -B -m testlab.browser_rtc_grid
 ~~~
 
 ## Reports and changes

@@ -155,6 +155,36 @@ test('a camera with audio disabled needs only video', async t => {
   assert.equal(s.plays, 1);
 });
 
+test('silence with fresh packets stays connected, a stalled audio feed recovers',async t=>{
+  const s=await connect(t);
+  const track={type:'inbound-rtp',kind:'audio',packetsReceived:5,totalAudioEnergy:0,totalSamplesDuration:1};
+  s.report=new Map([['rx',track]]);
+  for(let i=0;i<4;i++){
+    track.packetsReceived+=50;
+    track.totalSamplesDuration+=7;
+    await s.advance(7000);
+  }
+  assert.equal(s.p.signalDb,-Infinity);
+  assert.deepEqual(s.failures,[]);
+  await s.advance(21000);
+  assert.deepEqual(s.failures,['Audio stalled']);
+});
+
+test('a transient lease failure retries without replacing either track',async t=>{
+  const s=await connect(t);
+  const stream=s.p.video.srcObject;
+  s.rejectRenewal=true;
+  await s.advance(7000);
+  assert.equal(s.renewals,1);
+  assert.deepEqual(s.failures,[]);
+  s.rejectRenewal=false;
+  await s.advance(750);
+  assert.equal(s.renewals,2);
+  assert.equal(s.p.video.srcObject,stream);
+  assert.equal(s.plays,1);
+  assert.deepEqual(s.failures,[]);
+});
+
 test('no video after signaling gives a reason and releases the player', async t => {
   const s = await connect(t, {tracks: ['audio']});
   await s.advance(9000);

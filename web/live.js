@@ -165,6 +165,8 @@ function attachFeed(tile,c) {
 }
 function disposePlayer(p) {
   p.dead=true;
+  p.releaseStart?.();
+  p.cancelProbe?.();
   p.closePeer?.();
   clearTimeout(p.renew);
   clearTimeout(p.checkReady);
@@ -297,19 +299,22 @@ function refreshFeeds() {
     }
   }
 }
-function replaceFeed(p,quality,recovery) {
+function replaceFeed(p,quality,recovery,peer) {
   if(p.dead||!p.media.isConnected||ui.seek!==null)return;
   const c=cam(p.c.id);
   if(!c)return;
   disposePlayer(p);
   players=players.filter(item=>item!==p);
-  p.media.replaceChildren();
-  mountVideo(p.media,c,quality,recovery);
+  if(peer)p.video.remove();
+  else p.media.replaceChildren();
+  mountVideo(p.media,c,quality,recovery,peer?{peer}:null);
 }
 function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},continuation=null) {
-  const video=continuation?.next||document.createElement('video'), tile=media.parentNode;
+  const peer=continuation?.peer;
+  const video=peer?.video||continuation?.next||document.createElement('video'), tile=media.parentNode;
   const attempt=recovery.tries;
-  const p={media,video,c,quality,base:continuation?.at??ui.seek,dead:false,ready:false,started:performance.now(),attempt,recovery};
+  const p=Object.assign(peer||{},{media,video,c,quality,base:continuation?.at??ui.seek,
+    dead:false,ready:false,started:peer?.started??performance.now(),attempt,recovery});
   players.push(p);
   tile.dataset.quality=quality;
   delete tile.dataset.transport;
@@ -334,7 +339,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   video.preload='auto';
   video.autoplay=!historical;
   if(!historical&&c.live.snapshot)video.poster=snap(c);
-  media.append(video);
+  if(!peer)media.append(video);
   const active=()=>!p.dead&&!p.error;
   function updateQuality() {
     if(!active())return;
@@ -414,20 +419,22 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   }
   function parkPeer(){
     p.error=true;
+    p.releaseStart?.();
     clearInterval(p.watch);
     p.closePeer?.();
     p.retryNow=rejoin;
   }
   function fallback(reason=t('Stream unavailable','Flujo no disponible')) {
     if(!active())return;
+    p.cancelProbe?.();
+    p.releaseStart?.();
     if(p.engine==='WebRTC'){
       if(document.hidden)return parkPeer();
-      rtcBackoff.set(c.id,performance.now()+120000);
       recovery.afterRTC=true;
       const failure={reason,engine:p.engine,quality,stamp:now()};
       liveFailures.set(c.id,failure);
       rtcFailures.set(c.id,failure);
-      for(const map of [rtcFailures,rtcBackoff,liveFailures])
+      for(const map of [rtcFailures,liveFailures])
         if(map.size>128)map.delete(map.keys().next().value);
       if(retryFromRecorder(p)){
         // Close this viewer before offering a new one. Keep the audio focus
@@ -449,6 +456,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
         });
         return;
       }
+      deferRTC(p);
       return replaceFeed(p,quality,recovery);
     }
     clearTimeout(p.checkReady);
@@ -475,7 +483,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       const large=tile.classList.contains('large');
       const target=chooseLive(p.c,large);
       const mode=liveMode(p.c);
-      const canSwitch=mode==='auto'||(mode!=='max'&&state.settings.allow_fallback);
+      const canSwitch=mode==='auto'||(mode!=='max'&&state.settings.allow_fallback&&!rtcEligible(p));
       const other=quality!=='sub'&&p.c.live.sub?'sub':'main';
       const source=canSwitch&&target===quality&&p.c.live[other]?other:target;
       replaceFeed(p,source,recovery);
@@ -575,6 +583,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     if(!p.ready||blocked){
       blocked=false;p.ready=true;
       if(p.delivery==='rtc'){
+        p.releaseStart?.();
         tile.dataset.transport='rtc';
         rtcBackoff.delete(c.id);
         if(liveFailures.get(c.id)?.engine==='WebRTC')liveFailures.delete(c.id);
@@ -599,8 +608,12 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     }
   };
   p.watch=setInterval(()=>{
-    if(document.hidden||blocked)return;
+    if(document.hidden||blocked||p.queued)return;
     moving();
+    if(p.leaseExpired?.())return rejoin();
+    if(p.ready&&p.delivery!=='rtc'&&!p.cancelProbe&&!tile.dataset.wallHls&&wantsRTC(p)){
+      probeRTC(p,next=>replaceFeed(p,quality,undefined,next));
+    }
     const stamp=performance.now(),elapsed=stamp-progress;
     const frameAge=stamp-Math.max(p.frameAt||p.started,p.resumedAt||0);
     const playlist=p.c.playlists?.[p.delivery||quality];
@@ -625,10 +638,22 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     }
     else if(video.paused&&p.ready)playLive();
   },1000);
-  if(!tile.dataset.wallHls&&wantsRTC(p)){
+  if(peer||(!tile.dataset.wallHls&&wantsRTC(p))){
     p.engine='WebRTC';p.delivery='rtc';
+    p.failPeer=fallback;
+    if(peer){
+      p.refreshZones();
+      playLive();
+      return;
+    }
     if(document.hidden)return parkPeer();
-    try{openPeer(p,playLive,fallback);}catch{fallback(t('WebRTC unavailable','WebRTC no disponible'));}
+    p.queued=true;
+    queueRTC(p,()=>{
+      p.queued=false;
+      if(document.hidden)return parkPeer();
+      progress=p.started=performance.now();
+      try{openPeer(p,playLive,fallback);}catch{fallback(t('WebRTC unavailable','WebRTC no disponible'));}
+    });
     return;
   }
   if(extraQuality(quality)){

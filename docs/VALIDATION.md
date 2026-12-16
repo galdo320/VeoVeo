@@ -1,5 +1,14 @@
 # VeoVeo preview validation
 
+## 0.8.11 Four-camera live view and recovery
+
+The local lab used four generated H.264 video feeds at 2688 × 1520 and 20 fps with distinct audio tones. A loopback MediaMTX instance served WebRTC to WebKit and Brave. These results describe the test setup. Recovery time on a recorder depends on the camera, network and retry timing.
+
+- All four receivers decoded video and their individual audio tones before and after recovery. A transient renewal failure left the existing players connected.
+- The test stopped one publisher and rejected WebRTC retries. The affected tile switched to 1520p HLS and retained the playing element and audio selection through a failed retry. After the block was lifted, the tile returned to WebRTC automatically in 16.4 seconds in WebKit and 18.7 seconds in Brave. The other three peers and all four recording processes stayed in place.
+- A separate frozen video test in WebKit recovered through the recorder over WebRTC with Opus audio.
+- Wall tests covered four cameras on a laptop display, automatic edge-to-edge fill, switching back to the complete frame and restoring the preference. Other layouts were checked with up to 32 simulated tiles.
+
 ## 0.8.10 Camera wall, camera order and grouped events
 
 The candidate passed 229 Python tests and 25 JavaScript tests. The UI checks used Playwright Chromium and WebKit with local fixtures.

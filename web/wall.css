@@ -74,6 +74,7 @@ html:has(#app.videoWall),body:has(#app.videoWall){overflow:hidden;overscroll-beh
  outline:0;border:0;background:#000;animation:none;
 }
 #app.videoWall #grid .media :is(video,img){object-fit:contain;background:#000}
+#app.videoWall.wallCrop #grid{gap:0}
 #app.videoWall.wallCrop #grid .media :is(video,img){object-fit:cover}
 #app.videoWall #grid .sampleFrame{width:100%;height:100%;aspect-ratio:auto}
 #app.videoWall.wallIdle{cursor:none}

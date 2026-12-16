@@ -7,7 +7,7 @@ Use a NAS that supports [Container Manager projects](https://kb.synology.com/en-
 ## Prepare the project
 
 1. Install Container Manager from Package Center. In File Station choose a private folder on a volume with room for recordings. Restrict access to the people managing the recorder.
-2. Extract the entire Synology ZIP. Locate the extracted folder containing `Dockerfile`, `deploy`, `setup`, `web` and `nvr`. Keep hidden files, including `.dockerignore`. Keep the extracted project in place.
+2. Extract the entire Synology ZIP on your computer. Use File Station to upload the entire VeoVeo folder to the NAS. Locate the uploaded folder containing `Dockerfile`, `deploy`, `setup`, `web` and `nvr`. Keep hidden files, including `.dockerignore`. Keep the extracted project in place.
 3. On a computer open **Synology Setup.html** from the kit in a browser. In DSM, find your NAS address and subnet mask in **Control Panel → Network → Network Interface**. Enter the NAS IPv4 address and matching mask in the assistant. Reserve the NAS address on your router so it stays the same.
 4. Keep web port 8099 if free. WebRTC also needs UDP 8189 free on that NAS address. Click **Download docker-compose.yml**. Keep the local address the assistant shows.
 

@@ -8,12 +8,71 @@
 <p align="center"><strong>A local video recorder for ONVIF and RTSP cameras</strong><br>
 Watch live, rewind to a motion event and save the clip you need. Your recordings stay on your NAS or computer.</p>
 
-<p align="center">
-  <a href="https://github.com/galdo320/VeoVeo/releases/tag/v0.8.10"><strong>Get the 0.8.10 preview</strong></a> &nbsp; · &nbsp;
-  <a href="https://github.com/galdo320/VeoVeo/releases/download/v0.8.10/VeoVeo-Demo.html">Download the offline demo</a> &nbsp; · &nbsp;
-  <a href="#installation">Install</a> &nbsp; · &nbsp;
-  <a href="ROADMAP.md">Roadmap</a>
-</p>
+## Installation
+
+**Already using a 0.8 preview?** Open VeoVeo and choose **Settings → Updates → Check for updates → Install → Install now**. The dashboard downloads and verifies the signed update. Keep your existing project and files. Allow a brief pause while recording restarts. [Check or roll back an update](docs/UPDATES.md)
+
+**Moving from 0.7?** Follow the [migration guide](docs/MIGRATION.md) before starting a new project.
+
+### First installation · Choose one 0.8.11 preview download
+
+Pick the device that will stay on to record your cameras. Only that device needs VeoVeo. Open the dashboard in a browser to watch video and manage recordings.
+
+| Recorder | Download the complete kit | Install first | Open after extracting |
+| --- | --- | --- | --- |
+| **Synology NAS** | [VeoVeo-Synology-0.8.11.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.8.11/VeoVeo-Synology-0.8.11.zip) | **Container Manager** from DSM Package Center | [Synology Setup.html](#synology-nas) |
+| **Mac** | [VeoVeo-Mac-0.8.11.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.8.11/VeoVeo-Mac-0.8.11.zip) | [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) | [Start VeoVeo.command](#mac-and-windows) |
+| **Windows** | [VeoVeo-Windows-0.8.11.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.8.11/VeoVeo-Windows-0.8.11.zip) | [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/) | [Start VeoVeo.cmd](#mac-and-windows) |
+
+**What gets installed?** The kit starts a local container project with the dashboard, recorder, camera discovery, motion detection, storage management, updater and WebRTC media services. The first build needs internet access and can take several minutes. The kit includes its own launch instructions in `START-HERE.md`. You can complete setup without SSH, Termius or typing terminal commands.
+
+**Just looking?** [Download VeoVeo-Demo.html](https://github.com/galdo320/VeoVeo/releases/download/v0.8.11/VeoVeo-Demo.html) and open it in your browser. It works offline with sample images and simulated events.
+
+### Synology NAS
+
+Use a 64-bit NAS that supports **Container Manager → Project**. This preview ships as a project ZIP. Package Center installs Container Manager. You will use File Station and Container Manager for VeoVeo.
+
+1. **Extract the Synology ZIP on your computer.** In DSM File Station, upload the whole `VeoVeo` folder, including hidden files, to a private location with space for recordings. Check that `Dockerfile`, `deploy`, `web`, `nvr` and `setup` are together.
+2. **Prepare the network settings.** In DSM, open **Control Panel → Network → Network Interface**. On your computer, open **Synology Setup.html** from the extracted folder. Enter the NAS IPv4 address and matching subnet mask. Keep web port 8099 if available. Select **Download docker-compose.yml** and note the local address shown.
+3. **Start the project in DSM.** Choose **Container Manager → Project → Create**. Name it `veoveo`. Select the folder containing `Dockerfile`, choose **Upload** and select the downloaded `docker-compose.yml`. Leave Web Station off. Build and start the project.
+4. **Open your dashboard.** On the same trusted network, visit the address from step 2, for example `http://192.168.1.20:8099`. Use the same address on your phone or tablet. Leave port forwarding off. The dashboard uses TCP 8099 by default and WebRTC uses UDP 8189.
+5. Continue with [first sign-in](#first-sign-in). If the page does not open, see [Synology troubleshooting](docs/SYNOLOGY.md#if-it-does-not-start).
+
+### Mac and Windows
+
+1. Install and open **Docker Desktop**. Wait for the engine to start. On Windows, use Linux containers.
+2. Extract your ZIP to a private folder with enough disk space. Open the extracted `VeoVeo` folder. Keep it in place.
+3. On **Mac**, double-click **Start VeoVeo.command**. On **Windows**, double-click **Start VeoVeo.cmd**. Leave the window open while the project builds. The launcher opens the browser and selects the setup file.
+4. Continue with [first sign-in](#first-sign-in). Reopen the dashboard on the same computer at [127.0.0.1:8099](http://127.0.0.1:8099/). Keep the computer awake and Docker Desktop running to record. [Desktop troubleshooting](docs/DESKTOP.md#if-startup-stops)
+
+### First sign-in
+
+The first start of a new ZIP installation creates **setup/VeoVeo-Setup.txt** inside the project folder. Open it in File Station on the NAS, Finder on Mac or File Explorer on Windows. Copy the one-time code into the welcome screen and choose a VeoVeo password with at least 12 characters. Setup signs you in automatically. Use **admin** for subsequent sign-ins. You can change both fields later in **Settings → Username and password**. If the dashboard offers a recovery file, keep it private.
+
+### Add a camera and verify recording
+
+1. Enable RTSP or ONVIF on the camera. Choose **Add camera → Discover** and select the camera. Use the camera's local streaming credentials. If discovery finds nothing, use **Manual setup** with its RTSP or RTSPS address.
+2. For WebRTC with sound, use a main H.264 stream with audio and select **Record audio when available**. A lower-resolution secondary stream is optional for motion detection and snapshots.
+   - **ONVIF or Aqara** — Choose **Detect streams**, select the recording profile, name the camera and click **Verify & add**.
+   - **Manual RTSP or RTSPS** — Enter the main stream URL and name. Click **Test connection**, then **Add camera**. If you entered additional live streams, choose the recording profile and click **Verify & add**.
+3. In **Live view**, check the resolution on the camera tile. Tap its speaker to listen. For automatic WebRTC recovery, keep **Settings → Live video on this device → Automatic · WebRTC first** selected.
+4. Once a recording file closes, open that camera's **… → Diagnostics → Check recording**. Play a recent minute with sound. Check the recorder clock and adjust the free-space reserve under **Storage**.
+
+<details>
+<summary>Which other files are on the release page?</summary>
+
+The dashboard uses the **VeoVeo-App** ZIP, signature and public key for updates. The standalone **VeoVeo-Synology-Setup.html** only generates a project file and is already included in the Synology kit. **SHA256SUMS.txt** lists download checksums. GitHub's **Source code** archives are for development. For a new recorder choose one platform ZIP above.
+
+</details>
+
+## What's new in 0.8.11
+
+- **Automatic WebRTC recovery.** Camera tiles connect in sequence. Each can reconnect independently, with the recording profile and selected audio. If a tile switches to HLS, it keeps playing while VeoVeo checks for a working WebRTC stream in the background.
+- **Full screen.** Four live cameras fill a typical landscape display edge to edge. This can crop the sides slightly. Move the pointer or tap to reveal **Fit** for the whole image or **Fill** for edge-to-edge video. The browser remembers your choice. Press **Esc** or choose **Exit** to return.
+
+[Release notes](https://github.com/galdo320/VeoVeo/releases/tag/v0.8.11) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Roadmap](ROADMAP.md)
+
+## Explore VeoVeo
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/light.jpg">
@@ -22,12 +81,8 @@ Watch live, rewind to a motion event and save the clip you need. Your recordings
 
 **Try it without cameras.** Download the demo HTML file and open it in a browser. Switch layouts, scrub the timeline and change themes offline. The screenshots use sample pictures and simulated activity. The recorder detects motion today. Person, vehicle and pet labels in the demo illustrate [planned local detection](ROADMAP.md).
 
-## What's new in 0.8.10
-
-- **Full screen.** Show all your live cameras together, including cameras on other pages. Move the pointer or tap to show the controls. Choose **Fill** to crop the edges or **Fit** for the entire image. Press **Esc** or select **Exit** to return to your previous view.
-- **Reorder.** Open **Live view** or **Cameras**, choose **Reorder** and drag a camera or use the arrows. Save the order for this browser. The grid, timeline, camera list and shortcuts follow it.
-- **Grouped events.** Expand one camera and hour at a time. Recent activity keeps the latest event within reach and folds earlier detections into the same hour. All clips retain their individual playback and protection controls.
-- **Safer editing.** Clicking outside a dialog keeps it open. Camera setup explains what a secondary stream does before you enable it.
+- **Reorder cameras** in **Live view** or **Cameras**. Drag a camera or use the arrows and select **Save order**. The grid, timeline, camera list and shortcuts follow your order in this browser.
+- **Review events** grouped by camera and hour. Expand a group to play or protect individual clips.
 
 [![Full screen with four sample cameras and no controls](docs/screenshots/wall.jpg)](docs/screenshots/wall.jpg)
 
@@ -38,29 +93,6 @@ Watch live, rewind to a motion event and save the clip you need. Your recordings
 **Dark, Light and System.** Settings and open tabs stay in sync. System follows your device. If Light still looks dark, check for a browser extension that changes colors on this site. VeoVeo flags a detected mismatch in Settings and leaves browser preferences alone. [See Dark](docs/screenshots/live.jpg) · [See Light](docs/screenshots/light.jpg)
 
 The clock starts in 12-hour format. **Settings → Clock and alerts → Time format** also supports 24-hour time. Changing it preserves the recorder time zone and saved timestamps.
-
-## Installation
-
-**Already running a compatible 0.8 preview?** Open **Settings → Updates → Check for updates**. Review the version, select **Install** and confirm **Install now**. The recorder backs up settings before restarting. Allow for a brief gap in recording. [Signed updates and rollback](docs/UPDATES.md)
-
-**Moving from 0.7?** The 0.8 preview adds media services. Follow the [migration guide](docs/MIGRATION.md) to prepare a separate project and keep your original installation available.
-
-For a new recorder, download one of the complete kits. Extract the ZIP and keep the folder together. The first build needs an internet connection.
-
-| Platform | Download | First launch |
-| --- | --- | --- |
-| Synology DSM | [Synology ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.10/VeoVeo-Synology-0.8.10.zip) | Open **Synology Setup.html** on your computer. Use the generated file to create a [Container Manager project](docs/SYNOLOGY.md) on the NAS. |
-| macOS | [Mac ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.10/VeoVeo-Mac-0.8.10.zip) | Start Docker Desktop and double-click **Start VeoVeo.command**. [Mac guide](docs/DESKTOP.md) |
-| Windows | [Windows ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.10/VeoVeo-Windows-0.8.10.zip) | Start Docker Desktop in Linux container mode and double-click **Start VeoVeo.cmd**. [Windows guide](docs/DESKTOP.md) |
-
-The desktop kits open on the same computer at [127.0.0.1:8099](http://127.0.0.1:8099/). For viewing on a phone or tablet, use the Synology project on your trusted local network. Keep the dashboard and media ports off the public internet.
-
-### Connect your first camera
-
-1. On a fresh kit installation, open `setup/VeoVeo-Setup.txt` in the project folder. Use the one-time code to create the administrator account. Sign in as **admin**, save the recovery file privately and choose a new username if you wish in **Settings → Username and password**.
-2. Enable local streaming on your camera. Choose **Add camera → Discover**, select the device and enter its camera login. When multicast discovery is unavailable, choose **Manual setup** and paste the RTSP or RTSPS address from the camera.
-3. Review the resolution, codec and frame rate of each detected profile. Choose the recording stream and an optional lighter feed. Select **Verify & add**. Repeat for other cameras, including different brands.
-4. After the first recording closes, open the camera menu and choose **Diagnostics → Check recording**. Play back a minute and review **Storage**. New libraries start with a 5 GiB free-space target. Set a reserve that also leaves room for other applications.
 
 ## From live view to a saved clip
 

@@ -2,6 +2,102 @@
 // Only the recorder knows camera addresses. This browser is a receive-only peer.
 const rtcBackoff=new Map();
 const rtcFailures=new Map();
+// Spread keyframe and decoder startup across the grid. A slow or missing
+// camera must not block the rest, and queued time is not a media timeout.
+const rtcQueue=new Set();
+let rtcStarting=false, rtcNext=0;
+function pumpRTC(){
+  if(rtcStarting||!rtcQueue.size)return;
+  rtcStarting=true;
+  setTimeout(()=>{
+    const start=rtcQueue.values().next().value;
+    if(!start){rtcStarting=false;return;}
+    rtcQueue.delete(start);
+    rtcNext=performance.now()+1500;
+    let done=false;
+    const release=()=>{
+      if(done)return;
+      done=true;
+      clearTimeout(limit);
+      rtcStarting=false;
+      pumpRTC();
+    };
+    const limit=setTimeout(release,4000);
+    start(release);
+  },Math.max(0,rtcNext-performance.now()));
+}
+function queueRTC(p,start){
+  const launch=release=>{
+    p.releaseStart=release;
+    start();
+  };
+  p.releaseStart=()=>rtcQueue.delete(launch);
+  rtcQueue.add(launch);
+  pumpRTC();
+}
+function deferRTC(p){
+  const tries=p.recovery.rtcTries||0;
+  p.recovery.rtcTries=Math.min(4,tries+1);
+  rtcBackoff.set(p.c.id,performance.now()+Math.min(90000,6000*2**tries));
+  if(rtcBackoff.size>128)rtcBackoff.delete(rtcBackoff.keys().next().value);
+}
+
+// Keep playing full-resolution HLS while a muted peer proves it can
+// deliver moving video and the requested audio. Never probe a user-selected
+// HLS stream, a secondary profile, a historical clip or an overflow tile.
+function probeRTC(current,adopt){
+  const video=document.createElement('video');
+  video.muted=true;
+  video.playsInline=true;
+  video.style.opacity='0';
+  video.style.pointerEvents='none';
+  video.setAttribute('aria-hidden','true');
+  const p={video,c:current.c,recovery:{},started:performance.now(),ready:false};
+  const available=()=>!document.hidden&&!current.dead&&!current.error&&
+    current.media.isConnected&&ui.seek===null&&rtcEligible(current);
+  const cancel=()=>{
+    p.releaseStart();
+    current.cancelProbe=null;
+    clearInterval(poll);
+    video.remove();
+    p.closePeer?.();
+  };
+  let poll;
+  current.cancelProbe=cancel;
+  p.failPeer=()=>{
+    deferRTC(current);
+    cancel();
+  };
+  queueRTC(p,()=>{
+    if(!available())return cancel();
+    p.started=performance.now();
+    current.media.append(video);
+    let first;
+    const play=()=>{
+      video.play().catch(()=>{if(current.cancelProbe===cancel)p.failPeer();});
+      poll=setInterval(()=>{
+        if(!available())return cancel();
+        if(video.paused||video.readyState<2||!video.videoWidth)return;
+        const audio=video.srcObject?.getAudioTracks()[0];
+        if(p.c.audio&&p.c.audio_codec&&(!audio||audio.muted||audio.readyState!=='live'))return;
+        // WebKit's MediaStream clock can stay at zero. Use actual video
+        // presentations when available and media time on older engines.
+        const count=video.getVideoPlaybackQuality?.().totalVideoFrames||video.currentTime;
+        if(first===undefined){first=count;return;}
+        if(count===first&&!(p.decodedFrames>1))return;
+        clearInterval(poll);
+        p.releaseStart();
+        current.cancelProbe=null;
+        video.style.removeProperty('opacity');
+        video.style.removeProperty('pointer-events');
+        video.removeAttribute('aria-hidden');
+        adopt(p);
+      },200);
+    };
+    try{openPeer(p,play,reason=>p.failPeer(reason));}
+    catch{p.failPeer();}
+  });
+}
 function frameAdvanced(p,meta){
   // WebKit can report mediaTime = 0 for an entire live MediaStream.
   // Count actual presentations, never a timer or inbound packet activity.
@@ -70,7 +166,7 @@ function openPeer(p,play,fail){
   let closed=false, timer, viewer, disconnected, checking=false, started=false, statsTimer;
   // Match the server's 25 s lease. Wall time keeps advancing while mobile
   // browsers suspend their timers and performance clock.
-  let renewedAt, lastVideoSample;
+  let renewedAt, lastVideoSample, renewRetry, lastAudioAt;
   p.leaseExpired=()=>viewer&&Date.now()-renewedAt>=25000;
   let stage=t('Could not create the WebRTC offer','No se pudo crear la oferta WebRTC');
   const closeViewer=key=>fetch('/api/'+path,{method:'POST',keepalive:true,
@@ -108,7 +204,10 @@ function openPeer(p,play,fail){
         }
         if(v.type!=='inbound-rtp')return;
         if((v.kind||v.mediaType)==='audio'){
-          p.audioPackets=v.packetsReceived;
+          if(Number.isFinite(v.packetsReceived)){
+            if(v.packetsReceived!==p.audioPackets)lastAudioAt=performance.now();
+            p.audioPackets=v.packetsReceived;
+          }
           const codec=stats.get(v.codecId)?.mimeType?.toLowerCase();
           if(codec==='audio/opus')p.audioCodec='Opus';
           // Use only interval energy counters. Never sample or store the audio itself.
@@ -134,6 +233,9 @@ function openPeer(p,play,fail){
       if(local)ice.local=Math.max(ice.local||0,local);
       if(remote)ice.remote=Math.max(ice.remote||0,remote);
       if(pairs||selected)Object.assign(ice,{pairs,requests,responses,selected});
+      if(audio&&p.ready&&!document.hidden&&lastAudioAt!=null&&
+         performance.now()-Math.max(lastAudioAt,p.resumedAt||0)>15000)
+        fail(t('Audio stalled','Audio detenido'));
     }catch{/* Playback can continue even when statistics are unavailable. */}
   }
   // A delayed offer may leave less than three seconds for the first stats poll.
@@ -159,6 +261,7 @@ function openPeer(p,play,fail){
     if(failure&&failure!==previous)failure.ice={...ice};
     closed=true;
     clearTimeout(lateSample);
+    clearTimeout(renewRetry);
     clearTimeout(deadline);clearInterval(timer);clearTimeout(disconnected);clearTimeout(statsTimer);
     abort.abort();
     pc.close();
@@ -221,14 +324,21 @@ function openPeer(p,play,fail){
     ice.remote=(result.answer.match(/^a=candidate:/gm)||[]).length;
     iceState();
     statsTimer=setTimeout(()=>{if(!closed)sample();},3000);
-    const check=async()=>{
+    const check=async(retry=false)=>{
       if(closed||checking||document.hidden)return;
+      clearTimeout(renewRetry);
       checking=true;
       try{
         await api(path,{action:'renew',viewer});
         renewedAt=Date.now();
         if(!closed)sample();
-      }catch{if(!closed)fail(t('WebRTC session ended','La sesión WebRTC terminó'));}
+      }catch(err){
+        if(closed)return;
+        // One missed HTTP response doesn't mean a live publisher is gone.
+        if(!retry&&err?.code!=='ended'&&!p.leaseExpired()){
+          renewRetry=setTimeout(()=>check(true),750);
+        }else fail(t('WebRTC session ended','La sesión WebRTC terminó'));
+      }
       finally{checking=false;}
     };
     // A return just before expiry cannot wait for the next periodic tick.

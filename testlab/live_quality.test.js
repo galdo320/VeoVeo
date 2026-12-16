@@ -103,9 +103,24 @@ test('explicit preferences are per camera and survive reload, playback and a mis
 function liveTile(hidden){
   const c={...camera('gate'),audio:true,audio_codec:'aac',recording:true};
   const ctx=viewer([c]),offers=[];
+  // Advance the real start queue separately from watchdog and media timers.
+  let now=1000;
+  const pending=new Map();
+  function advance(ms=0){
+    const until=now+ms;
+    while(pending.size){
+      const [fn,at]=[...pending].sort((a,b)=>a[1]-b[1])[0];
+      if(at>until)break;
+      pending.delete(fn);
+      now=at;
+      fn();
+    }
+    now=until;
+  }
   Object.assign(ctx,{
-    performance:{now:()=>1000},RTCPeerConnection:class {},
-    clearInterval(){},setInterval(){},clearTimeout(){},setTimeout(){},
+    performance:{now:()=>now},RTCPeerConnection:class {},
+    clearInterval(){},setInterval(){},clearTimeout:id=>pending.delete(id),
+    setTimeout(fn,delay){pending.set(fn,now+delay);return fn;},
     openPeer(p,play,fail){p.ice={source:'tap'};offers.push({p,fail});}
   });
   const element=()=>({append(){},addEventListener(){},removeAttribute(){},load(){}});
@@ -114,7 +129,8 @@ function liveTile(hidden){
   const media={...element(),isConnected:true,parentNode:tile,querySelector:()=>null,replaceChildren(){}};
   vm.runInContext("ui.sound='gate';state.webrtc=true",ctx);
   ctx.mountVideo(media,c,'main');
-  return {ctx,offers,get player(){return vm.runInContext('players[0]',ctx);}};
+  advance();
+  return {ctx,offers,advance,get player(){return vm.runInContext('players[0]',ctx);}};
 }
 
 test('a hidden tile waits for visibility and restores a suspended peer with audio only once',()=>{
@@ -124,6 +140,7 @@ test('a hidden tile waits for visibility and restores a suspended peer with audi
   assert.equal(offers.length,0);
   ctx.document.hidden=false;
   view.player.resumeLive();
+  view.advance();
   assert.equal(offers.length,1);
   ctx.document.hidden=true;
   offers[0].fail('WebRTC session ended');
@@ -133,6 +150,7 @@ test('a hidden tile waits for visibility and restores a suspended peer with audi
   ctx.document.hidden=false;
   view.player.resumeLive();
   view.player.resumeLive();
+  view.advance(1500);
   assert.equal(offers.length,2);
   assert.equal(view.player.video.muted,false);
   assert.equal(view.player.quality,'main');
@@ -145,6 +163,7 @@ test('a lease lost during sleep rejoins WebRTC before any HLS fallback',()=>{
   old.leaseExpired=()=>true;
   view.player.resumeLive();
   assert.equal(old.dead,true);
+  view.advance(1500);
   assert.equal(view.offers.length,2);
   assert.equal(view.player.delivery,'rtc');
   assert.equal(view.player.video.muted,false);
@@ -154,8 +173,43 @@ test('a real failure of the shared feed requests the recorder exactly once',asyn
   const view=liveTile(false);
   view.offers[0].fail('Video stalled');
   await new Promise(resolve=>setImmediate(resolve));
+  view.advance(1500);
   assert.equal(view.offers.length,2);
   assert.equal(view.player.recovery.recorderOnce,true);
   assert.equal(view.player.video.muted,false);
   assert.equal(view.ctx.retryFromRecorder(view.player),false);
+});
+
+test('a slow peer cannot block the grid and a removed tile never starts',()=>{
+  const {ctx,advance,player}=liveTile(false);
+  const starts=[],slots=[{},{},{}];
+  slots.forEach((item,i)=>ctx.queueRTC(item,()=>{
+    starts.push([i,ctx.performance.now()]);
+    item.releaseStart();
+  }));
+  slots[1].video={removeAttribute(){},load(){}};
+  ctx.disposePlayer(slots[1]);
+  advance(3999);
+  assert.deepEqual(starts,[]);
+  advance(1);
+  player.releaseStart();
+  advance(1499);
+  assert.deepEqual(starts,[[0,5000]]);
+  advance(1);
+  assert.deepEqual(starts,[[0,5000],[2,6500]]);
+});
+
+test('only automatically managed main feeds retry with bounded intervals',()=>{
+  const {ctx,player}=liveTile(false);
+  for(const delay of [6000,12000,24000,48000,90000,90000]){
+    ctx.deferRTC(player);
+    assert.equal(ctx.wantsRTC(player),false);
+    assert.equal(vm.runInContext('rtcBackoff.get("gate")-performance.now()',ctx),delay);
+  }
+  vm.runInContext('rtcBackoff.clear()',ctx);
+  assert.equal(ctx.wantsRTC(player),true);
+  assert.equal(ctx.wantsRTC({...player,base:1}),false);
+  assert.equal(ctx.wantsRTC({...player,quality:'sub'}),false);
+  vm.runInContext("pref('transport','hls')",ctx);
+  assert.equal(ctx.wantsRTC(player),false);
 });
