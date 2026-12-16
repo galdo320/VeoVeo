@@ -89,7 +89,7 @@ function seedDemo() {
     ({entrance:'person',drive:'vehicle',patio:'pet',side:'motion'})[id],
     start_ms:base-minutes[i]*60000-(9*i%50)*1000,dur:8+(i*13)%35,thumb:true,
     protected_until_ms:i===3?base+59*day:0}));
-  state = {cameras,version:'0.8.8',storage:{
+  state = {cameras,version:'0.8.9',storage:{
     available:true,total:55.8*1024*GiB,free:43.2*1024*GiB,recordings:10.9*1024*GiB,other:1.7*1024*GiB,
     per_day:243*GiB,oldest_ms:base-45*day,root:'/recordings'},
     settings:{retention_mode:'free',retention_days:30,retention_free_gb:500,root:'/recordings',roots:['/recordings']},
@@ -148,6 +148,7 @@ function dropdown(el, options) {
   const rect=el.getBoundingClientRect();
   menu.innerHTML=options.map(([action,label,symbol,on])=>
     btn(action,label,symbol,'menuItem'+(on?' selected':''),esc(label)+(on?icon('check',16):''),17)).join('');
+  appearance.syncControls(menu);
   menu.hidden=false;
   menu.style.left=Math.max(10, Math.min(innerWidth-menu.offsetWidth-12,rect.right-menu.offsetWidth))+'px';
   menu.style.top=(rect.bottom+menu.offsetHeight+16<innerHeight?rect.bottom+6:Math.max(8,rect.top-menu.offsetHeight-6))+'px';
@@ -221,6 +222,7 @@ function shell() {
     ${recoveryReminder()}<main></main>`;
   setSidebar(sidebarState());
   refreshShortcuts();
+  requestAnimationFrame(appearance.checkContrast);
 }
 function loginView({recover=false,reset=false,updatedUser=''}={}) {
   disposePlayers();
@@ -332,6 +334,7 @@ async function refresh(full=false) {
   }
 }
 function render() {
+  if(ui.page!=='live'||!cams().length)ui.wall=false;
   disposePlayers();
   shell();
   $('nav .active')?.setAttribute('aria-current','page');

@@ -9,8 +9,8 @@
 Watch live, rewind to a motion event and save the clip you need. Your recordings stay on your NAS or computer.</p>
 
 <p align="center">
-  <a href="https://github.com/galdo320/VeoVeo/releases/tag/v0.8.8"><strong>Get the 0.8.8 preview</strong></a> &nbsp; · &nbsp;
-  <a href="https://github.com/galdo320/VeoVeo/releases/download/v0.8.8/VeoVeo-Demo.html">Download the offline demo</a> &nbsp; · &nbsp;
+  <a href="https://github.com/galdo320/VeoVeo/releases/tag/v0.8.9"><strong>Get the 0.8.9 preview</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/galdo320/VeoVeo/releases/download/v0.8.9/VeoVeo-Demo.html">Download the offline demo</a> &nbsp; · &nbsp;
   <a href="#installation">Install</a> &nbsp; · &nbsp;
   <a href="ROADMAP.md">Roadmap</a>
 </p>
@@ -22,12 +22,14 @@ Watch live, rewind to a motion event and save the clip you need. Your recordings
 
 **Try it without cameras.** Download the demo HTML file and open it in a browser. Switch layouts, scrub the timeline and change themes offline. The screenshots use sample pictures and simulated activity. The recorder detects motion today. Person, vehicle and pet labels in the demo illustrate [planned local detection](ROADMAP.md).
 
-## What's new in 0.8.8
+## What's new in 0.8.9
 
-- **More room for video.** Open a camera or a saved layout from the desktop sidebar. Collapse it to focus on the picture. On smaller screens, reach the main views from the bottom bar.
-- **Dark, Light and System.** Choose an appearance in Settings while watching a stream. Each browser remembers its choice. Dark is the default. [See Dark](docs/screenshots/live.jpg) · [See Light](docs/screenshots/light.jpg)
-- **A faster way to review events.** Scan a thumbnail gallery or switch to a compact list. Both group recordings by day using the recorder's clock.
-- **12-hour time by default.** The timeline, event times and recorder clock use AM/PM. An existing 24-hour preference stays in place. Change it in **Settings → Clock and alerts → Time format**. This leaves the time zone and recorded timestamps alone.
+- **Live view.** In a large [single-camera view](docs/screenshots/single.jpg), the floating controls sit below the picture’s main action. The recording badge moves next to the camera name, leaving the upper left clear for the camera timestamp.
+- **Continuous viewing.** Expand the workspace or hide recent activity while keeping the same audio, live player or paused frame.
+- **Faster review.** Select the time range to jump from five minutes to a full day. With one or two cameras on screen, choose **Export clip** under the timeline. Recent activity shows both the event time and how long ago it happened.
+- **Dark, Light and System.** Settings and open tabs stay in sync. System follows your device. If Light still looks dark, check for a browser extension that changes colors on this site. VeoVeo flags a detected mismatch in Settings and leaves browser preferences alone. [See Dark](docs/screenshots/live.jpg) · [See Light](docs/screenshots/light.jpg)
+
+The clock starts in 12-hour format. **Settings → Clock and alerts → Time format** also supports 24-hour time. Changing it preserves the recorder time zone and saved timestamps.
 
 ## Installation
 
@@ -39,9 +41,9 @@ For a new recorder, download one of the complete kits. Extract the ZIP and keep 
 
 | Platform | Download | First launch |
 | --- | --- | --- |
-| Synology DSM | [Synology ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.8/VeoVeo-Synology-0.8.8.zip) | Open **Synology Setup.html** on your computer. Use the generated file to create a [Container Manager project](docs/SYNOLOGY.md) on the NAS. |
-| macOS | [Mac ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.8/VeoVeo-Mac-0.8.8.zip) | Start Docker Desktop and double-click **Start VeoVeo.command**. [Mac guide](docs/DESKTOP.md) |
-| Windows | [Windows ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.8/VeoVeo-Windows-0.8.8.zip) | Start Docker Desktop in Linux container mode and double-click **Start VeoVeo.cmd**. [Windows guide](docs/DESKTOP.md) |
+| Synology DSM | [Synology ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.9/VeoVeo-Synology-0.8.9.zip) | Open **Synology Setup.html** on your computer. Use the generated file to create a [Container Manager project](docs/SYNOLOGY.md) on the NAS. |
+| macOS | [Mac ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.9/VeoVeo-Mac-0.8.9.zip) | Start Docker Desktop and double-click **Start VeoVeo.command**. [Mac guide](docs/DESKTOP.md) |
+| Windows | [Windows ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.9/VeoVeo-Windows-0.8.9.zip) | Start Docker Desktop in Linux container mode and double-click **Start VeoVeo.cmd**. [Windows guide](docs/DESKTOP.md) |
 
 The desktop kits open on the same computer at [127.0.0.1:8099](http://127.0.0.1:8099/). For viewing on a phone or tablet, use the Synology project on your trusted local network. Keep the dashboard and media ports off the public internet.
 

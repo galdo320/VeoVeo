@@ -32,9 +32,13 @@ function eventRow(ev,archive=false) {
   }
   return `<div class="event ${ev.kind}">
     <button class="eventBody" data-do="event:${ev.id}" title="${esc(date)}">
-      <span class="thumb">${img?`<img loading="lazy" decoding="async" src="${img}" alt="">`:icon('video-off')}</span>
-      <span class="eventText"><strong>${icon(sym,15)}${kind}</strong><small>${camName(cam(ev.cam))}</small></span>
-      <span class="when">${ago(ev.start_ms)}${locked?icon('lock',13):''}</span>
+      <span class="thumb">${img?`<img loading="lazy" decoding="async" src="${img}" alt="">`:icon('video-off')}
+        <span class="activityPlay">${icon('play',13)}</span>
+        ${locked?`<span class="activityLock">${icon('lock',12)}</span>`:''}
+      </span>
+      <span class="eventText"><strong>${icon(sym,15)}${kind}</strong>
+        <small>${camName(cam(ev.cam))}</small></span>
+      <span class="when"><time>${timeOf(ev.start_ms)}</time><small>${ago(ev.start_ms)}</small></span>
     </button>
   </div>`;
 }

@@ -207,7 +207,7 @@ function enlargeCamera(tile){
     ${btn('zoomIn',t('Zoom in','Acercar'),'plus')}
     <i class="sep"></i>${btn('exitZoom',t('Exit enlarged view','Salir de la vista ampliada'),'x')}
   </div>`);
-  for(const node of $$('#app header,#app aside,#alarms,.toolbar,#timeline,.feed:not(.enlarged)')){
+  for(const node of $$('#app header,#app aside,#alarms,#recoveryReminder,.toolbar,#timeline,.feed:not(.enlarged)')){
     if(!node.inert){node.inert=true;node.dataset.zoomInert='';}
   }
   const map=$('.zoomMap',tile);

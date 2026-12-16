@@ -1,7 +1,11 @@
 'use strict';
 function settings() {
+  appearance.checkContrast();
   popup(t('Settings','Ajustes'),`<div class="form" id="appSettings">
-    <div class="appearanceSetting"><strong>${themeTitle()}</strong>${appearancePanel(true)}</div>
+    <div class="appearanceSetting"><strong>${themeTitle()}</strong>${appearancePanel(true)}
+      <small class="themeNotice">${t('Your browser is changing the page colors. Check its appearance settings or color extensions.',
+        'El navegador está cambiando los colores. Revisa sus ajustes de apariencia o las extensiones de color.')}</small>
+    </div>
     <label>${t('Language','Idioma')}<select id="lang">${optionsHtml([['en','English'],['es','Español']],lang)}</select></label>
     ${demo?timeFormatPicker():transportSetting()}
     <label class="row spread">${t('Show exclusion zones','Mostrar zonas de exclusión')}<input type="checkbox" id="zones" ${ui.zones?'checked':''}></label>
@@ -111,8 +115,8 @@ async function dispatch(el) {
       if(ui.mode===id)return;
       if(id==='single'&&ui.sound)ui.primary=ui.sound;
       ui.mode=id;return render();
-    case 'wall':ui.wall=!ui.wall;return render();
-    case 'hideSide':ui.hideSide=!ui.hideSide;return render();
+    case 'wall':return setViewerPanels(!ui.wall,ui.hideSide);
+    case 'hideSide':return setViewerPanels(ui.wall,!ui.hideSide);
     case 'watch':
       ui.page='live';ui.seek=ui.end=null;
       ui.playing=false;ui.mode='single';ui.primary=id;return refresh(true);
@@ -165,6 +169,7 @@ async function dispatch(el) {
       ui.camFilter=ui.activityFilter='all';ui.mode='grid';
       return refresh(true);
     case 'add':return addCamera();
+    case 'timelineExport':return exportDialog(primary()?.id);
     case 'export':return exportDialog(id);
     case 'inventory':return exportInventory();
     case 'streams':return addCamera(c);
@@ -193,8 +198,10 @@ async function dispatch(el) {
     case 'hour':return goTo((ui.seek??now())+Number(id)*ui.span);
     case 'speed':return dropdown(el,[.5,1,1.5,2,4].map(v=>['rate:'+v,v+'×','',v===ui.speed]));
     case 'rate':ui.speed=Number(id);timelineControls();return paintTracks();
+    case 'timeRange':return dropdown(el,spans.map(span=>['setRange:'+span,spanLabel(span),'clock-3',span===ui.span]));
+    case 'setRange':
     case 'scale':
-      ui.span=spans[spans.indexOf(ui.span)-Number(id)]||ui.span;
+      ui.span=name==='setRange'?Number(id):spans[spans.indexOf(ui.span)-Number(id)]||ui.span;
       if(ui.seek!==null)ui.end=Math.min(now(),ui.seek+ui.span*.55);
       timelineControls();return updateTimeline();
   }
@@ -215,7 +222,7 @@ document.addEventListener('keydown',e=>{
     if(!menu.hidden){menu.hidden=true;return;}
     if(modal.open)return;
     if(enlarged)return exitZoom();
-    if(ui.wall){ui.wall=false;render();}
+    if(ui.wall)setViewerPanels(false,ui.hideSide);
     else if(ui.mode!=='grid'&&ui.page==='live'&&authenticated){ui.mode='grid';render();}
   }
 });

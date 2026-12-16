@@ -91,8 +91,63 @@ def main():
             else:
                 page.wait_for_function('!subject.paused && subject.currentTime>originalTime+.15')
 
+        def check_view_changes(paused=False):
+            # A layout-only action must keep the decoder and its source, including
+            # the exact frame the operator paused on while reviewing a recording.
+            page.evaluate("""() => {
+              const video=document.querySelector('.media video');
+              window.viewMedia={video,src:video.currentSrc,stream:video.srcObject,
+                                time:video.currentTime,seek:ui.seek,muted:video.muted};
+            }""")
+
+            def check(action):
+                assert page.evaluate("""paused => {
+                  const {video,src,stream,time,seek,muted}=viewMedia;
+                  return video.isConnected && video===document.querySelector('.media video') &&
+                    video.currentSrc===src && video.srcObject===stream && video.muted===muted &&
+                    video.paused===paused && ui.seek===seek &&
+                    (!paused || Math.abs(video.currentTime-time)<.1);
+                }""", paused), action
+
+            if not touch:
+                act('hideSide')
+                assert not page.locator('aside').is_visible()
+                check('hide activity')
+            act('wall')
+            assert not page.locator('header').is_visible()
+            check('expand')
+            act('wall')
+            assert page.locator('header').is_visible()
+            check('restore')
+            if not touch:
+                assert not page.locator('aside').is_visible()
+                act('hideSide')
+                assert page.locator('aside').is_visible()
+                check('show activity')
+            act('wall')
+            act('enlarge:gate')
+            page.wait_for_selector('.feed.enlarged')
+            page.keyboard.press('Escape')
+            assert not page.locator('.feed.enlarged').count()
+            assert not page.locator('header').is_visible()
+            check('Escape from zoom')
+            page.keyboard.press('Escape')
+            assert page.locator('header').is_visible()
+            check('Escape from expanded view')
+            if not paused:
+                act('settings')
+                for theme in ('light', 'dark'):
+                    button = page.locator(f'#appSettings [data-do="appearance:{theme}"]')
+                    button.tap() if touch else button.click()
+                    assert page.locator('html').get_attribute('data-theme') == theme
+                    check(theme)
+                act('close')
+                page.wait_for_function('viewMedia.video.currentTime>viewMedia.time+.25')
+                check('continued playback')
+
         playing()
         enlarge(False)
+        check_view_changes()
         snapshot()
         act('sound:gate')
         assert 'audio' in page.locator('#toast:visible').inner_text().lower()
@@ -103,15 +158,6 @@ def main():
             act('layout:'+layout)
             assert page.locator(f'[data-do="layout:{layout}"]').evaluate("b=>b.classList.contains('picked')")
             assert page.locator('.feed').count() == 1
-        if not touch:
-            act('hideSide')
-            assert not page.locator('aside').is_visible()
-            act('hideSide')
-            assert page.locator('aside').is_visible()
-        act('wall')
-        assert not page.locator('header').is_visible()
-        act('wall')
-        assert page.locator('header').is_visible()
         act('add')
         page.wait_for_selector('#setup .setupEmpty')
         act('close')
@@ -155,6 +201,7 @@ def main():
         act('play')
         page.wait_for_function("!ui.playing && document.querySelector('.media video').paused")
         enlarge(True)
+        check_view_changes(paused=True)
         snapshot()
         print('PASS · Protected event, paused MP4 zoom, preserved frame and playback JPEG', flush=True)
 

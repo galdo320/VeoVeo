@@ -1,16 +1,16 @@
 /* Anchored to the pointer, outside the ruler's dynamically replaced rows. */
 .filmstrip,.filmGuide{position:fixed;pointer-events:none;z-index:7;user-select:none}
-.filmstrip{width:clamp(174px,17vw,244px);background:#111722;color:#edf4ff;border:1px solid #59749c;
+.filmstrip{width:clamp(174px,17vw,244px);background:var(--panel);color:var(--text);border:1px solid var(--edge);
   border-radius:11px;overflow:hidden;box-shadow:0 6px 26px #0009;font-variant-numeric:tabular-nums}
 .filmstrip>div{display:grid;place-items:center;background:#090d14;aspect-ratio:16/9}
 .filmstrip img{display:block;width:100%;height:100%;object-fit:contain;min-height:0}
 .filmstrip span{color:#c0cee3;text-align:center;font-size:12px;line-height:1.4;padding:0 10px}
 .filmstrip footer{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 9px;font-size:11.5px}
 .filmstrip strong{font-weight:550;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
-.filmstrip time{color:#a9ceff;white-space:nowrap}
+.filmstrip time{color:var(--blue);white-space:nowrap}
 .filmstrip.waiting time::before{content:'';display:inline-block;width:5px;height:5px;background:#88bdff;
   vertical-align:2px;border-radius:50%;margin-right:5px}
-.filmGuide{width:1px;background:#e2edffb3}
+.filmGuide{width:1px;background:var(--blue)}
 #timeline .ruler{-webkit-touch-callout:none;-webkit-user-select:none}
 @media(pointer:coarse){
   #timeline .chart{--row:24px}

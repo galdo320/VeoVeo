@@ -17,11 +17,13 @@ The last command writes platform ZIPs, a standalone Synology setup assistant and
 
 ## Browser checks
 
-Run the JavaScript tests with Node.js and the standalone appearance test with Playwright Chromium. The touch test uses Playwright WebKit and the offline demo from the build above.
+Run the JavaScript tests with Node.js and the standalone appearance test with Playwright Chromium. The theme test uses a temporary HLS stream and checks rendered colors, synchronized controls, simulated browser overrides and uninterrupted playback on both engines. The touch test uses Playwright WebKit and the offline demo from the build above.
 
 ~~~sh
 node --test testlab/*.test.js
 python3 -B -m testlab.browser_appearance
+python3 -B -m testlab.browser_theme
+VEOVEO_TEST_WEBKIT=1 python3 -B -m testlab.browser_theme
 python3 -B -m testlab.browser_touch
 ~~~
 

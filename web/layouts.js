@@ -70,7 +70,7 @@ function applyLayout(view){
   if(!order.has(ui.sound))ui.sound='';
   // Reordering must not detach an active video. Only rebuild when the set of
   // players, focused stream or toolbar controls actually change.
-  if(oldStart===cameraPage().start&&before.mode===ui.mode&&before.size===gridCapacity&&before.hideSide===ui.hideSide&&
+  if(oldStart===cameraPage().start&&before.mode===ui.mode&&before.size===gridCapacity&&
      (ui.mode!=='focus'||before.primary===ui.primary)&&
      tiles.length===list.length&&tiles.every(tile=>order.has(tile.dataset.cam))){
     for(const tile of tiles){
@@ -78,6 +78,7 @@ function applyLayout(view){
       tile.style.order=index;
       tile.classList.toggle('layoutLast',index===tiles.length-1);
     }
+    if(before.hideSide!==ui.hideSide)setViewerPanels(ui.wall,ui.hideSide);
     paintTracks();
   }else render();
   savedLayouts.current=currentLayout();

@@ -15,6 +15,8 @@
 .diagLine span{color:var(--low)}
 .diagLine strong{font-weight:540;max-width:57%;overflow-wrap:anywhere;text-align:right;font-variant-numeric:tabular-nums}
 .track i.noVideo{background:repeating-linear-gradient(125deg,#793634 0 2px,#481f21 2px 5px)}
+[data-theme=light] .track i.noVideo{background:repeating-linear-gradient(125deg,#d36167 0 2px,#ffb7b1 2px 5px)}
+[data-theme=light] .track i.manualHold{background:#a45500}
 .track i.manualHold{background:#eabe52;height:3px;inset-block:auto 1px}
 .track i.mark{cursor:pointer}
 .rec .recSize{font-size:10px;color:#d2ddf0;letter-spacing:0}

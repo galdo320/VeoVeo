@@ -1,5 +1,19 @@
 # VeoVeo preview validation
 
+## 0.8.9 Live view and appearance
+
+The local checkout passed 227 Python tests and 25 JavaScript tests. The browser and update tests below used disposable recorder data.
+
+| Area | What was verified |
+| --- | --- |
+| Live view | WebKit kept the same player and audio selection when expanding a feed or the workspace. A paused recording kept its frame through zoom, view changes and Escape. The tests also checked snapshots, transport controls and the return to live video. |
+| Appearance | Playwright Chromium and WebKit checked effective colors in desktop and phone layouts, preference persistence, open tabs and changes to the system theme. A synthetic HLS feed kept playing with its audio track enabled. A simulated page color override triggered the warning in Settings and a contrasting logo. Extensions that alter the final image without changing page styles can go undetected. |
+| Timeline | Browser tests switched between 15 minutes and an hour and opened the clip export form for the selected camera. |
+| Layouts | The offline demo passed six window sizes in English and Spanish. WebKit exercised touch controls at five simulated phone and tablet sizes in portrait and landscape. |
+| Updates | A disposable 0.8.8 recorder installed the candidate using a test signature, then rolled back. The session, settings and four camera entries survived. A second test verified automatic fallback when a worker failed its readiness check. |
+
+These tests use simulated cameras and screens. They cannot establish how a particular camera, display filter or physical device will behave.
+
 ## 0.8.8 dashboard and signed upgrade
 
 The public candidate passed 227 Python tests and 25 JavaScript tests locally. All recorder tests used disposable data.

@@ -68,6 +68,26 @@ wideGrid.addEventListener('change',()=>{
     render();
   }
 });
+// Expanding the workspace changes geometry only. Keep the same media elements,
+// audio focus, WebRTC session and paused frame while panels move.
+function setViewerPanels(wall,hideSide) {
+  ui.wall=wall;
+  ui.hideSide=hideSide;
+  app.classList.toggle('wall',wall);
+  $('.console').classList.toggle('noSide',wall||hideSide);
+  const update=(action,label,symbol,pressed)=>{
+    const button=$('.liveToolbar [data-do="'+action+'"]');
+    button.title=label;
+    button.setAttribute('aria-label',label);
+    button.setAttribute('aria-pressed',String(pressed));
+    button.innerHTML=icon(symbol);
+  };
+  update('wall',wall?t('Exit expanded view','Salir de vista ampliada'):t('Expand view','Ampliar vista'),
+    wall?'minimize':'maximize',wall);
+  update('hideSide',hideSide?t('Show activity','Mostrar actividad'):t('Hide activity','Ocultar actividad'),
+    hideSide?'panel-right-open':'panel-right-close',hideSide);
+  moveCursor(ui.seek??now());
+}
 function liveView() {
   const online=cams().filter(c=>c.status==='online').length;
   const single=ui.mode==='single';
@@ -80,14 +100,17 @@ function liveView() {
       ${single ? cameraSelect('singleCam',ui.primary,false):''}
       <div class="segment">${layouts.map(([mode,sym,title])=>btn('layout:'+mode,title,sym,ui.mode===mode?'picked':'')).join('')}</div>
       ${layoutTools()}
-      ${btn('wall',ui.wall?t('Exit expanded view','Salir de vista ampliada'):t('Expand view','Ampliar vista'),ui.wall?'minimize':'maximize','btn square')}
-      ${!ui.wall?btn('hideSide',ui.hideSide?t('Show activity','Mostrar actividad'):t('Hide activity','Ocultar actividad'),ui.hideSide?'panel-right-open':'panel-right-close','btn square sideToggle')+addCam():''}
+      <div class="panelSwitch">
+        ${btn('wall','','','btn square')}
+        ${btn('hideSide','','','btn square sideToggle')}
+      </div>${addCam()}
     </div>`:''}</div>
-    ${!cams().length?welcome():`<div class="console ${ui.hideSide||ui.wall?'noSide':''}">
+    ${!cams().length?welcome():`<div class="console">
        <div class="monitor"><div id="grid"></div><section id="timeline" class="card"></section></div>
        <aside><section id="activity" class="card"></section><section id="health" class="card"></section></aside>
     </div>`}`;
   if(!cams().length)return;
+  setViewerPanels(ui.wall,ui.hideSide);
   if(single) $('#singleCam').onchange=e=>{ui.primary=e.target.value;ui.sound='';drawGrid();updateTimeline();};
   bindCameraPager();
   drawGrid(); renderActivity(); renderHealth(); timelineControls(); updateTimeline();
@@ -106,18 +129,22 @@ function drawGrid() {
       <button class="feedAction" aria-label="${t('View','Ver')} ${camName(c)}" data-do="zoom:${c.id}"></button>
       <div class="media"></div>
       <div class="overlay" aria-hidden="true"></div>
+      <div class="feedDock">
       <div class="feedTop">
-        <span class="rec">${ui.seek===null?rec:icon('history',13)+'<time>'+timeOf(ui.seek,true)+'</time>'}</span>
         ${qualityControl(c)}
         ${btn('more:'+c.id,t('Camera options','Opciones de cámara'),'ellipsis','glass','',19)}
       </div>
       <div class="feedBottom">
-        <div class="feedName">${camName(c)}</div>
+        <div class="feedCaption">
+          <div class="feedName">${camName(c)}</div>
+          <span class="rec">${ui.seek===null?rec:icon('history',13)+'<time>'+timeOf(ui.seek,true)+'</time>'}</span>
+        </div>
         <div class="row feedTools">
           ${btn('sound:'+c.id,t('Audio','Audio'),ui.sound===c.id?'volume-2':'volume-x')}
           ${btn('snapshot:'+c.id,t('Save snapshot','Guardar captura'),'camera')}
           ${btn('enlarge:'+c.id,t('Enlarge','Ampliar'),'maximize')}
         </div>
+      </div>
       </div></article>`;
   }).join('');
   $$('.feed',grid).forEach((tile,i)=>{
@@ -843,7 +870,7 @@ function fromLive(seconds,play=!!ui.sound){
   }
   return goTo(when,play);
 }
-const spanLabel=()=>ui.span<hour?ui.span/60000+'m':ui.span/hour+'h';
+const spanLabel=(span=ui.span)=>span<hour?span/60000+'m':span/hour+'h';
 function timelineControls() {
   const live=ui.seek===null;
   const selected=ui.seek??now();
@@ -861,10 +888,15 @@ function timelineControls() {
       ${btn('speed',t('Playback speed','Velocidad'),'','speed',ui.speed+'×'+icon('chevron-down',13))}
     </div>
     <div class="row scale">
-      <div class="row range">${btn('scale:-1',t('Zoom out','Alejar'),'minus','icon','',14)}${spanLabel()}${btn('scale:1',t('Zoom in','Acercar'),'plus','icon','',14)}</div>
+      <div class="row range">${btn('scale:-1',t('Zoom out','Alejar'),'minus','icon','',14)}${btn('timeRange',t('Timeline range','Intervalo de tiempo'),'','timeRange',spanLabel())}${btn('scale:1',t('Zoom in','Acercar'),'plus','icon','',14)}</div>
       ${btn('live',t('Return to live','Volver al directo'),'','liveBtn'+(live?' on':''),dot('')+t('Live','En vivo'))}
     </div>
-  </div><div class="chart"><div class="legends"></div><div class="ruler" tabindex="0" role="slider" aria-label="${t('Recording timeline','Línea de tiempo')}" aria-valuemin="0" aria-valuemax="100"></div></div>`;
+  </div><div class="chart"><div class="legends"></div><div class="ruler" tabindex="0" role="slider" aria-label="${t('Recording timeline','Línea de tiempo')}" aria-valuemin="0" aria-valuemax="100"></div></div>
+  ${visible().length<=2?`<div class="reviewBar">
+    <span class="recordKey">${t('Recording','Grabación')}</span>
+    <span class="motionKey">${t('Motion','Movimiento')}</span>
+    ${btn('timelineExport',t('Export clip','Exportar clip'),'download','link',t('Export clip','Exportar clip'),15)}
+  </div>`:''}`;
   $('#playDate').onchange=e=>{
     if(!e.target.value)return;
     const current=ui.seek??now();
@@ -872,7 +904,7 @@ function timelineControls() {
     if(!Number.isFinite(when))return toast(t('Choose a valid recorder time.','Elige una hora válida del grabador.'));
     goTo(Math.min(now()-1000,when));
   };
-  $$('.range button').forEach((el,i)=>el.disabled=ui.span===(i?spans[0]:day));
+  $$('.range [data-do^="scale:"]').forEach((el,i)=>el.disabled=ui.span===(i?spans[0]:day));
   for(const control of $$('[data-do="hour:1"],[data-do="skip:10"]'))control.disabled=live;
   const ruler=$('.ruler');
   let markedTime=null, initialX;

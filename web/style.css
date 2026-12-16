@@ -263,7 +263,7 @@ option{background:var(--control)}
  .icon:hover,.menuItem:hover,.event:hover,.system:hover,.segment button:hover,.feedTools button:hover,.viewAll:hover{background:#ffffff0a}
  .icon:hover,nav button:hover,.language:hover,.link:hover,.viewAll:hover{color:white}
  .feedTools button:hover,.glass:hover{background:#080b1299}
- .btn:hover,.range button:hover{background:#2c3340}
+ .btn:hover,.range button:hover{background:var(--hover);color:var(--text)}
  .btn.primary:hover{background:#518cff}
 }
 @media(max-height:815px) and (min-width:981px){

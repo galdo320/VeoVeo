@@ -6,7 +6,7 @@ const canSaveRecovery=()=>!demo&&authenticated&&state?.recovery_available===true
 let recoverySkipped=false;
 
 function recoveryReminder(){
-  if(!canSaveRecovery()||state.recovery_saved!==false||recoverySkipped||ui.wall)return '';
+  if(!canSaveRecovery()||state.recovery_saved!==false||recoverySkipped)return '';
   return `<section id="recoveryReminder" aria-labelledby="recoveryTitle">
     ${icon('shield-check',24)}
     <div><strong id="recoveryTitle">${t('Save your recovery file','Guarda tu archivo de recuperación')}</strong>
