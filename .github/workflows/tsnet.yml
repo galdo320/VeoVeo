@@ -1,8 +1,8 @@
 name: Verified tsnet component
 
 on:
-  schedule:
-    - cron: '23 4 * * *'
+  # The daily trigger runs in a private scheduler. Keep the public
+  # workflow on main for the signing identity trusted by recorders.
   workflow_dispatch:
   push:
     branches: [main]
