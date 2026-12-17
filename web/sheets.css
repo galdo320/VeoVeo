@@ -209,7 +209,20 @@
   padding-block: 9px;
   text-align: center;
 }
-#remoteAccess input { font-variant-numeric: tabular-nums; -webkit-user-select: all; user-select: all }
+#remoteAccess input[readonly] { font-variant-numeric: tabular-nums; -webkit-user-select: all; user-select: all }
+#remoteAccess .remoteHelp summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--blue);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 550;
+}
+#remoteAccess summary::-webkit-details-marker { display: none }
+#remoteAccess details[open] summary svg { transform: rotate(180deg) }
+#remoteAccess .remoteHelp p+p { margin-top: 7px }
 #remoteAccess .remoteGuide {
   display: grid;
   gap: 7px;
@@ -218,6 +231,14 @@
   border-radius: 14px;
 }
 #remoteAccess .remoteGuide strong { font-size: 14px }
+#remoteAccess .remoteUpdates .row:first-child { flex-wrap: wrap; gap: 4px 10px }
+#remoteAccess .remoteUpdates small { color: var(--low); font-size: 12px; font-variant-numeric: tabular-nums }
+#remoteAccess .remoteUpdates label { min-height: 44px; cursor: pointer; border-block: 1px solid var(--line) }
+#remoteAccess .remoteUpdates input:disabled { opacity: .6; cursor: default }
+#remoteAccess .remoteProgress { color: var(--blue); font-size: 13px; font-weight: 550; line-height: 1.4 }
+#remoteAccess .remoteUpdates[data-phase=current] .remoteProgress { color: var(--green) }
+#remoteAccess .remoteUpdates:is([data-phase=error],[data-phase=rollback]) .remoteProgress { color: var(--danger) }
+#remoteAccess .remoteStop { gap: 8px }
 #remoteAccess .link { align-self: center; margin: -6px 0 -8px }
 #diagnostics .adviceItem {
   --tone: var(--blue);

@@ -30,6 +30,51 @@ def gh(*args):
     return subprocess.check_output(['gh', *args])
 
 
+def inventory():
+    # Never interpret an API error as an absent feed. Include drafts from
+    # interrupted first publications, and paginate both releases and assets.
+    result = gh('api', '--paginate', f'repos/{REPO}/releases?per_page=100',
+                '--jq', f'.[] | select(.tag_name == "{TAG}") | [.id, .draft, .prerelease]').strip()
+    if not result:
+        return None, {}
+    release_id, draft, preview = json.loads(result)
+    if not preview:
+        raise ValueError('Expected a dedicated component prerelease')
+    pages = json.loads(gh('api', '--paginate', '--slurp',
+                          f'repos/{REPO}/releases/{release_id}/assets?per_page=100'))
+    assets = {}
+    for page in pages:
+        for row in page:
+            # GitHub can leave an empty starter after an interrupted upload.
+            if row['state'] == 'uploaded' and row['size'] > 0:
+                assets[row['name']] = True
+            elif row['state'] == 'starter' and row['size'] == 0:
+                assets[row['name']] = False
+            else:
+                raise ValueError('Unexpected release asset state')
+    return draft, assets
+
+
+def download(name):
+    return gh('release', 'download', TAG, '-R', REPO, '-p', name, '-O', '-')
+
+
+def published(version, assets):
+    # Recheck at publication too. An old rerun cannot roll back the channel,
+    # even during the short gap left by a failed --clobber of channel.json.
+    for name, uploaded in assets.items():
+        match = re.fullmatch(r'VeoVeo-Tailscale-([0-9.]+)-(?:linux-amd64\.gz|Notices\.txt)', name)
+        if uploaded and match and stable(match[1]) > stable(version):
+            raise ValueError('A newer component has already been uploaded')
+    if not assets.get(FEED):
+        return None
+    obj = json.loads(download(FEED))
+    current = json.loads(base64.b64decode(obj['manifest'], validate=True))
+    if stable(current['version']) > stable(version):
+        raise ValueError('Refusing to roll back the component feed')
+    return current
+
+
 def check():
     release = json.loads(gh('api', 'repos/tailscale/tailscale/releases/latest'))
     if release['draft'] or release['prerelease'] or not release['tag_name'].startswith('v'):
@@ -38,13 +83,12 @@ def check():
     baseline = re.search(r'^require tailscale.com v([\d.]+)$', Path('remote/go.mod').read_text(), re.M)[1]
     if stable(version) < stable(baseline):
         raise ValueError('Unexpected upstream rollback')
-    tags = json.loads(gh('release', 'list', '-R', REPO, '--limit', '200', '--json', 'tagName'))
-    if any(row['tagName'] == TAG for row in tags):
-        raw = gh('release', 'download', TAG, '-R', REPO, '-p', FEED, '-O', '-')
-        current = json.loads(base64.b64decode(json.loads(raw)['manifest'], validate=True))['version']
-        if stable(version) <= stable(current):
-            print('Already published', current)
-            return
+    draft, assets = inventory()
+    current = published(version, assets)
+    if (not draft and current and current['version'] == version
+            and assets.get(files(version)[0].name) and assets.get(notice_name(version))):
+        print('Already published', version)
+        return
     with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
         print('version=' + version, file=out)
     print('Testing Tailscale', version)
@@ -54,6 +98,10 @@ def files(version):
     stable(version)
     return (CANDIDATE / f'VeoVeo-Tailscale-{version}-linux-amd64.gz',
             CANDIDATE / 'VeoVeo-Tailscale-Notices.txt')
+
+
+def notice_name(version):
+    return f'VeoVeo-Tailscale-{version}-Notices.txt'
 
 
 def manifest(version):
@@ -75,25 +123,40 @@ def manifest(version):
 
 def publish(version):
     binary, notices = files(version)
-    license_file = notices.with_name('VeoVeo-Tailscale-' + version + '-Notices.txt')
-    notices.rename(license_file)
+    draft, assets = inventory()
+    current = published(version, assets)
+    signed = json.loads(MANIFEST.read_bytes())
+    if (signed['version'] != version or signed['packed'] != sha256(binary.read_bytes()).hexdigest()
+            or signed['notices'] != sha256(notices.read_bytes()).hexdigest()):
+        raise ValueError('Candidate changed after signing')
+    same = current and current['version'] == version
+    if same and any(signed[k] != current[k] for k in ('packed', 'sha256', 'notices')):
+        raise ValueError('Published version has different digests')
+    license_file = Path(notice_name(version))
+    license_file.write_bytes(notices.read_bytes())
     payload = {k: base64.b64encode(p.read_bytes()).decode('ascii')
                for k, p in [('manifest', MANIFEST), ('bundle', BUNDLE)]}
     Path(FEED).write_text(json.dumps(payload) + '\n')
     # Upload both immutable payloads before making the new pointer visible.
-    tags = json.loads(gh('release', 'list', '-R', REPO, '--limit', '200', '--json', 'tagName'))
-    if not any(row['tagName'] == TAG for row in tags):
+    if draft is None:
         gh('release', 'create', TAG, '-R', REPO, '--target', os.environ['GITHUB_SHA'],
            '--prerelease', '--latest=false', '--title', 'VeoVeo · Automatic Tailscale component feed',
            '--notes', 'Machine downloads for enabled VeoVeo recorders. For a new installation, '
-           'use the [Synology installer](https://github.com/galdo320/VeoVeo#readme).',
-           str(binary), str(license_file), FEED)
-    else:
-        gh('release', 'upload', TAG, '-R', REPO, '--clobber', str(binary), str(license_file))
-        gh('release', 'upload', TAG, '-R', REPO, '--clobber', FEED)
-    for path in (binary, license_file, Path(FEED)):
-        if gh('release', 'download', TAG, '-R', REPO, '-p', path.name, '-O', '-') != path.read_bytes():
-            raise ValueError('Public download differs')
+           'use the [Synology installer](https://github.com/galdo320/VeoVeo#readme).')
+    for path in (binary, license_file):
+        if not assets.get(path.name):
+            # Only empty, never-published starter assets may be replaced.
+            flags = ['--clobber'] if path.name in assets else []
+            gh('release', 'upload', TAG, '-R', REPO, *flags, str(path))
+        if download(path.name) != path.read_bytes():
+            raise ValueError('Immutable component differs')
+    if not same:
+        flags = ['--clobber'] if FEED in assets else []
+        gh('release', 'upload', TAG, '-R', REPO, *flags, FEED)
+        if download(FEED) != Path(FEED).read_bytes():
+            raise ValueError('Published feed differs')
+    if draft:
+        gh('release', 'edit', TAG, '-R', REPO, '--draft=false', '--latest=false')
     print('Verified the public component', version)
 
 

@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse
 from . import common as C, first_run, tailnet
 from . import protection, storage, onboarding, update_client, monitor, bookmarks, record_health, preview, realtime
 
-VERSION = '0.8.13'
+VERSION = '0.8.14'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
 _account_lock = threading.RLock()

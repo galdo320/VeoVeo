@@ -1,6 +1,6 @@
 # Install VeoVeo on Synology
 
-**[Download VeoVeo-0.8.13-0016-x86_64.spk](https://github.com/galdo320/VeoVeo/releases/download/v0.8.13/VeoVeo-0.8.13-0016-x86_64.spk)** · Preview for first installations
+**[Download VeoVeo-0.8.14-0017-x86_64.spk](https://github.com/galdo320/VeoVeo/releases/download/v0.8.14/VeoVeo-0.8.14-0017-x86_64.spk)** · Preview for first installations
 
 **Already recording?** Keep your current installation and use the [dashboard updater](UPDATES.md) for compatible 0.8 releases. This SPK starts a new recorder and cannot import an existing project. See the [0.7 migration guide](MIGRATION.md) for older systems.
 
@@ -13,7 +13,7 @@
 
 ## Install
 
-1. Download the SPK above and keep it intact. To check it, download [Verify-VeoVeo.html](https://github.com/galdo320/VeoVeo/releases/download/v0.8.13/Verify-VeoVeo.html), open it on your computer and select the SPK. The verifier runs offline. Look for **Signature verified**. The signature identifies the VeoVeo publisher. DSM checks third-party packages separately. If verification fails or DSM rejects the file, stop and keep your trust settings unchanged.
+1. Download the SPK above and keep it intact. To check it, download [Verify-VeoVeo.html](https://github.com/galdo320/VeoVeo/releases/download/v0.8.14/Verify-VeoVeo.html), open it on your computer and select the SPK. The verifier runs offline. Look for **Signature verified**. The signature identifies the VeoVeo publisher. DSM checks third-party packages separately. If verification fails or DSM rejects the file, stop and keep your trust settings unchanged.
 2. In DSM, select **Package Center → Manual Install → Browse**, choose the SPK and continue. Review the third-party notice and select a volume if prompted.
 3. Under **Create your VeoVeo administrator**, choose a username with 3–32 ASCII letters, digits, dots, underscores or hyphens. Start with a letter or digit. Choose a separate password of 12–128 characters without leading or trailing spaces. Confirm it.
 4. Leave **NAS IPv4 address** blank for automatic setup. If several private addresses are active, enter the private address you use for DSM. Keep **Run after installation** enabled and finish.
@@ -29,11 +29,13 @@ Leave **Settings → Live video on this device → Automatic · WebRTC first** s
 
 ## Optional remote access on iPhone
 
-Remote access starts off. The SPK handles local viewing and recording without Tailscale. A compatible older SPK can receive this feature through a signed dashboard update to **0.8.13**. The version in VeoVeo Settings can differ from the package version shown in DSM.
+Remote access starts off. The SPK handles local viewing and recording without Tailscale. If you already have a compatible SPK, install **0.8.14** from the dashboard for automatic updates to the remote component. This initial app update restarts recorder services briefly. The version in VeoVeo Settings can differ from the package version shown in DSM.
 
 1. Install [Tailscale for iOS](https://tailscale.com/docs/install/ios) and connect the iPhone to your private network.
 2. On the recorder's LAN, sign in to VeoVeo as administrator. Choose **Settings → Remote access → Enable Tailscale**. The recorder needs internet access to download and verify the component from GitHub. Choose **Sign in to Tailscale** and authorize the new **veoveo** device on the same network.
 3. Choose **Copy address**. Open this address in Safari while connected to Tailscale and sign in to VeoVeo. The address belongs to VeoVeo. Any Tailscale package already installed on your NAS keeps its own address and settings.
+
+Once you have enabled remote access, **Automatic updates** is on by default under **Settings → Remote access → Tailscale updates**. VeoVeo checks every 24 hours and waits for two minutes without remote traffic before installing a verified stable component. Only the remote component restarts. Recording continues. [Component update guide](UPDATES.md#optional-tailscale-component)
 
 The private network needs TCP 8099 for the dashboard and UDP 8189 for WebRTC. Keep router port forwarding off. See the [iPhone guide](TAILSCALE.md) for four-camera playback, sound, troubleshooting and disabling access.
 
@@ -50,12 +52,11 @@ Use **Settings → Updates → Check for updates** for compatible signed applica
 
 DSM displays **VeoVeo** under package ID `VeoVeoNVR`. Data lives under `/var/packages/VeoVeoNVR/var/recorder`. If setup reports existing data or a port conflict, cancel and keep files and services intact. Check port mappings in **Container Manager → Container**, including stopped containers. For startup errors, review **Container Manager → Project → veoveo-nvr** logs.
 
-
 ## Verify the download independently
 
-The release includes the SPK, a detached RSA signature, the publisher's public key and SHA-256 checksums. The [offline verifier](https://github.com/galdo320/VeoVeo/releases/download/v0.8.13/Verify-VeoVeo.html) includes instructions for an optional OpenSSL check.
+The release includes the SPK, a detached RSA signature, the publisher's public key and SHA-256 checksums. The [offline verifier](https://github.com/galdo320/VeoVeo/releases/download/v0.8.14/Verify-VeoVeo.html) includes instructions for an optional OpenSSL check.
 
-- SPK SHA-256 `2f716272496048b1bf4f81c295776d33dbb3f30bae2c4a32c10b32329f11fb29`
+- SPK SHA-256 `c0c1190080837e910ab1ff201c1d4f30a4ae12d777a28440c9fc4b9cac718469`
 - Public key file SHA-256 `cba60f9dbf626463dd968e754eaaa20691e325cf6bab7219b836c2c65e4a17c5`
 
-The optional [third-party archive](https://github.com/galdo320/VeoVeo/releases/download/v0.8.13/VeoVeo-Synology-Sources-0.8.13.tar) contains Debian source packages, CPython, NumPy, MediaMTX, hls.js and notices. See the included README and manifests for build references, versions and upstream links.
+The optional [third-party archive](https://github.com/galdo320/VeoVeo/releases/download/v0.8.14/VeoVeo-Synology-Sources-0.8.14.tar) contains Debian source packages, CPython, NumPy, MediaMTX, hls.js and notices. See the included README and manifests for build references, versions and upstream links.

@@ -1,6 +1,6 @@
 # Updating VeoVeo
 
-## On the recorder
+## Update the VeoVeo application
 
 These steps apply to compatible 0.8 installations, including the [Synology SPK](SYNOLOGY-PACKAGE.md). Leave the installed DSM package in place. The dashboard updates the application separately from the DSM package build number.
 
@@ -8,19 +8,26 @@ These steps apply to compatible 0.8 installations, including the [Synology SPK](
 2. Review the version. Allow a brief pause in recording while services restart. Choose **Install** and confirm **Install now** when you are ready.
 3. Reopen the dashboard if needed. Verify the version, camera status and a new recording. After a successful install, **Return to** offers the previous compatible version.
 
-The panel never asks for a DSM or GitHub password. Compatible updates require outbound HTTPS from the updater to GitHub. They require neither an SSH session nor a manual package upload. Checking for an update does not install it. An operator must confirm installation.
+The panel never asks for a DSM or GitHub password. Compatible updates require outbound HTTPS from the updater to GitHub. They require neither an SSH session nor a manual package upload. The administrator confirms each application update. The [optional Tailscale component](#optional-tailscale-component) has its own automatic updates.
 
 The 0.8 preview uses runtime **2**. Application updates cover the dashboard and compatible worker code. The base image, updater, supervisor, Docker configuration and media services belong to the installation kit. A new runtime requires a new kit. See [the 0.7 migration procedure](MIGRATION.md).
 
 ## Optional Tailscale component
 
-On a compatible x86-64 Synology SPK, updating to **0.8.13** adds **Settings → Remote access**. Installing this update alone leaves remote access off. To opt in, follow the [iPhone guide](TAILSCALE.md) on the recorder's LAN. The recorder joins your private network as a separate device. The NAS Tailscale package, if installed, keeps its own settings and update cycle.
+On a compatible x86-64 Synology SPK, **0.8.14** adds automatic updates to the remote access feature introduced in 0.8.13. Installing the app update does not enable remote access. To opt in, follow the [iPhone guide](TAILSCALE.md) on the recorder's LAN. The recorder joins your private network as a separate device. The NAS Tailscale package, if installed, keeps its own settings and update cycle.
 
-VeoVeo maintains this integration independently using Tailscale's official [tsnet Go library](https://tailscale.com/docs/features/tsnet). The [module manifest](../remote/go.mod) pins version 1.106.7. Use of the library does not imply endorsement by Tailscale.
+Sign in as administrator on the local network and open **Settings → Remote access → Tailscale updates** to view the installed tsnet version, last check and status.
 
-The signed VeoVeo app pins SHA-256 digests for both the compressed download and the extracted component. On first use, the recorder automatically downloads the component from GitHub and checks both digests before launch. A matching local copy can be reused. Component changes are delivered through signed VeoVeo releases. If verification fails, keep the recorder local and check for a compatible update.
+- **Automatic updates** is on by default. While remote access is active, VeoVeo checks every 24 hours for a newer compatible component using a stable tsnet release. The dashboard can stay closed.
+- **Check for updates** starts a check immediately. With automatic updates off, you can check availability without installing anything. Turn the switch back on to allow installation.
+- **Waiting for remote viewers** means VeoVeo needs two minutes without remote requests or media traffic. Close any remote viewing tabs if you want the update to proceed. A constantly active remote viewer can postpone installation.
+- **Installing** restarts only the remote component. Local live video and recording continue. VeoVeo retains its Tailscale device identity. If startup fails, VeoVeo restores the previous component.
 
-## What the recorder checks
+VeoVeo maintains the component independently using Tailscale's official [tsnet Go library](https://tailscale.com/docs/features/tsnet). The [module manifest](../remote/go.mod) identifies the starting version. The signed application pins SHA-256 digests for the initial component and the verification utility. Later updates come from a separate GitHub release tagged `tsnet-stable-1`. GitHub labels that feed as a prerelease to keep it separate from VeoVeo app releases. Only newer, compatible stable versions of tsnet qualify.
+
+The recorder checks the verification utility against its pinned digest, verifies the Sigstore signature on update metadata from the [VeoVeo workflow](../.github/workflows/tsnet.yml) on `main`, and compares the component digests with the signed values. A failed check leaves the working version in place. If updates stop arriving, check the recorder's internet connection, the workflow and application compatibility. A future tsnet version may require changes to VeoVeo before it can pass the release checks.
+
+## What the recorder checks for an application update
 
 The preview channel reads recent public [GitHub releases](https://docs.github.com/en/rest/releases/releases) from `galdo320/VeoVeo`. It accepts numeric tags from v0.8.0 onward, including prereleases. The stable channel uses the latest stable release. Drafts are ignored. A newer version can be installed only after all five current application workers report ready.
 
@@ -47,10 +54,12 @@ The second command is for a publisher with an external RSA signing key. A fork m
 
 | File | Purpose |
 | --- | --- |
-| `VeoVeo-App-0.8.13.zip` | Application code for the dashboard updater |
-| `VeoVeo-App-0.8.13.zip.sig` | Detached signature over the exact ZIP bytes |
-| `VeoVeo-App-0.8.13.pub.pem` | Public verification key |
+| `VeoVeo-App-0.8.14.zip` | Application code for the dashboard updater |
+| `VeoVeo-App-0.8.14.zip.sig` | Detached signature over the exact ZIP bytes |
+| `VeoVeo-App-0.8.14.pub.pem` | Public verification key |
 
 The separate platform ZIPs are first-install kits. The app signature covers the app ZIP only. Compare the kit's SHA-256 digest with the release checksums to catch damaged or incomplete downloads.
 
-For remote access, publish `VeoVeo-Tailscale-0.8.13-linux-amd64.gz` and `VeoVeo-Tailscale-Notices.txt` with the same release. The [build script](../remote/build.sh) produces the compressed Linux binary. Confirm that both SHA-256 digests match the [values pinned by the app](../nvr/tailnet.py) before signing the app ZIP. Users do not need to install either file manually.
+For remote access, publish `VeoVeo-Tailscale-0.8.14-linux-amd64.gz`, `VeoVeo-Tailscale-Notices.txt`, `VeoVeo-TSVerify-0.8.14-linux-amd64.gz` and `VeoVeo-TSVerify-Notices.txt` with the application release. The [build script](../remote/build.sh) produces the compressed Linux component. Confirm that the archive, executable and verifier SHA-256 digests match the values pinned by the app before signing the app ZIP. Users do not need to install these files manually.
+
+The [scheduled workflow](../.github/workflows/tsnet.yml) builds and tests component updates separately. It uses keyless Sigstore signing and needs no copy of the application publisher's private key. Protect the workflow and the `main` branch. GitHub [disables scheduled workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule) after 60 days without activity in a public repository. If that happens, a maintainer must re-enable the workflow in Actions.

@@ -1,8 +1,20 @@
 # VeoVeo preview validation
 
+## 0.8.14 Automatic tsnet updates on Synology
+
+The [first signed channel build](https://github.com/galdo320/VeoVeo/actions/runs/49933953125) published Tailscale 1.106.7. Local verification accepted the published manifest and rejected a modified copy. A separate two-node lab test with WebKit, four synthetic 2688 × 1520 H.264 feeds and Opus audio kept all four recorders running. The remote helper declined all 20 restart requests during active viewing.
+
+The [recording continuity test](../testlab/test_ts_continuity.py) used a real FFmpeg process with synthetic media and simulated remote component releases. The same writer produced ten consecutive playable H.264/AAC files across a successful change and a failed change with rollback. This test does not measure a future Tailscale release on physical DSM.
+
+Build 0017 is the first-install SPK. Existing compatible recorders can [update the app](UPDATES.md) from the dashboard. Installing the app restarts the recording services briefly. Subsequent updates to the optional Tailscale component affect only the remote process.
+
+The [browser test](../testlab/browser_tailscale.py) passed in WebKit with touch controls and in Chromium using simulated responses. It covered English and Spanish layouts at widths from 320 to 1366 pixels, explicit opt-in, local administrator access, the default automatic switch, checking with updates paused, waiting for remote activity to stop, installing, the version change, rollback and error messages. Remote sessions exposed no controls or enrollment links. This test simulates the service and exercises the interface. It does not establish recording continuity during a real component update.
+
+For an independent check on a test recorder, open **Settings → Remote access** locally, note the displayed tsnet version and keep a remote viewer active while a verified newer component is pending. Confirm the version stays unchanged until remote traffic stops for two minutes. Check the new version, reconnect remotely, then play a recording spanning the change and check file continuity under **… → Diagnostics → Check recording**. A full app update follows a different restart path.
+
 ## 0.8.13 Remote access on Synology
 
-This preview adds [opt-in Tailscale access](TAILSCALE.md) to compatible x86-64 Synology SPK installations. Build 0016 is the first-install package. The results below describe an isolated local test. A fresh installation of this build on physical DSM, a physical iPhone and a connection over the public internet were outside that test.
+The 0.8.13 preview added [opt-in Tailscale access](TAILSCALE.md) to compatible x86-64 Synology SPK installations. Build 0016 was the first-install package for that release. The results below describe an isolated local test. A fresh installation of this build on physical DSM, a physical iPhone and a connection over the public internet were outside that test.
 
 The lab ran two independent Go `tsnet` nodes with the release build tags, local Tailscale `testcontrol` coordination and local STUN and DERP services. Playwright ran WebKit with its iPhone 14 Pro profile. The harness checked that VeoVeo offered the recorder's private address and UDP 8189 for each WebRTC connection, then bridged the browser's loopback traffic into the viewer node. The test used no personal tailnet or external identity provider.
 

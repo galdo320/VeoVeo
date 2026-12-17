@@ -21,12 +21,14 @@ import time
 import urllib.request
 from urllib.parse import urlsplit
 
+from . import ts_updates
+
 
 ROOT = Path('/private/tailscale')
-ASSET = ('https://github.com/galdo320/VeoVeo/releases/download/v0.8.13/'
-         'VeoVeo-Tailscale-0.8.13-linux-amd64.gz')
-PACKED_SHA256 = 'a10c6d3f6a65e013c781e28872d090a7868bd7dc351c4644c62d80c5b28625ec'
-SHA256 = '69424155bce9ed9e6f8dd4b1fa4f28d10bf9356c1c34afcce682246491cc6fbc'
+ASSET = ('https://github.com/galdo320/VeoVeo/releases/download/v0.8.14/'
+         'VeoVeo-Tailscale-0.8.14-linux-amd64.gz')
+PACKED_SHA256 = '638950a5cd37af7ee18d29a4bca46dfbac5c4bf58014a73adb3be2f0a80b10f8'
+SHA256 = 'af14373d0e7d43c0885f5a481e4085fc0065ed23fbf902d51039578dbe3e7dc0'
 MAX_BINARY = 48 * 1024 * 1024
 
 
@@ -48,10 +50,9 @@ class Redirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def download():
+def download(url=ASSET, limit=16 << 20):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), Redirect())
-    limit = 16 * 1024 * 1024
-    with opener.open(ASSET, timeout=25) as response:
+    with opener.open(url, timeout=25) as response:
         data = response.read(limit + 1)
         if response.status != 200 or not 0 < len(data) <= limit:
             raise OSError('Invalid download')
@@ -68,7 +69,7 @@ def private(path, mode):
     return True
 
 
-def verified(path):
+def verified(path, expected=None):
     if not private(path, stat.S_IFREG | 0o500):
         return False
     with path.open('rb') as f:
@@ -79,11 +80,11 @@ def verified(path):
             if size > MAX_BINARY:
                 return False
             digest.update(chunk)
-        return digest.hexdigest() == SHA256
+        return digest.hexdigest() == (expected or SHA256)
 
 
-def install(path, data):
-    if hashlib.sha256(data).hexdigest() != PACKED_SHA256:
+def install(path, data, packed=None, expected=None):
+    if hashlib.sha256(data).hexdigest() != (packed or PACKED_SHA256):
         raise ValueError('Invalid archive')
     temp = None
     try:
@@ -97,7 +98,7 @@ def install(path, data):
             out.flush()
             os.fchmod(out.fileno(), 0o500)
             os.fsync(out.fileno())
-        if not verified(temp):
+        if not verified(temp, expected):
             raise ValueError('Invalid component')
         os.replace(temp, path)
     finally:
@@ -115,7 +116,7 @@ def event(line):
     elif state == 'login':
         if re.fullmatch(r'https://login\.tailscale\.com/a/[A-Za-z0-9_-]{1,256}', msg['url']):
             return dict(state=state, url=msg['url'])
-    elif state in ('offline', 'starting', 'approval'):
+    elif state in ('offline', 'starting', 'approval', 'busy', 'drained'):
         return dict(state=state)
     raise ValueError('Invalid state')
 
@@ -126,6 +127,7 @@ class Node:
         self.flag = root / 'enabled'
         self.lock = threading.RLock()
         self.process = self.stop = None
+        self.updates = None
         self.started = 0
         self.info = dict(state='off')
 
@@ -135,8 +137,11 @@ class Node:
             if info['state'] == 'starting' and time.monotonic() - self.started > 60:
                 # Leave the node alive so a network recovery still takes effect.
                 info = dict(state='offline')
+            if self.updates and self.updates.trial and info['state'] in ('approval', 'login'):
+                info = dict(state='starting')
             return dict(ok=True, supported=supported(), enabled=self.stop is not None,
-                        ip='', url='', error='', library='1.106.7') | info
+                        ip='', url='', error='', library=self.updates.library if self.updates else ts_updates.BASE,
+                        update=self.updates.status() if self.updates else None) | info
 
     def resume(self):
         if not supported():
@@ -151,6 +156,8 @@ class Node:
         with self.lock:
             if self.stop:
                 self.stop.set()
+                self.updates.wake.set()
+                self.updates = None
                 self.stop = None
             if self.process:
                 self.terminate(self.process)
@@ -159,7 +166,10 @@ class Node:
 
     @staticmethod
     def terminate(proc):
-        proc.stdin.close()
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
         try:
             proc.wait(timeout=3)
         except subprocess.TimeoutExpired:
@@ -167,6 +177,15 @@ class Node:
             proc.wait()
 
     def action(self, action):
+        if supported() and action in ('auto_off', 'auto_on', 'check'):
+            with self.lock:
+                if not self.updates:
+                    raise ValueError('Remote access is disabled')
+                try:
+                    self.updates.configure(action)
+                except OSError:
+                    self.updates.phase = 'error'
+                return self.status()
         if not supported() or action not in ('enable', 'disable', 'retry'):
             raise ValueError('Unsupported action')
         with self.lock:
@@ -185,19 +204,31 @@ class Node:
                     self.started = time.monotonic()
                     self.info = dict(state='starting')
                     self.stop = threading.Event()
-                    threading.Thread(target=self.worker, args=(self.stop,), daemon=True).start()
+                    self.updates = ts_updates.Manager(self, self.stop)
+                    threading.Thread(target=self.worker, args=(self.stop, self.updates), daemon=True).start()
             except (OSError, RuntimeError):
                 self.info = dict(state='error', error='start')
             return self.status()
 
-    def worker(self, stop):
-        path = self.root / 'client'
+    def worker(self, stop, updates):
+        updates.load()
+        if stop.is_set():
+            return
+        threading.Thread(target=updates.monitor, daemon=True).start()
         failures = 0
         while not stop.is_set():
             stage = 'verify'
             proc = None
+            handover = False
+            with self.lock:
+                chosen = updates.selected()
+                testing = updates.trial is not None
+            path = chosen[0] if chosen else self.root / 'client'
             try:
-                if not verified(path):
+                if chosen:
+                    if not verified(path, chosen[1]['sha256']):
+                        raise ValueError('Component changed')
+                elif not verified(path):
                     with self.lock:
                         if stop.is_set():
                             return
@@ -214,6 +245,11 @@ class Node:
                 with self.lock:
                     if stop.is_set():
                         return
+                    if testing and updates.trial is not chosen:
+                        continue
+                    ts_updates.recover(self.root, updates.active)
+                    if testing:
+                        ts_updates.snapshot(self.root, chosen[1]['sha256'])
                     self.started = time.monotonic()
                     self.info = dict(state='starting')
                     proc = subprocess.Popen([str(path), '--state', str(self.root / 'state')],
@@ -227,6 +263,14 @@ class Node:
                     with self.lock:
                         if stop.is_set():
                             return
+                        if info['state'] in ('busy', 'drained'):
+                            if not updates.signal(info['state']):
+                                raise ValueError('Unexpected update response')
+                            if info['state'] == 'drained':
+                                self.info = dict(state='starting')
+                                handover = True
+                                break
+                            continue
                         if info['state'] == 'starting':
                             self.started = time.monotonic()
                         self.info = info
@@ -245,12 +289,23 @@ class Node:
             with self.lock:
                 if stop.is_set():
                     return
+                if handover:
+                    continue
+                if testing and chosen is not updates.active:
+                    if updates.trial:
+                        updates.reject()
+                    continue
+                if updates.draining:
+                    updates.signal('busy')
                 failures += 1
-                if failures >= 4 or stage == 'verify':
+                if stage == 'verify':
                     self.info = dict(state='error', error=stage)
                     return
-                self.info = dict(state='offline')
-            stop.wait(2 ** failures)
+                if failures >= 4:
+                    self.info = dict(state='error', error=stage)
+                else:
+                    self.info = dict(state='offline')
+            stop.wait(min(600, 2 ** min(10, failures)))
 
 
 node = Node(ROOT)

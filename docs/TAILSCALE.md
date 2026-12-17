@@ -1,18 +1,24 @@
 # Watch VeoVeo on your iPhone away from home
 
-VeoVeo 0.8.13 can join your private Tailscale network, also called a *tailnet*. Remote access is optional and starts off. **Use the private address shown by VeoVeo.** Even if your NAS already runs Tailscale, VeoVeo joins as a separate device with its own address.
+VeoVeo can join your private Tailscale network, also called a *tailnet*. Remote access is optional and starts off. **Use the private address shown by VeoVeo.** Even if your NAS already runs Tailscale, VeoVeo joins as a separate device with its own address.
 
 The dashboard and WebRTC media use this private connection. The recorder keeps pulling video from the cameras on its local network. There is no need to join each camera to Tailscale.
 
 ## Set up once on the local network
 
-1. Use the [Synology SPK](SYNOLOGY-PACKAGE.md) for **Linux x86-64** on an Intel or AMD NAS. If you already run a compatible SPK, keep it installed and [update the app from the dashboard](UPDATES.md) to 0.8.13 or later. ARM and manual installations are outside this preview.
+1. Use the [Synology SPK](SYNOLOGY-PACKAGE.md) for **Linux x86-64** on an Intel or AMD NAS. If you already run a compatible SPK, keep it installed and [update the app from the dashboard](UPDATES.md) to 0.8.14 or later. ARM and manual installations are outside this preview.
 2. [Install Tailscale on your iPhone](https://tailscale.com/docs/install/ios), sign in and connect. Remember which tailnet you selected.
 3. Open VeoVeo on the recorder's local network. Sign in as the VeoVeo administrator and select **Settings → Remote access → Enable Tailscale**. The recorder needs internet access to download and verify a component from GitHub automatically and connect to Tailscale.
 4. Choose **Sign in to Tailscale**. In the new tab, authorize the **veoveo** device on the same tailnet as your iPhone. Keep this sign-in link private. If you see **Waiting for approval**, ask your administrator to [approve the new device](https://tailscale.com/docs/features/access-control/device-management/device-approval).
 5. Return to **Remote access**. When it says **Remote access is on**, use **Copy address**. Save that address on your phone. It looks like `http://100.64.1.2:8099/`.
 
 You can leave the NAS Tailscale package as it is. No subnet router, terminal commands or router port forwarding are required. If your tailnet restricts access, your administrator must allow the iPhone to reach the **veoveo** device inside the tailnet on **TCP 8099** for the dashboard and **UDP 8189** for WebRTC. Keep both ports closed to the public internet.
+
+## Automatic updates for remote access
+
+Starting with **0.8.14**, once you enable remote access, VeoVeo checks daily for verified stable versions of its Tailscale component. **Automatic updates** is on by default. You can close the dashboard. The recorder waits for remote viewers to disconnect before it switches versions. Only the remote component restarts, so local viewing and recording continue. If the new component fails its startup checks, VeoVeo restores the previous version.
+
+To see the installed tsnet version and last check, open **Settings → Remote access → Tailscale updates** as the administrator on the recorder's local network. With **Automatic updates** off, **Check for updates** only checks availability. Turn automatic updates back on to install an available version when remote access is idle. [How component updates work](UPDATES.md#optional-tailscale-component)
 
 ## Verify four cameras and sound
 
@@ -36,4 +42,4 @@ On the local network, sign in as the VeoVeo administrator and choose **Settings 
 
 ## How this integration is maintained
 
-VeoVeo uses Tailscale's official [tsnet Go library](https://tailscale.com/docs/features/tsnet) at [version 1.106.7](../remote/go.mod). The VeoVeo project maintains the component independently through [signed application updates](UPDATES.md#optional-tailscale-component). Updating the NAS Tailscale package does not update VeoVeo's component. Use of the library does not imply endorsement by Tailscale.
+VeoVeo builds its own component with Tailscale's official [tsnet Go library](https://tailscale.com/docs/features/tsnet). The NAS and iPhone Tailscale clients have their own update schedules. The VeoVeo project maintains this integration independently. Use of the library does not imply endorsement by Tailscale.
