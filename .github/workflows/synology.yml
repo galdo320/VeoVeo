@@ -42,4 +42,6 @@ jobs:
       - name: Test enrollment, readiness and restart with the bundled images
         env:
           VEO_CI_RUNNER: ${{ runner.environment }}
-        run: bash testlab/spk_smoke.sh "$SPK_FILE"
+        run: |
+          python3 -IB tools/privacy_guard.py assets "$SPK_FILE"
+          bash testlab/spk_smoke.sh "$SPK_FILE"

@@ -1,10 +1,12 @@
 """Prepare offline first-install kits and the demonstration from the same app."""
 from base64 import b64encode
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 from pathlib import Path
 import re
 import sys
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,8 +15,20 @@ OUT = ROOT / 'outputs'
 if __package__ in (None, ''):
     sys.path.insert(0, str(ROOT))
 from nvr.release_feed import api_version, allowed_file, BOOTSTRAP
+from tools.privacy_guard import check_assets
 
 VERSION = api_version((ROOT / 'nvr/api.py').read_bytes())
+
+
+@contextmanager
+def _checked_output(name):
+    """Only promote the exact bytes that passed inspection."""
+    OUT.mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=OUT) as directory:
+        path = Path(directory) / name
+        yield path
+        check_assets([path])
+        path.replace(OUT / name)
 
 
 def data_uri(path, mime):
@@ -38,7 +52,8 @@ def demo():
     page = re.sub(r'<script src="([^"]+)"></script>',lambda m:'<script>'+(WEB/m[1].split('?')[0]).read_text()+'</script>',page)
     licenses = '\n'.join((WEB/'vendor'/name).read_text() for name in ('lucide-LICENSE.txt','inter-LICENSE.txt'))
     page = page.replace('</html>', '<!--\n'+licenses.replace('--','—')+'\n-->\n</html>')
-    (OUT/'VeoVeo-Demo.html').write_text(page)
+    with _checked_output('VeoVeo-Demo.html') as path:
+        path.write_text(page)
 
 
 def synology_template():
@@ -83,7 +98,7 @@ def installer(platform):
     else:
         raise ValueError('Unknown platform')
     path = OUT/f'VeoVeo-{platform}-{VERSION}.zip'
-    with ZipFile(path, 'w') as archive:
+    with _checked_output(path.name) as temp, ZipFile(temp, 'w') as archive:
         def add(name, data):
             entry = ZipInfo('VeoVeo/'+name)
             entry.create_system = 3
@@ -110,7 +125,8 @@ def package():
     OUT.mkdir(exist_ok=True)
     files = [installer(p) for p in ('Mac','Windows','Synology')]
     wizard_path = OUT/'VeoVeo-Synology-Setup.html'
-    wizard_path.write_text(wizard())
+    with _checked_output(wizard_path.name) as temp:
+        temp.write_text(wizard())
     files += [wizard_path, OUT/'VeoVeo-Demo.html']
     for path in files:
         print(sha256(path.read_bytes()).hexdigest(), path.name)

@@ -39,6 +39,7 @@ class ReleaseFeed(unittest.TestCase):
             path = cls.source / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f"VERSION = '{VERSION}'\n" if name == 'nvr/api.py' else '')
+        (cls.source / 'web/demo/garden.jpg').write_bytes((publisher.ROOT / 'web/demo/drive.jpg').read_bytes())
         cls.version, cls.pin = publisher.build(cls.key, cls.output, root=cls.source)
 
     def setUp(self):

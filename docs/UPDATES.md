@@ -60,7 +60,27 @@ The second command is for a publisher with an external RSA signing key. A fork m
 
 The separate platform ZIPs are first-install kits. The app signature covers the app ZIP only. Compare the kit's SHA-256 digest with the release checksums to catch damaged or incomplete downloads.
 
-For remote access, publish `VeoVeo-Tailscale-0.8.14-linux-amd64.gz`, `VeoVeo-Tailscale-Notices.txt`, `VeoVeo-TSVerify-0.8.14-linux-amd64.gz` and `VeoVeo-TSVerify-Notices.txt` with the application release. The [build script](../remote/build.sh) produces the compressed Linux component. Confirm that the archive, executable and verifier SHA-256 digests match the values pinned by the app before signing the app ZIP. Users do not need to install these files manually.
+For remote access, include `VeoVeo-Tailscale-0.8.14-linux-amd64.gz`, `VeoVeo-Tailscale-Notices.txt`, `VeoVeo-TSVerify-0.8.14-linux-amd64.gz` and `VeoVeo-TSVerify-Notices.txt` with the application release. The [build script](../remote/build.sh) produces the compressed Linux component. Confirm that the archive, executable and verifier SHA-256 digests match the values pinned by the app before signing the app ZIP. Users do not need to install these files manually.
+
+## Privacy and publication
+
+1. [Install both Git hooks](../CONTRIBUTING.md#before-your-first-commit) in each full clone. Run the tests. Build from the same commit that will be tagged. The kit, app and DSM builders inspect their output before handing it off. The application ZIP is checked before signing.
+2. Put only the [18 expected assets](../tools/publish_release.py) in `outputs/assets`. Include the detached app and SPK signatures, public key, installers, demo, setup and verification pages, source bundle, remote components, notices and both checksum files. Use lowercase SHA-256, two spaces, the filename and a newline per entry. Sort `SHA256SUMS.txt` by filename and exclude the file itself. Put release notes separately in `outputs/notes.md`.
+3. Run the first command below for an offline review. It checks the commit history, copies the final files into a private temporary directory, verifies the exact inventory, checksums, trusted key and signatures, and inspects the notes and package contents.
+4. Push the matching numeric version tag through the hook. Wait for **Verify VeoVeo** to pass. From the same clean checkout, run the second command with an authenticated GitHub CLI. It repeats the review, verifies the local and remote tag objects and requires a successful GitHub privacy job for this commit. It publishes only the checked copies as a new preview.
+
+~~~sh
+python3 -IB tools/publish_release.py --assets outputs/assets --notes outputs/notes.md
+python3 -IB tools/publish_release.py --assets outputs/assets --notes outputs/notes.md --publish
+~~~
+
+Use this publisher for every release. Direct GitHub web uploads and raw release commands bypass the local review. Never upload an installer, log or sample to a public draft to test it.
+
+The scanner rejects recognizable credentials, contact details, local paths and machine identifiers, private camera addresses, configuration, recordings, unreviewed media and unreadable packages. It inspects embedded web media, ZIP, TAR, gzip, SPK and Docker payloads without running them. Exact fingerprints cover previously reviewed images, fonts, third-party layers, source archives and specific example strings. New or changed images require private visual and metadata review. Check the upstream provenance and contents of changed dependencies before updating [reviewed digests](../tools/privacy_reviewed.json) or [vendor pins](../tools/privacy_archives.py). Never approve a digest simply because a check failed. Automated patterns can miss unfamiliar formats and identifying prose.
+
+## Automatic tsnet releases
+
+The workflow checks history and candidate contents before sending build artifacts to GitHub. The signing job checks the downloaded candidate and manifest again. Before publishing, it checks the staged executable, notices, manifest, signature bundle and encoded channel. A failed check stops the update and leaves the previous channel available.
 
 A private scheduler requests a check every day at 04:23 UTC. GitHub can delay a scheduled start. Keeping the timer private avoids GitHub's [60-day inactivity rule for scheduled workflows in public repositories](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule). The scheduler uses a short-lived GitHub App token to dispatch the [public tsnet workflow](../.github/workflows/tsnet.yml) on `main` and checks the result by run ID. The recorder uses its own daily timer. It does not need a GitHub account or credentials.
 

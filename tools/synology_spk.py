@@ -20,6 +20,7 @@ import yaml
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import release
+from tools.privacy_guard import check_assets
 
 ROOT = release.ROOT
 VERSION = release.VERSION
@@ -309,13 +310,17 @@ def build(args):
             for name in ['mediamtx.yml','media_lan.py','dsm-web.py','dsm-link.py']:
                 put(payload,'project/deploy/'+name,ROOT/'deploy'/name)
             put(payload,'image.tar.gz',saved)
-        target = work/'build.spk'
+        check(output.suffix == '.spk', 'Choose an SPK filename')
+        target = work/output.name
         package(target,inner,resume=getattr(args, 'resume', False))
         with target.open('rb') as built:
             checksum = hash_file(built)
+        sums = target.with_suffix('.spk.sha256')
+        sums.write_text(checksum+'  '+output.name+'\n')
+        check_assets([target, sums])
         target.rename(output)
-        output.with_suffix('.spk.sha256').write_text(checksum+'  '+output.name+'\n')
-        print(output.name, output.stat().st_size, checksum)
+        sums.replace(output.with_suffix('.spk.sha256'))
+        print('SPK verified', output.stat().st_size, checksum)
 
 
 if __name__ == '__main__':

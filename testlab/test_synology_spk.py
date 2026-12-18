@@ -470,7 +470,8 @@ class SynologyPackage(unittest.TestCase):
         args = self.args
         app = image(args.runtime)
         media = image(args.media, media=True)
-        with patch.object(spk, 'MEDIA_CONFIG', media), patch.object(spk, 'icon', return_value=b'icon'), \
+        with patch.object(spk, 'MEDIA_CONFIG', media), \
+                patch.object(spk, 'icon', return_value=(ROOT/'web/icon-512.png').read_bytes()), \
                 patch.object(spk.os, 'umask'), redirect_stdout(io.StringIO()):
             spk.build(args)
             with self.assertRaisesRegex(ValueError, 'Choose a new output'):

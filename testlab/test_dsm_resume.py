@@ -58,7 +58,8 @@ class DSMResume(unittest.TestCase):
         args.resume = True
         lab.image(args.runtime)
         media = lab.image(args.media, media=True)
-        with patch.object(spk, 'MEDIA_CONFIG', media), patch.object(spk, 'icon', return_value=b'icon'), \
+        with patch.object(spk, 'MEDIA_CONFIG', media), \
+                patch.object(spk, 'icon', return_value=(lab.ROOT/'web/icon-512.png').read_bytes()), \
                 patch.object(spk.os, 'umask'), redirect_stdout(io.StringIO()):
             spk.build(args)
         with tarfile.open(args.output) as outer:

@@ -26,6 +26,9 @@ class ComponentFeed(unittest.TestCase):
         client = patch.object(release, 'gh', self.github)
         client.start()
         self.addCleanup(client.stop)
+        history = patch.object(release, 'check_history')
+        self.check_history = history.start()
+        self.addCleanup(history.stop)
         self.draft = None
         self.remote = {}
         self.uploads = []
@@ -38,7 +41,7 @@ class ComponentFeed(unittest.TestCase):
         self.notices.write_bytes(b'license')
         self.license = release.notice_name(self.version)
         release.manifest(self.version)
-        release.BUNDLE.write_bytes(b'test bundle')
+        release.BUNDLE.write_bytes(b'{"proof":"test"}')
 
     def github(self, *args):
         if args == ('api', 'repos/tailscale/tailscale/releases/latest'):
@@ -90,7 +93,7 @@ class ComponentFeed(unittest.TestCase):
         self.assertEqual(self.pending(), 'version=1.108.0\n')
         release.publish(self.version)
         self.assertEqual(self.pending(), '')
-        release.BUNDLE.write_bytes(b'another signature')
+        release.BUNDLE.write_bytes(b'{"proof":"another signature"}')
         release.publish(self.version)
         self.assertEqual(self.uploads, [self.binary.name, self.license, release.FEED])
 
@@ -171,3 +174,98 @@ class ComponentFeed(unittest.TestCase):
         release.manifest(self.version)
         release.publish(self.version)
         self.assertEqual(self.uploads, [self.binary.name, self.license, release.FEED, self.license])
+
+    def test_privacy_check_runs_before_artifact_upload_and_signing(self):
+        release.MANIFEST.unlink()
+        with patch.object(release, 'check_assets', side_effect=ValueError) as scan:
+            with self.assertRaises(ValueError):
+                release.manifest(self.version)
+        scan.assert_called_once_with((self.binary, self.notices))
+        self.assertFalse(release.MANIFEST.exists())
+
+    def test_candidate_must_contain_exactly_two_regular_files(self):
+        unexpected = release.CANDIDATE / '.extra'
+        unexpected.write_bytes(b'extra')
+        for step in (release.manifest, release.publish):
+            with self.assertRaisesRegex(ValueError, 'Unexpected candidate'):
+                step(self.version)
+        unexpected.unlink()
+        real = self.notices.rename('original.txt')
+        try:
+            self.notices.symlink_to(real.resolve())
+        except OSError:
+            self.skipTest('Symlinks unavailable')
+        for step in (release.manifest, release.publish):
+            with self.assertRaisesRegex(ValueError, 'Unexpected candidate'):
+                step(self.version)
+        self.assertIsNone(self.draft)
+
+    def test_no_remote_calls_if_final_privacy_check_fails(self):
+        def stop(paths):
+            inspected = {p.name: p.read_bytes() for p in paths}
+            self.assertEqual(set(inspected), {self.binary.name, self.license, 'manifest.json',
+                                              'bundle.json', release.FEED})
+            self.assertEqual(inspected[self.binary.name], self.binary.read_bytes())
+            self.assertEqual(inspected[self.license], self.notices.read_bytes())
+            channel = json.loads(inspected[release.FEED])
+            for key in ('manifest', 'bundle'):
+                self.assertEqual(base64.b64decode(channel[key]), inspected[key + '.json'])
+            raise ValueError('Rejected in test')
+
+        with patch.object(release, 'check_assets', stop), patch.object(release, 'gh') as gh:
+            with self.assertRaisesRegex(ValueError, 'Rejected in test'):
+                release.publish(self.version)
+            gh.assert_not_called()
+
+    def test_source_history_gate_also_applies_to_direct_publish(self):
+        self.check_history.side_effect = ValueError('Rejected in test')
+        with patch.object(release, 'gh') as gh:
+            with self.assertRaisesRegex(ValueError, 'Rejected in test'):
+                release.publish(self.version)
+            self.check_history.assert_called_once_with(os.environ['GITHUB_SHA'])
+            gh.assert_not_called()
+
+    def test_only_reviewed_copies_are_uploaded(self):
+        expected = self.binary.read_bytes()
+
+        def changed_after_check(*args):
+            self.notices.write_bytes(b'changed')
+            self.binary.write_bytes(b'changed')
+            return self.github(*args)
+
+        with patch.object(release, 'gh', changed_after_check):
+            release.publish(self.version)
+        self.assertEqual(self.remote[self.binary.name], expected)
+        self.assertEqual(self.remote[self.license], b'license')
+
+    def test_sensitive_content_blocks_generated_and_signed_files(self):
+        synthetic = b'ghp_' + b'X' * 36
+        clean = self.binary.read_bytes()
+        self.binary.write_bytes(gzip.compress(gzip.decompress(clean) + b'\0' + synthetic + b'\0'))
+        with self.assertRaises(ValueError):
+            release.manifest(self.version)
+        self.binary.write_bytes(clean)
+        self.notices.write_bytes(synthetic)
+        with self.assertRaises(ValueError):
+            release.manifest(self.version)
+        self.notices.write_bytes(b'license')
+        release.BUNDLE.write_bytes(json.dumps({'proof': synthetic.decode()}).encode())
+        with patch.object(release, 'gh') as gh:
+            with self.assertRaises(ValueError):
+                release.publish(self.version)
+            gh.assert_not_called()
+
+    def test_workflow_guards_both_upload_boundaries(self):
+        root = Path(release.__file__).resolve().parents[1]
+        workflow = (root / '.github/workflows/tsnet.yml').read_text()
+        build, publish = workflow.split('\n  publish:\n')
+        self.assertLess(build.index('fetch-depth: 0'), build.index('privacy_git.py history'))
+        self.assertLess(build.index('privacy_git.py history'), build.index('tsnet_release.py manifest'))
+        self.assertLess(build.index('tsnet_release.py manifest'), build.index('actions/upload-artifact@'))
+        self.assertNotIn('path: candidate/\n', build)
+        self.assertLess(publish.index('fetch-depth: 0'), publish.index('privacy_git.py history'))
+        self.assertLess(publish.index('privacy_git.py history'), publish.index('tsnet_release.py manifest'))
+        self.assertLess(publish.index('actions/download-artifact@'), publish.index('tsnet_release.py manifest'))
+        self.assertLess(publish.index('tsnet_release.py manifest'), publish.index('privacy_guard.py assets manifest.json'))
+        self.assertLess(publish.index('privacy_guard.py assets manifest.json'), publish.index('cosign sign-blob'))
+        self.assertLess(publish.index('cosign sign-blob'), publish.index('tsnet_release.py publish'))

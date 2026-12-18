@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['remote/**', 'tsverify/**', 'tools/tsnet_release.py', '.github/workflows/tsnet.yml']
+    paths: ['remote/**', 'tsverify/**', 'tools/tsnet_release.py', 'tools/privacy*.py', '.github/workflows/tsnet.yml']
 
 permissions:
   contents: read
@@ -44,7 +44,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Check source history before building any public artifact
+        run: python3 -B tools/privacy_git.py history
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: remote/go.mod
@@ -69,15 +72,19 @@ jobs:
           mkdir candidate repeated
           sh remote/build.sh candidate
           sh remote/build.sh repeated
-          diff -qr candidate repeated
+          diff -qr candidate repeated >/dev/null 2>&1
           gzip -dc "candidate/VeoVeo-Tailscale-$TSNET_VERSION-linux-amd64.gz" > "$RUNNER_TEMP/tsnode"
           chmod 500 "$RUNNER_TEMP/tsnode"
           test "$("$RUNNER_TEMP/tsnode" --version)" = "$TSNET_VERSION"
           "$RUNNER_TEMP/tsnode" --self-test
+      - name: Check candidate contents and exact file list before artifact upload
+        run: python3 -B tools/tsnet_release.py manifest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: candidate
-          path: candidate/
+          path: |
+            candidate/VeoVeo-Tailscale-${{ needs.check.outputs.version }}-linux-amd64.gz
+            candidate/VeoVeo-Tailscale-Notices.txt
           retention-days: 2
           if-no-files-found: error
 
@@ -95,6 +102,7 @@ jobs:
       # executables and notices are treated strictly as data.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -107,15 +115,20 @@ jobs:
         with:
           name: candidate
           path: candidate
+      - name: Recheck downloaded files and inspect the public signing input
+        run: |
+          set -euo pipefail
+          python3 -B tools/privacy_git.py history
+          python3 -B tools/tsnet_release.py manifest
+          python3 -B tools/privacy_guard.py assets manifest.json
       - name: Sign and verify the manifest using the recorder policy
         run: |
           set -euo pipefail
-          python3 tools/tsnet_release.py manifest
           cosign sign-blob --yes --bundle bundle.json manifest.json
           cd tsverify
           go test -mod=readonly ./...
           go run -mod=readonly . ../manifest.json ../bundle.json
-      - name: Publish the signed stable component
+      - name: Recheck source and staged files before publishing the signed component
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/tsnet_release.py publish

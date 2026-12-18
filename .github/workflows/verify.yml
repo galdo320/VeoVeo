@@ -6,7 +6,20 @@ permissions:
   contents: read
 
 jobs:
+  privacy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Review Git identities, messages, filenames and source history
+        run: python3 -IB tools/privacy_git.py history
+
   recorder:
+    needs: privacy
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -33,6 +46,7 @@ jobs:
           python -B -m testlab.update_lab --fail-worker
 
   project:
+    needs: privacy
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -45,6 +59,7 @@ jobs:
         run: bash testlab/compose_smoke.sh
 
   windows:
+    needs: privacy
     runs-on: windows-latest
     timeout-minutes: 8
     steps:
@@ -58,6 +73,7 @@ jobs:
         run: python -B testlab/windows_smoke.py
 
   mac:
+    needs: privacy
     runs-on: macos-latest
     timeout-minutes: 8
     steps:

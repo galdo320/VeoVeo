@@ -15,6 +15,7 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(ROOT))
 
 from nvr import release_feed as feed
+from tools.privacy_guard import check_assets
 
 
 def _package(root, version):
@@ -54,14 +55,18 @@ def build(key, output, *, root=ROOT, passphrase=None):
         feed.unpack(package, version, workspace / 'check')
         bundle = workspace / names[0]
         bundle.write_bytes(package)
+        check_assets([bundle])
         # Optional input from the maintainer's local keychain stays off the command line.
         options = ['-passin', 'stdin'] if passphrase is not None else []
         kwargs = {'input': passphrase + b'\n'} if passphrase is not None else {}
-        public = subprocess.check_output(['openssl', 'rsa', *options, '-in', str(key), '-pubout'], **kwargs)
-        signature = subprocess.check_output(['openssl', 'dgst', '-sha256', *options, '-sign', str(key), str(bundle)], **kwargs)
+        public = subprocess.check_output(['openssl', 'rsa', *options, '-in', str(key), '-pubout'],
+                                         stderr=subprocess.PIPE, **kwargs)
+        signature = subprocess.check_output(['openssl', 'dgst', '-sha256', *options, '-sign', str(key), str(bundle)],
+                                            stderr=subprocess.PIPE, **kwargs)
         feed._verify(package, signature, public, workspace)
         (workspace / names[1]).write_bytes(signature)
         (workspace / names[2]).write_bytes(public)
+        check_assets(workspace / name for name in names)
         for name in names:
             (workspace / name).replace(output / name)
     return version, hashlib.sha256(public).hexdigest()
@@ -74,12 +79,12 @@ def main():
     args = parser.parse_args()
     try:
         version, fingerprint = build(args.key, args.output)
-    except (feed.FeedError, ValueError, OSError, subprocess.CalledProcessError) as exc:
-        parser.error(str(exc))
+    except (feed.FeedError, ValueError, OSError, subprocess.CalledProcessError):
+        parser.error('Build, privacy or signature check failed. No release produced.')
     print(f'GitHub release tag    v{version}')
     print(f'Key fingerprint       {fingerprint}')
     for name in feed.asset_names(version):
-        print(args.output / name)
+        print(name)
 
 
 if __name__ == '__main__':

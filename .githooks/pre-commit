@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+test -f tools/privacy_git.py || { echo "VeoVeo privacy guard unavailable. Commit stopped." >&2; exit 1; }
+exec python3 -IB tools/privacy_git.py staged
