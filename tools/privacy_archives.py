@@ -140,9 +140,18 @@ class _Scanner:
         sources = re.fullmatch(r'VeoVeo-Synology-Sources-\d+\.\d+\.\d+\.tar', name)
         image = name.endswith('.spk!package.tgz!image.tar.gz')
         with tarfile.open(fileobj=stream, mode='r:', tarinfo=_StrictTarInfo) as archive:
+            last_end = 0
             for item in archive:
                 local = _member(item.name, seen)
                 _require(len(seen) <= MAX_ENTRIES and (item.isreg() or item.isdir()) and not item.sparse)
+                # Compute the next header from a verified member. Some tarfile
+                # versions consume a bad header and silently end iteration.
+                data_end = item.offset_data + item.size
+                padding = -data_end % tarfile.BLOCKSIZE
+                last_end = data_end + padding
+                if padding:
+                    stream.seek(data_end)
+                    _require(stream.read(padding) == bytes(padding))
                 self.metadata(name, local, item.uname, item.gname, item.linkname, str(item.pax_headers))
                 if item.isdir():
                     _require(not item.size)
@@ -156,8 +165,9 @@ class _Scanner:
                             continue
                         child.seek(0)
                     self.visit(name + '!' + local, child, item.size, depth+1)
-            # Require a complete end marker, no second payload after it.
-            _require(stream.read(512) == bytes(512))
+            # Require both zero blocks at the exact boundary, then only zeros.
+            stream.seek(last_end)
+            _require(stream.read(1024) == bytes(1024))
             while tail := stream.read(MIB):
                 _require(not tail.strip(b'\x00'))
         if sources:

@@ -89,6 +89,8 @@ class PrivacyArchives(unittest.TestCase):
     def test_truncated_and_ambiguous_archives(self):
         payload = tar(('demo', b'test'))
         self.blocked('broken.spk', payload[:1024])
+        self.blocked('short-end.spk', payload[:1536])
+        self.blocked('nonzero-padding.tar', payload[:516] + self.marker + payload[516+len(self.marker):])
         self.blocked('broken.tar', payload[:1024] + self.marker.ljust(512) + payload[1536:])
         self.blocked('hidden.tar', payload + self.marker)
         self.blocked('hidden.zip', kit('demo', b'x') + self.marker)
@@ -98,6 +100,13 @@ class PrivacyArchives(unittest.TestCase):
         self.blocked('tool.xz', self.marker)
         self.blocked('demo.html', b'data:text/plain;base64,not base64 !!')
         self.blocked('VeoVeo-Synology-Sources-0.0.1.tar', tar(('Sources/debsrc/demo', self.marker)))
+
+    def test_end_marker_checked_even_if_tar_reader_swallows_bad_header(self):
+        payload = tar(('demo', b'test'))
+        invalid = payload[:1024] + self.marker.ljust(512) + payload[1536:]
+        with patch.object(guard, '_StrictTarInfo', tarfile.TarInfo):
+            self.blocked('broken.tar', invalid)
+            self.assertIn(('ok.tar!demo', b'test'), self.contents('ok.tar', payload[:2048]))
 
     def test_unsafe_paths_links_and_repeated_members(self):
         for path in ['../outside', '/absolute', 'a\\b', 'a!b', 'C:/app', 'x/../app', '@metadata']:
