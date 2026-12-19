@@ -1,5 +1,13 @@
 # VeoVeo preview validation
 
+## 0.8.17 First-frame timing
+
+An unusually long duration assigned to the first video frame in a fragmented MP4 can leave a camera showing the same picture while the playback clock advances. VeoVeo corrects the affected timing during playback. It leaves the original recording on disk intact.
+
+The public playback tests use synthetic recordings. To check this case, compare a generated sequence with a copy that holds the first frame too long. Start playback near the beginning and seek farther into both copies. Check the picture against the expected frame time, then compare the saved files’ checksums with their values before playback. The normal sequence should keep its original timing.
+
+For a local check, open **Live view → Find recording**, choose a time when all four cameras recorded and press **Play**. Check that each picture advances as the grid crosses into the next recording. A timing correction cannot recover missing frames. Keep camera footage, addresses and diagnostic logs private.
+
 ## 0.8.16 Safari playback and stalled video
 
 Safari playback uses short, non-fragmented MP4 windows. The recorder copies the original video and available audio into each temporary window without re-encoding. Run `python3 -m unittest testlab.test_playback` with FFmpeg and FFprobe installed. The [API tests](../testlab/test_playback.py) compare the first decoded frame with the requested time between keyframes, check audio and byte ranges, and exercise resource limits and cleanup after a disconnect.

@@ -54,13 +54,13 @@ The second command is for a publisher with an external RSA signing key. A fork m
 
 | File | Purpose |
 | --- | --- |
-| `VeoVeo-App-0.8.16.zip` | Application code for the dashboard updater |
-| `VeoVeo-App-0.8.16.zip.sig` | Detached signature over the exact ZIP bytes |
-| `VeoVeo-App-0.8.16.pub.pem` | Public verification key |
+| `VeoVeo-App-0.8.17.zip` | Application code for the dashboard updater |
+| `VeoVeo-App-0.8.17.zip.sig` | Detached signature over the exact ZIP bytes |
+| `VeoVeo-App-0.8.17.pub.pem` | Public verification key |
 
 The separate platform ZIPs are first-install kits. The app signature covers the app ZIP only. Compare the kit's SHA-256 digest with the release checksums to catch damaged or incomplete downloads.
 
-For remote access, include `VeoVeo-Tailscale-0.8.16-linux-amd64.gz`, `VeoVeo-Tailscale-Notices.txt`, `VeoVeo-TSVerify-0.8.16-linux-amd64.gz` and `VeoVeo-TSVerify-Notices.txt` with the application release. The [build script](../remote/build.sh) produces the compressed Linux component. Confirm that the archive, executable and verifier SHA-256 digests match the values pinned by the app before signing the app ZIP. Users do not need to install these files manually.
+For remote access, include `VeoVeo-Tailscale-0.8.17-linux-amd64.gz`, `VeoVeo-Tailscale-Notices.txt`, `VeoVeo-TSVerify-0.8.17-linux-amd64.gz` and `VeoVeo-TSVerify-Notices.txt` with the application release. The [build script](../remote/build.sh) produces the compressed Linux component. Confirm that the archive, executable and verifier SHA-256 digests match the values pinned by the app before signing the app ZIP. Users do not need to install these files manually.
 
 ## Privacy and publication
 

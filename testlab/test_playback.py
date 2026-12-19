@@ -127,6 +127,42 @@ class PlaybackTests(unittest.TestCase):
             self.assertEqual(self.flat()[0], 503)
             run.assert_not_called()
 
+    @unittest.skipUnless(shutil.which(C.FFMPEG) and shutil.which(C.FFPROBE), 'requires FFmpeg and ffprobe')
+    def test_stretched_first_frame_old_index_ranges_and_export(self):
+        from testlab.browser_past_grid import minute_pair, inflate_first_duration
+        from nvr import filmstrip, record
+        first, second = minute_pair(self.root / 'lab', self.start)
+        inflated = inflate_first_duration(first)
+        original = first.read_bytes()
+        path = self.index(data=original, duration=inflated)
+        self.assertEqual(record.movie_duration(path), 60000)
+        self.assertEqual(self.request(offset=37250)[1]['end_ms'], self.start+60000)
+        self.assertEqual(self.request(offset=62000)[1], self.empty)
+        self.assertEqual(self.flat(at=61000)[0], 400)
+        with path.open('rb') as src:
+            fix = filmstrip.timing_fix(src.fileno(), inflated)
+        code, media, _ = self.request(media=True)
+        self.assertEqual(code, 200)
+        self.assertEqual(len(media), len(original))
+        self.assertNotEqual(media, original)
+        for pos, data in fix.patches[::7]:
+            self.assertEqual(media[pos:pos+len(data)], data)
+            for a, b in ((pos-2,pos+1), (pos+1,pos+len(data)+1)):
+                self.assertEqual(self.request(media=True, rng=f'bytes={a}-{b}')[:2], (206, media[a:b+1]))
+        window = self.root / 'window.mp4'
+        code, blob, _ = self.flat(at=32000)
+        self.assertEqual(code, 200)
+        window.write_bytes(blob)
+        self.index(offset=60000, data=second.read_bytes())
+        self.assertEqual(self.request(offset=62000)[1]['start_ms'], self.start+60000)
+        for clip, duration in ((window, 12), (api.build_clip('east', self.start+55000, 10000), 10),
+                               (api.build_clip('east', self.start+63500, 10000), 10)):
+            streams = C.probe(str(clip), rtsp=False)['streams']
+            self.assertEqual([s['codec_type'] for s in streams], ['video', 'audio'])
+            for track in streams:
+                self.assertAlmostEqual(float(track['duration']), duration, delta=.25)
+        self.assertEqual(path.read_bytes(), original)
+
     def test_flat_window_limits_and_cleanup(self):
         path = self.index()
         with patch.object(api.subprocess, 'run') as run:

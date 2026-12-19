@@ -5,6 +5,7 @@ clips built on demand with stream copy, and the JSON the UI needs.
 Updates and optional remote access use the configured public release source.
 """
 import hashlib, json, mimetypes, os, re, secrets, sqlite3, subprocess, tempfile, threading, time
+from collections import OrderedDict
 from contextlib import ExitStack
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,7 +13,7 @@ from urllib.parse import parse_qs, urlparse
 from . import common as C, first_run, tailnet
 from . import protection, storage, onboarding, update_client, monitor, bookmarks, record_health, preview, realtime
 
-VERSION = '0.8.16'
+VERSION = '0.8.17'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
 _account_lock = threading.RLock()
@@ -25,6 +26,8 @@ _clip_lock = threading.Lock()
 _FLAT_LIMIT = 24 * 1024 * 1024
 _FLAT_WORKERS = 3
 _flat_slots = threading.BoundedSemaphore(_FLAT_WORKERS)
+_timing_lock = threading.Lock()
+_timing_cache = OrderedDict()
 _stats_lock = threading.Lock()
 _cpu_sample = None
 _net_sample = None
@@ -278,16 +281,67 @@ def _playback_segment(cam, at, exact):
                       (cam, at, min(at + _TIMELINE_TOLERANCE_MS, C.now_ms()))).fetchone()
 
 
-def _flat_window(stack, fd, offset_ms, duration_ms):
+def _timing(fd, indexed_ms):
+    """Reuse only validated fragment metadata across byte ranges, never media."""
+    from . import filmstrip
+    st = os.fstat(fd)
+    key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size, indexed_ms)
+    with _timing_lock:
+        if key in _timing_cache:
+            _timing_cache.move_to_end(key)
+            return _timing_cache[key]
+    fix = filmstrip.timing_fix(fd, indexed_ms)
+    with _timing_lock:
+        _timing_cache[key] = fix
+        if len(_timing_cache) > 128:
+            _timing_cache.popitem(last=False)
+    return fix
+
+
+def _overlay(chunk, offset, patches):
+    """Apply just the bytes intersecting a response, even mid-integer."""
+    end = offset + len(chunk)
+    result = None
+    for pos, data in patches:
+        if pos >= end:
+            break
+        a, b = max(pos, offset), min(pos + len(data), end)
+        if b > a:
+            if result is None:
+                result = bytearray(chunk)
+            result[a-offset:b-offset] = data[a-pos:b-pos]
+    return chunk if result is None else bytes(result)
+
+
+def _copy_timed(fd, dest, fix):
+    # FFmpeg needs a seekable input. Keep this copy in the private, bounded
+    # cache and discard it as soon as the remux finishes.
+    size = os.fstat(fd).st_size
+    pos = 0
+    while pos < size:
+        part = os.pread(fd, min(size-pos, 512*1024), pos)
+        if not part:
+            raise OSError('Incomplete video')
+        dest.write(_overlay(part, pos, fix.patches))
+        pos += len(part)
+    dest.seek(0)
+
+
+def _flat_window(stack, fd, offset_ms, duration_ms, fix=None):
     """Short seekable MP4 for browsers that stall on fragmented recordings."""
     if not _flat_slots.acquire(timeout=2):
         raise OSError('Playback busy')
     stack.callback(_flat_slots.release)
     # Reserve space for every concurrent conversion and the live ring buffers.
     # Never evict an export or queue behind the export lock.
-    if C.disk_usage(C.CACHE_DIR)[1] < 96 * 1024**2 + _FLAT_WORKERS * _FLAT_LIMIT:
+    extra = os.fstat(fd).st_size if fix else 0
+    if C.disk_usage(C.CACHE_DIR)[1] < 96 * 1024**2 + _FLAT_WORKERS * (_FLAT_LIMIT + extra):
         raise OSError('Playback space unavailable')
-    with tempfile.TemporaryDirectory(dir=C.CACHE_DIR) as tmp:
+    with tempfile.TemporaryDirectory(dir=C.CACHE_DIR) as tmp, ExitStack() as inputs:
+        if fix:
+            copy = inputs.enter_context(tempfile.TemporaryFile(dir=tmp))
+            _copy_timed(fd, copy, fix)
+            fd = copy.fileno()
         output = os.path.join(tmp, 'window.mp4')
         # Preserve negative preroll for the edit list. The browser can decode
         # from the preceding keyframe while presenting the requested time.
@@ -332,22 +386,42 @@ def build_clip(cam, start_ms, dur_ms):
 
 
 def _remux(cam,start_ms,dur_ms):
-    candidates = C.db().execute('SELECT path, start_ms, dur_ms, size FROM segments WHERE cam=? AND start_ms + dur_ms > ? '
-                                'AND start_ms < ? ORDER BY start_ms', (cam, start_ms, start_ms + dur_ms))
+    from . import filmstrip
+    # An inflated old duration can overlap many later files. Start from the
+    # same file as the grid, not the oldest apparent overlap in the archive.
+    candidates = C.db().execute("""
+        SELECT s.*, i.inode, i.mtime_ns FROM segments s
+        LEFT JOIN recording_identity i ON i.path=s.path
+        WHERE s.cam=? AND s.start_ms>=COALESCE(
+            (SELECT MAX(start_ms) FROM segments WHERE cam=? AND start_ms<=?),0)
+        AND s.start_ms+s.dur_ms>? AND s.start_ms<? ORDER BY s.start_ms
+    """, (cam, cam, start_ms, start_ms, start_ms + dur_ms))
     rows, end = [], start_ms
-    for r in candidates:
+    for row in candidates:
+        r = dict(row)
         if r['start_ms'] > end + (2500 if rows else 0):
             break
         path = r['path']
         if not C.root_ok(path) or not os.path.isfile(path) or '\n' in path or '\r' in path:
             break
+        r['fix'] = None
+        if filmstrip._CLOSED.fullmatch(os.path.relpath(path, C.cam_dir(cam))):
+            try:
+                with filmstrip._open(r) as (fd, _):
+                    r['fix'] = _timing(fd, r['dur_ms'])
+            except OSError:
+                break
+            if r['fix']:
+                r['dur_ms'] = r['fix'].duration_ms
+        if r['start_ms'] + r['dur_ms'] <= start_ms:
+            continue
         rows.append(r)
         end = max(end, r['start_ms'] + r['dur_ms'])
     if not rows:
         return None
     # Include the actual extent so a near-live clip can grow as more segments close.
     dur_ms = min(dur_ms, end - start_ms)
-    key = hashlib.sha256(('seek2|%s|%d|%d' % (cam, start_ms, dur_ms)).encode()).hexdigest()[:20]
+    key = hashlib.sha256(('seek3|%s|%d|%d' % (cam, start_ms, dur_ms)).encode()).hexdigest()[:20]
     out = os.path.join(C.CACHE_DIR, 'clip_%s.mp4' % key)
     try:
         if os.path.isfile(out) and os.path.getsize(out):
@@ -355,7 +429,7 @@ def _remux(cam,start_ms,dur_ms):
             return out
         # Clip generation must leave headroom for the live ring buffers.
         # Use a conservative upper bound for all input segments touched.
-        estimate = sum(row['size'] or 0 for row in rows)
+        estimate = sum((row['size'] or 0) * (2 if row['fix'] else 1) for row in rows)
         headroom = 96 * 1024**2
         if C.disk_usage(C.CACHE_DIR)[1] < estimate + headroom:
             trim_cache(None, target=0)
@@ -369,7 +443,12 @@ def _remux(cam,start_ms,dur_ms):
             offset = (start_ms - rows[0]['start_ms']) / 1000.0
             with open(listfile, 'w') as f:
                 for i, r in enumerate(rows):
-                    f.write("file '%s'\n" % os.path.abspath(r['path']).replace("'", "'\\''"))
+                    source = r['path']
+                    if r['fix']:
+                        source = os.path.join(tmp, 'input-%d.mp4' % i)
+                        with filmstrip._open(r) as (fd, _), open(source, 'xb') as copy:
+                            _copy_timed(fd, copy, r['fix'])
+                    f.write("file '%s'\n" % os.path.abspath(source).replace("'", "'\\''"))
                     # Seek the first MP4 directly. The concat demuxer itself
                     # may not be seekable and can drop the first keyframe.
                     if i == 0 and offset:
@@ -495,7 +574,7 @@ class Handler(BaseHTTPRequestHandler):
         with f:
             self.stream_file(f, path, ctype, cache, download)
 
-    def stream_file(self, f, path, ctype, cache, download):
+    def stream_file(self, f, path, ctype, cache, download, patches=()):
         size = os.fstat(f.fileno()).st_size
         ctype = ctype or mimetypes.guess_type(path)[0] or 'application/octet-stream'
         rng = self.headers.get('Range')
@@ -540,6 +619,8 @@ class Handler(BaseHTTPRequestHandler):
             if not chunk:
                 self.close_connection = True
                 break
+            if patches:
+                chunk = _overlay(chunk, start + length - left, patches)
             self.wfile.write(chunk)
             left -= len(chunk)
 
@@ -632,6 +713,12 @@ class Handler(BaseHTTPRequestHandler):
                     # Pin the indexed file through retention, with the same scoped
                     # no-follow opens and identity checks as recording diagnostics.
                     fd, _ = stack.enter_context(filmstrip._open(row))
+                    fix = _timing(fd, row['dur_ms'])
+                    duration = fix.duration_ms if fix else row['dur_ms']
+                    # Old indexes can extend a one-minute file over many later
+                    # intervals. Never loop over its fictitious tail in a gap.
+                    if not media and start >= row['start_ms'] + duration:
+                        row = None
             except (OSError, ValueError, sqlite3.Error):
                 return self.send_error_json(503, 'Recording storage unavailable.')
             if row is None:
@@ -639,17 +726,19 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_error_json(404, 'Recording unavailable.')
                 return self.send_json({'start_ms': None, 'end_ms': None})
             if not media:
-                return self.send_json({'start_ms': row['start_ms'], 'end_ms': row['start_ms'] + row['dur_ms']})
+                return self.send_json({'start_ms': row['start_ms'], 'end_ms': row['start_ms'] + duration})
             if flat:
-                remaining = start + row['dur_ms'] - at
+                remaining = start + duration - at
                 if remaining <= 0:
                     return self.send_error_json(400, 'Invalid recording time.')
                 try:
-                    f = _flat_window(stack, fd, at - start, remaining)
+                    f = _flat_window(stack, fd, at - start, remaining, fix)
                 except (OSError, subprocess.SubprocessError):
                     return self.send_error_json(503, 'Playback window unavailable.')
             else:
                 f = stack.enter_context(os.fdopen(fd, 'rb', closefd=False))
+                if fix:
+                    return self.stream_file(f, 'playback.mp4', 'video/mp4', 'private, no-store', None, fix.patches)
             return self.stream_file(f, 'playback.mp4', 'video/mp4', 'private, no-store', None)
 
     def api_get(self, path, q):

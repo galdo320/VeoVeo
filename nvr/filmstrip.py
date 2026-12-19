@@ -4,9 +4,12 @@ from contextlib import contextmanager
 import os
 import re
 import stat
+from statistics import median_low
+import struct
 import subprocess
 import threading
 import time
+from typing import NamedTuple
 
 from . import common as C
 
@@ -19,6 +22,203 @@ _cache = OrderedDict()
 _lock = threading.Lock()
 _decoder = threading.Lock()
 _next_start = 0
+
+
+class TimingFix(NamedTuple):
+    duration_ms: int
+    patches: tuple[tuple[int, bytes], ...]
+    shift_ms: int
+
+
+def _metadata(fd):
+    """Read top-level metadata boxes in recorder order, skipping all media."""
+    pos, size = 0, os.fstat(fd).st_size
+    budget = 2 * 1024**2
+    following = {b'ftyp': b'moov', b'moov': b'moof', b'moof': b'mdat', b'mdat': b'moof'}
+    expected = b'ftyp'
+    while pos < size:
+        length, kind = struct.unpack('>I4s', os.pread(fd, 8, pos))
+        last_index = kind == b'mfra' and expected == b'moof' and pos+length == size
+        if length < 8 or pos+length > size or (kind != expected and not last_index):
+            raise ValueError
+        body = None
+        if kind != b'mdat':
+            budget -= length
+            if budget < 0:
+                raise ValueError
+            body = os.pread(fd, length-8, pos+8)
+            if len(body) != length-8:
+                raise ValueError
+        yield kind, pos, length, body
+        pos += length
+        if last_index:
+            return
+        expected = following[kind]
+    if expected != b'moof':
+        raise ValueError
+
+
+def _boxes(data, origin=0):
+    """Direct children only. Offsets point to payloads, not box headers."""
+    pos = 0
+    while pos < len(data):
+        size, kind = struct.unpack_from('>I4s', data, pos)
+        if size < 8 or pos + size > len(data):
+            raise ValueError
+        yield kind, origin + pos + 8, data[pos+8:pos+size]
+        pos += size
+
+
+def _box(data, kind, origin=0):
+    # Missing and duplicate required boxes are both ambiguous.
+    (result,) = ((offset, buf) for name, offset, buf in _boxes(data, origin) if name == kind)
+    return result
+
+
+def _tracks(movie):
+    tracks = {}
+    for name, _, trak in _boxes(movie):
+        if name != b'trak':
+            continue
+        _, tkhd = _box(trak, b'tkhd')
+        _, mdia = _box(trak, b'mdia')
+        _, mdhd = _box(mdia, b'mdhd')
+        _, hdlr = _box(mdia, b'hdlr')
+        if tkhd[0] not in (0, 1) or mdhd[0] not in (0, 1):
+            raise ValueError
+        track, = struct.unpack_from('>I', tkhd, 12 + 8*tkhd[0])
+        scale, = struct.unpack_from('>I', mdhd, 12 + 8*mdhd[0])
+        kind = hdlr[8:12]
+        if (not track or not scale or kind in tracks or kind not in (b'vide', b'soun')
+                or any(track == ident for ident, _ in tracks.values())):
+            raise ValueError
+        tracks[kind] = track, scale
+    if b'vide' not in tracks:
+        raise ValueError
+    return tracks[b'vide'], tracks.get(b'soun', (None, 0))
+
+
+def _run(traf, origin):
+    """The recorder writes one trun per traf, default-base-is-moof, no B-frame offsets."""
+    h, header = _box(traf, b'tfhd', origin)
+    d, decode = _box(traf, b'tfdt', origin)
+    r, run = _box(traf, b'trun', origin)
+    flags, track, default, size, _ = struct.unpack('>IIIII', header)
+    version, base = struct.unpack('>IQ', decode)
+    options, count, offset = struct.unpack_from('>IIi', run)
+    if (flags != 0x20038 or version != 0x01000000 or options & ~0x305 or not options & 1
+            or not 0 < count <= 16384 or not default):
+        raise ValueError
+    start = 16 if options & 4 else 12
+    explicit = bool(options & 0x100)
+    sizes = bool(options & 0x200)
+    stride = 4 * (explicit + sizes)
+    if len(run) != start + count * stride:
+        raise ValueError
+    durations = ([struct.unpack_from('>I', run, start+i*stride)[0] for i in range(count)]
+                 if explicit else [default] * count)
+    length = (sum(struct.unpack_from('>I', run, start+4*explicit+i*stride)[0] for i in range(count))
+              if sizes else size * count)
+    if not length or not min(durations) or default != durations[0]:
+        raise ValueError
+    return track, base, durations, offset, length, h+8, d+4, r+start if explicit else None
+
+
+def _random_access(index, origin, video, times):
+    """Only adjust v1 video seek entries that agree with their fragment."""
+    seen = set()
+    for kind, pos, table in _boxes(index, origin):
+        if kind == b'mfro':
+            continue
+        version, track, widths, count = struct.unpack_from('>IIII', table)
+        if (kind != b'tfra' or track in seen or version != 0x01000000 or widths or count > 4096
+                or len(table) != 16+19*count):
+            raise ValueError
+        seen.add(track)
+        if track != video:
+            continue
+        for n in range(count):
+            entry = 16+19*n
+            stamp, moof = struct.unpack_from('>QQ', table, entry)
+            if times.get(moof) != stamp:
+                raise ValueError
+            if stamp:
+                yield pos+entry, stamp
+
+
+def timing_fix(fd, indexed_ms):
+    """Describe a virtual correction of one stretched first picture, never modify the file.
+
+    The affected FFmpeg recordings have a long first video sample followed
+    by normal cadence. The independently timed audio still spans the minute.
+    Read bounded metadata only, leave the descriptor and every mdat intact.
+    """
+    try:
+        tracks = {}
+        times = {}
+        stamps = []
+        frames = []
+        first = None
+        sample_budget = 65536
+        for kind, pos, length, body in _metadata(fd):
+            if kind == b'moov':
+                (video, scale), (audio, audio_scale) = _tracks(body)
+                tracks[video] = 0
+                if audio:
+                    tracks[audio] = 0
+            elif kind == b'mdat':
+                if length != payload+8:
+                    return None
+            elif kind == b'mfra':
+                stamps.extend(_random_access(body, pos+8, video, times))
+            elif kind == b'moof':
+                payload = 0
+                seen = set()
+                for name, origin, traf in _boxes(body, pos+8):
+                    if name != b'traf':
+                        continue
+                    track, base, samples, offset, chunk, default, tfdt, trun = _run(traf, origin)
+                    sample_budget -= len(samples)
+                    if (sample_budget < 0 or track in seen or tracks.get(track) != base
+                            or offset != length+8+payload):
+                        return None
+                    seen.add(track)
+                    payload += chunk
+                    tracks[track] += sum(samples)
+                    if track != video:
+                        continue
+                    if not frames:
+                        if trun is None or samples[0] < scale:
+                            return None
+                        first = default, trun
+                    else:
+                        stamps.append((tfdt, base))
+                    times[pos] = base
+                    frames.extend(samples)
+                if not payload:
+                    return None
+        if not first or len(frames) < 32:
+            return None
+        nominal = median_low(frames[1:])
+        excess = frames[0] - nominal
+        if (excess < scale or not 2*nominal <= scale <= 120*nominal
+                or any(abs(n-nominal) > nominal//2 for n in frames[1:])):
+            return None
+        raw_ms = round(tracks[video]*1000 / scale)
+        corrected = round((tracks[video]-excess)*1000 / scale)
+        if min(abs(indexed_ms-raw_ms), abs(indexed_ms-corrected)) > 1000:
+            return None
+        if audio:
+            audio_ms = round(tracks[audio]*1000 / audio_scale)
+            if abs(corrected-audio_ms) > 1000 or abs(corrected-audio_ms) >= abs(raw_ms-audio_ms):
+                return None
+        elif excess < 30*scale or abs(corrected-C.SEGMENT_SECONDS*1000) > 1000:
+            return None
+        patches = [(offset, struct.pack('>I', nominal)) for offset in first]
+        patches.extend((offset, struct.pack('>Q', stamp-excess)) for offset, stamp in stamps)
+        return TimingFix(corrected, tuple(sorted(patches)), raw_ms-corrected)
+    except (OSError, ValueError, IndexError, struct.error, TypeError):
+        return None
 
 
 def _segment(cam, at):
@@ -107,7 +307,11 @@ def _frame(row, sample):
                 return None
             _next_start = now + _INTERVAL
         try:
-            data = _decode(fd, sample - row['start_ms'])
+            offset = sample - row['start_ms']
+            fix = timing_fix(fd, row['dur_ms'])
+            if fix and 0 < offset < fix.duration_ms:
+                offset += fix.shift_ms
+            data = _decode(fd, offset)
             with _lock:
                 _cache[key] = (time.monotonic() + 120, data)
                 _cache.move_to_end(key)

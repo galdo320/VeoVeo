@@ -556,7 +556,15 @@ def movie_duration(path, timeout=8):
     seconds = float(video.get('duration') or info['format'].get('duration') or 0)
     if not math.isfinite(seconds) or seconds <= 0:
         raise ValueError('missing duration')
-    return round(seconds * 1000)
+    duration = round(seconds * 1000)
+    # Index the length that can actually play. Leave the recorded bytes intact.
+    from . import filmstrip
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        fix = filmstrip.timing_fix(fd, duration)
+    finally:
+        os.close(fd)
+    return fix.duration_ms if fix else duration
 
 
 class Indexer(threading.Thread):

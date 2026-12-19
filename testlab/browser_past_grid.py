@@ -6,15 +6,16 @@ Only synthetic recordings, a temporary database and a loopback server are used.
 """
 from contextlib import ExitStack
 from http.server import ThreadingHTTPServer
+import json
+import mmap
 import os
 from pathlib import Path
 import secrets
+import struct
 import subprocess
 from tempfile import TemporaryDirectory
 import threading
 from unittest.mock import patch
-
-from playwright.sync_api import sync_playwright
 
 from nvr import record
 from testlab.rtsp_smoke import api, C, HOST, PROJECT, start_server
@@ -26,53 +27,131 @@ WIDTH, HEIGHT, FPS = (2688, 1520, 20) if os.getenv('VEO_TEST_FULL_SIZE') == '1' 
 SECONDS = 60
 
 
-def marked_video(color):
+def marked_video(color, yesterday):
     # The first two squares identify camera and date. The following eight
     # encode elapsed quarter-seconds in *this file*, least significant bit
     # first. This works without fonts and independently of video.currentTime.
     filters = [f'testsrc2=size={WIDTH}x{HEIGHT}:rate={FPS}',
                f'drawbox=x=0:y=0:w=24:h=24:c={color}:t=fill',
-               'drawbox=x=24:y=0:w=216:h=24:c=black:t=fill',
-               f"drawbox=x=24:y=0:w=24:h=24:c=white:t=fill:enable='gte(n,{2*SECONDS*FPS})'"]
+               'drawbox=x=24:y=0:w=216:h=24:c=black:t=fill']
+    if yesterday:
+        filters.append('drawbox=x=24:y=0:w=24:h=24:c=white:t=fill')
     for bit in range(8):
         counter = f'mod(floor(mod(n,{SECONDS*FPS})*4/{FPS*(1<<bit)}),2)'
         filters.append(f"drawbox=x={48+24*bit}:y=0:w=24:h=24:c=white:t=fill:enable='{counter}'")
     return ','.join(filters)
 
 
-def recordings(db, target):
-    index = record.Indexer()
-    starts = {}
+def minute_pair(folder, stamp, color='red', tone=440, *, yesterday=False):
+    """Generate two consecutive recorder-style staging files in a temporary lab."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    pattern = str(folder / f'{stamp:013d}-{secrets.token_hex(8)}-%08d.part')
     # Bound full-size testsrc2 to camera bitrates instead of producing
     # multi-gigabyte fixtures at the encoder's default quality.
     rate = ['-b:v', '7M', '-maxrate', '8M', '-bufsize', '4M'] if HEIGHT == 1520 else []
+    subprocess.run([C.FFMPEG, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', marked_video(color, yesterday),
+                    '-f', 'lavfi', '-i', f'sine=frequency={tone}:sample_rate=48000',
+                    '-map', '0:v:0', '-map', '1:a:0', '-t', str(2*SECONDS),
+                    '-c:v', 'libx264', '-preset', 'ultrafast', *rate,
+                    '-threads', '2', '-g', str(2*FPS), '-bf', '0', '-c:a', 'aac', '-b:a', '64k',
+                    '-f', 'segment', '-segment_time', str(SECONDS), '-segment_time_delta', str(.5/FPS),
+                    '-reset_timestamps', '1',
+                    '-segment_format', 'mp4', '-segment_format_options',
+                    'movflags=+frag_keyframe+empty_moov+default_base_moof:flush_packets=1',
+                    pattern], check=True)
+    return [Path(pattern % i) for i in range(2)]
+
+
+def inflate_first_duration(path, extra=180):
+    """Modify only the first file of a synthetic minute_pair, before indexing.
+
+    AAC priming makes FFmpeg write explicit video durations in its first
+    trun. Shift the remaining video fragments and their seek index by the
+    same amount, leaving every encoded packet and the AAC timeline intact.
+    """
+    def boxes(start, end):
+        while start < end:
+            size, kind = struct.unpack_from('>I4s', data, start)
+            assert 8 <= size <= end-start
+            yield kind, start+8, start+size
+            start += size
+
+    def word(pos):
+        return struct.unpack_from('>I', data, pos)[0]
+
+    def shift(pos):
+        value = struct.unpack_from('>Q', data, pos)[0]
+        if value:
+            struct.pack_into('>Q', data, pos, value+delta)
+
+    scale = C.probe(str(path), rtsp=False)['streams'][0]['time_base']
+    numerator, denominator = map(int, scale.split('/'))
+    delta = extra*denominator//numerator
+    with Path(path).open('r+b') as file, mmap.mmap(file.fileno(), 0) as data:
+        for name, a, b in boxes(0, len(data)):
+            if name == b'moof':
+                for kind, x, y in boxes(a, b):
+                    if kind != b'traf':
+                        continue
+                    parts = {k: pos for k, pos, end in boxes(x, y)}
+                    head, base, run = (parts[k] for k in (b'tfhd', b'tfdt', b'trun'))
+                    if word(head+4) != 1:  # video is the first mapped track
+                        continue
+                    assert data[base] == 1
+                    if struct.unpack_from('>Q', data, base+4)[0]:
+                        shift(base+4)
+                    else:
+                        # Validate the fixture layout before touching the
+                        # default duration and the first explicit duration.
+                        assert word(head) == 0x20038 and word(run) == 0x305
+                        for pos in (head+8, run+16):
+                            struct.pack_into('>I', data, pos, word(pos)+delta)
+            elif name == b'mfra':
+                for kind, x, y in boxes(a, b):
+                    if kind == b'tfra' and word(x+4) == 1:
+                        # Two 64-bit fields and three one-byte indices.
+                        assert data[x] == 1 and word(x+8) == 0 and x+16+19*word(x+12) == y
+                        for pos in range(x+16, y, 19):
+                            shift(pos)
+
+    # Verify the damaged fixture independently of the application's parser.
+    packets = json.loads(subprocess.check_output([C.FFPROBE, '-v', 'error', '-of', 'json',
+        '-show_entries', 'packet=stream_index,pts_time', str(path)], timeout=15))['packets']
+    video, audio = ([float(p['pts_time']) for p in packets if p['stream_index'] == i] for i in (0, 1))
+    assert len(video) == SECONDS*FPS and video[0] == 0 and extra < video[1] < extra+1
+    assert all(abs(b-a-1/FPS) < .001 for a, b in zip(video[1:], video[2:]))
+    assert abs(audio[-1]-SECONDS) < .1
+    return round((video[-1]+1/FPS)*1000)
+
+
+def recordings(db, target):
+    index = record.Indexer()
+    starts = {}
     for i, (cam, color) in enumerate(CAMERAS.items()):
         db.execute("INSERT INTO cameras(id,name,url_main,video_codec,audio_codec,width,height,added_ms) "
                    "VALUES (?,?,?,'h264','aac',?,?,?)", (cam, cam, '', WIDTH, HEIGHT, target-DAY-60000))
         incoming = Path(C.cam_dir(cam)) / '.incoming'
-        incoming.mkdir(parents=True)
         # Long, non-keyframe seeks into minute-long files with different starts.
         start = target-54650+i*625
-        pattern = str(incoming / f'{start}-{secrets.token_hex(8)}-%08d.part')
-        subprocess.run([C.FFMPEG, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', marked_video(color),
-                        '-f', 'lavfi', '-i', f'sine=frequency={440+i*110}:sample_rate=48000',
-                        '-map', '0:v:0', '-map', '1:a:0', '-t', str(4*SECONDS),
-                        '-c:v', 'libx264', '-preset', 'ultrafast', *rate,
-                        '-threads', '2', '-g', str(2*FPS), '-bf', '0', '-c:a', 'aac', '-b:a', '64k',
-                        '-f', 'segment', '-segment_time', str(SECONDS), '-segment_time_delta', str(.5/FPS),
-                        '-reset_timestamps', '1',
-                        '-segment_format', 'mp4', '-segment_format_options',
-                        'movflags=+frag_keyframe+empty_moov+default_base_moof:flush_packets=1',
-                        pattern], check=True)
-        for n in range(4):
+        files = (minute_pair(incoming, start, color, 440+i*110) +
+                 minute_pair(incoming, start-DAY, color, 440+i*110, yesterday=True))
+        for n, staging in enumerate(files):
             # One camera starts its next file late. Its first frame must
             # wait for the common playhead instead of skipping other feeds.
             at = start-(n//2)*DAY+(n%2)*SECONDS*1000
             if cam == 'north' and n%2:
                 at += 1700
-            path = record.finish_segment(cam, Path(pattern % n), at)
+            inflated = inflate_first_duration(staging) if cam == 'south' and n == 2 else None
+            path = record.finish_segment(cam, staging, at)
             assert path.stat().st_nlink == 1
             index.index_one({'id': cam}, path)
+            if inflated:
+                indexed = db.execute('SELECT dur_ms FROM segments WHERE path=?', (str(path),)).fetchone()[0]
+                assert abs(indexed-SECONDS*1000) < 100, indexed
+                # Also exercise an existing archive whose old index stored
+                # the uncorrected duration, overlapping the following file.
+                db.execute('UPDATE segments SET dur_ms=? WHERE path=?', (inflated, str(path)))
             starts.setdefault(n, {})[cam] = at
     assert db.execute('SELECT COUNT(*) FROM segments').fetchone()[0] == 16
     return starts
@@ -187,6 +266,9 @@ def exercise(page, url, password, target, starts, attempts, exports):
         yesterday = target-DAY
         page.fill('#playDate', page.evaluate('ms=>dateOf(ms)', yesterday))
         check(2, yesterday)
+        # Even with the old inflated index, ordinary playback must leave
+        # this file exactly when the next minute starts.
+        assert page.evaluate("players.find(p=>p.c.id==='south').end") == starts[3]['south']
         assert len(attempts) >= 2, 'The paused tile did not recover after a 503'
         page.locator('[data-do="play"]:visible').first.click()
         first = check(2, yesterday+1100, playing=True)
@@ -247,6 +329,8 @@ def exercise(page, url, password, target, starts, attempts, exports):
 
 
 def main():
+    from playwright.sync_api import sync_playwright
+
     with ExitStack() as stack:
         fixture = lab(stack)
         pw = stack.enter_context(sync_playwright())
@@ -261,7 +345,7 @@ def main():
         with api._clip_lock:
             exercise(page, *fixture)
         print(f'PASS · four {WIDTH}×{HEIGHT} MP4 feeds at {FPS} fps, past date, paused retry, '
-              'pixel clocks, silent stall recovery, staggered boundaries and rapid seeks')
+              'pixel clocks, inflated initial frame, silent stall recovery, staggered boundaries and rapid seeks')
 
 
 if __name__ == '__main__':
