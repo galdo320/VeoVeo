@@ -1,5 +1,13 @@
 # VeoVeo preview validation
 
+## 0.8.16 Safari playback and stalled video
+
+Safari playback uses short, non-fragmented MP4 windows. The recorder copies the original video and available audio into each temporary window without re-encoding. Run `python3 -m unittest testlab.test_playback` with FFmpeg and FFprobe installed. The [API tests](../testlab/test_playback.py) compare the first decoded frame with the requested time between keyframes, check audio and byte ranges, and exercise resource limits and cleanup after a disconnect.
+
+Run `VEOVEO_TEST_WEBKIT=1 python3 -m testlab.browser_past_grid` with Playwright and its WebKit browser installed. The [four-camera lab](../testlab/browser_past_grid.py) freezes one picture without a browser error. It checks that the affected camera automatically resumes at the shared playback time while the other three keep their video elements. The test reads timestamps from the video frames to detect a frozen picture even if the media clock advances.
+
+These checks use synthetic recordings. To verify Safari on a recorder, choose an interval with recordings on all four cameras, seek to a previous day and press **Play**. Watch the timestamps on all four pictures through a file change.
+
 ## 0.8.15 Recorded camera grid
 
 Run `python3 -m testlab.browser_past_grid` with Playwright, Chrome and FFmpeg installed. Set `VEOVEO_TEST_WEBKIT=1` to use WebKit or `VEO_TEST_FULL_SIZE=1` for four 2688 × 1520 feeds at 20 fps.

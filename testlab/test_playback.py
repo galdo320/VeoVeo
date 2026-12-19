@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -67,6 +69,118 @@ class PlaybackTests(unittest.TestCase):
         if data and headers.get('Content-Type') == 'application/json':
             data = json.loads(data)
         return handler.code, data, headers
+
+    def flat(self, cam='east', at=0, **options):
+        return self.request(media=True, query=f'cam={cam}&start={self.start}&format=flat&at={self.start+at}',
+                            **options)
+
+    @unittest.skipUnless(shutil.which(C.FFMPEG) and shutil.which(C.FFPROBE), 'requires FFmpeg and ffprobe')
+    def test_flat_mp4_first_frame_at_non_keyframe_with_audio(self):
+        source = self.root / 'synthetic.mp4'
+        subprocess.run([C.FFMPEG, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+                        'testsrc2=size=128x72:rate=10', '-f', 'lavfi', '-i',
+                        'sine=frequency=440:sample_rate=44100', '-c:a', 'aac', '-t', '30',
+                        '-c:v', 'libx264', '-g', '100', '-sc_threshold', '0', '-bf', '2',
+                        '-movflags', '+frag_keyframe+empty_moov+default_base_moof', str(source)],
+                       check=True, timeout=20)
+        self.index(data=source.read_bytes(), duration=30000)
+
+        def frames(path):
+            text = subprocess.check_output([C.FFMPEG, '-v', 'error', '-copyts', '-i', str(path),
+                                            '-map', '0:v:0', '-vsync', '0', '-f', 'framemd5', 'pipe:1'],
+                                           text=True, timeout=15)
+            return {int(row[2]): row[-1].strip() for line in text.splitlines()
+                    if line and not line.startswith('#') for row in [line.split(',')]}
+
+        expected = frames(source)
+        with api._clip_lock:
+            code, data, headers = self.flat(at=15300)
+        self.assertEqual(code, 200)
+        self.assertEqual(headers['Content-Type'], 'video/mp4')
+        self.assertLess(data.index(b'moov'), data.index(b'mdat'))
+        self.assertNotIn(b'moof', data)
+        output = self.root / 'result.mp4'
+        output.write_bytes(data)
+        self.assertEqual(frames(output)[0], expected[153])
+        info = C.probe(output, rtsp=False)
+        self.assertEqual([s['codec_name'] for s in info['streams']], ['h264', 'aac'])
+        for stream in info['streams']:
+            self.assertAlmostEqual(float(stream['start_time']), 0, delta=.1)
+            # B-frame reordering and AAC packet boundaries can extend -t.
+            self.assertAlmostEqual(float(stream['duration']), 12, delta=.5)
+        self.assertEqual(self.flat(at=15300, rng='bytes=0-15')[:2], (206, data[:16]))
+        self.assertEqual(list(Path(C.CACHE_DIR).iterdir()), [])
+
+    def test_flat_requires_valid_indexed_time_and_session(self):
+        path = self.index()
+        base = f'cam=east&start={self.start}'
+        with patch.object(api.subprocess, 'run') as run:
+            self.assertEqual(self.flat(auth=False)[0], 401)
+            self.assertEqual(self.flat(at=-1)[0], 400)
+            self.assertEqual(self.flat(at=60000)[0], 400)
+            self.assertEqual(self.flat(cam='west')[0], 404)
+            self.assertEqual(self.request(query=base+f'&format=flat&at={self.start}')[0], 400)
+            for arg in ('&format=flat', '&at=1', '&format=bad&at=1', '&format=flat&at=x',
+                        '&format=flat&at=1&at=2', '&format=flat&at=1&path=test'):
+                self.assertEqual(self.request(media=True, query=base+arg)[0], 400)
+            path.unlink()
+            self.assertEqual(self.flat()[0], 503)
+            run.assert_not_called()
+
+    def test_flat_window_limits_and_cleanup(self):
+        path = self.index()
+        with patch.object(api.subprocess, 'run') as run:
+            with patch.object(C, 'disk_usage', return_value=(0, 96*1024**2, 0)):
+                self.assertEqual(self.flat()[0], 503)
+            with patch.object(api._flat_slots, 'acquire', return_value=False):
+                self.assertEqual(self.flat()[0], 503)
+            run.assert_not_called()
+
+        def remux(cmd, **kwargs):
+            self.assertEqual(kwargs['timeout'], 10)
+            self.assertEqual(cmd[cmd.index('-fs')+1], str(24 * 1024**2))
+            self.assertEqual(cmd[cmd.index('-t')+1], '0.750')
+            self.assertEqual(cmd[cmd.index('-ss')+1], '59.250')
+            self.assertLess(cmd.index('-ss'), cmd.index('-i'))
+            self.assertNotIn(str(path), cmd)
+            fd, = kwargs['pass_fds']
+            self.assertEqual(os.fstat(fd).st_ino, path.stat().st_ino)
+            self.assertEqual(cmd[cmd.index('-i')+1], f'/dev/fd/{fd}')
+            self.assertEqual(Path(cmd[-1]).parent.parent, Path(C.CACHE_DIR))
+            with open(cmd[-1], 'wb') as partial:
+                partial.truncate(api._FLAT_LIMIT)
+            if fail:
+                raise subprocess.TimeoutExpired(cmd, 10)
+
+        with patch.object(api.subprocess, 'run', remux):
+            for fail in (True, False) * 2:
+                code, data, _ = self.flat(at=59250)
+                self.assertEqual(code, 503)
+                self.assertNotIn(str(self.root), str(data))
+                self.assertEqual(list(Path(C.CACHE_DIR).iterdir()), [])
+        self.assertEqual(self.request(media=True)[0], 200)
+
+    def test_flat_disconnected_client_releases_descriptor_and_permit(self):
+        self.index()
+        slots = threading.BoundedSemaphore(1)
+        outputs = []
+
+        def remux(cmd, **kwargs):
+            Path(cmd[-1]).write_bytes(b'window')
+
+        def disconnected(handler, file, *args):
+            outputs.append(file)
+            self.assertEqual(list(Path(C.CACHE_DIR).iterdir()), [])
+            self.assertEqual(file.read(), b'window')
+            raise BrokenPipeError
+
+        with patch.object(api, '_flat_slots', slots), patch.object(api.subprocess, 'run', remux), \
+                patch.object(api.Handler, 'stream_file', disconnected):
+            with self.assertRaises(BrokenPipeError):
+                self.flat()
+        self.assertTrue(outputs[0].closed)
+        self.assertTrue(slots.acquire(blocking=False))
+        self.assertEqual(list(Path(C.CACHE_DIR).iterdir()), [])
 
     def test_four_cameras_seek_and_stream_while_export_busy(self):
         barrier = threading.Barrier(4, timeout=5)

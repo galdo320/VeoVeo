@@ -178,7 +178,11 @@ def exercise(browser, url, password, touch):
           ui.seek=nextBase-1500;
           for(const p of players)p.video.currentTime=(ui.seek-p.base)/1000;
         }""")
-        page.wait_for_function("players.every(p=>p.base===nextBase)")
+        # The next WebKit window may start slightly before the boundary to
+        # include a keyframe. Check presentation time on both new players.
+        page.wait_for_function("""players.every(p=>p.ready&&p.end>nextBase&&
+            p.base+p.video.currentTime*1000>=nextBase&&
+            Math.abs(p.base+p.video.currentTime*1000-ui.seek)<700)""")
         check('Next MP4 window')
         act('live')
         check('Back to live',live=True)
@@ -190,7 +194,7 @@ def exercise(browser, url, password, touch):
             page.evaluate("""reason=>{
               const play=HTMLMediaElement.prototype.play;
               HTMLMediaElement.prototype.play=function(){
-                if(!this.muted&&this.src.includes('/api/playback.mp4')){
+                if(!this.muted&&(this.playbackObject||this.src.includes('/api/playback.mp4'))){
                   HTMLMediaElement.prototype.play=play;
                   return Promise.reject(new DOMException('Simulated playback refusal',reason));
                 }

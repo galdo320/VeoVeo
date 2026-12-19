@@ -163,6 +163,14 @@ function attachFeed(tile,c) {
         : '<div class="sampleFrame">'+media.innerHTML+(ui.zones?zoneRects(c.motion.zones):'')+'</div>';
     } else mountVideo(media,c,tile.dataset.quality);
 }
+function releaseMedia(video){
+  video.removeAttribute('src');
+  video.load();
+  if(video.playbackObject){
+    URL.revokeObjectURL(video.playbackObject);
+    delete video.playbackObject;
+  }
+}
 function disposePlayer(p) {
   p.dead=true;
   p.lookup?.abort();
@@ -173,13 +181,12 @@ function disposePlayer(p) {
   clearTimeout(p.checkReady);
   if(p.lease)lease(p,true).catch(()=>{});
   if(p.frameToken!=null)p.video.cancelVideoFrameCallback?.(p.frameToken);
-  if(p.next){p.next.removeAttribute('src');p.next.load();p.next=null;}
+  if(p.next){releaseMedia(p.next);p.next=null;}
   clearTimeout(p.watch);
   clearTimeout(p.retry);
   clearInterval(p.timer);
   p.hls?.destroy();
-  p.video.removeAttribute('src');
-  p.video.load();
+  releaseMedia(p.video);
 }
 function disposePlayers() {
   exitZoom(false);
@@ -469,9 +476,10 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     if(p.lease){lease(p,true).catch(()=>{});p.lease=false;}
     clearInterval(p.watch);
     p.hls?.destroy();p.hls=null;
-    video.removeAttribute('src');
-    video.load();
+    releaseMedia(video);
     if(historical) {
+      clearInterval(p.timer);
+      if(p.next){releaseMedia(p.next);p.next=null;}
       p.lookup.abort();
       if(attempt<2){
         indicator(t('Retrying recording…','Reintentando la grabación…'));
@@ -562,6 +570,8 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   });
   if(historical){
     p.target=p.base;
+    const webkit=/AppleWebKit/.test(navigator.userAgent)&&!/(Chrome|Chromium|Edg|OPR)\//.test(navigator.userAgent);
+    p.flat=continuation?.next ? continuation.flat : (webkit ? attempt<2 : attempt>0);
     p.lookup=new AbortController();
     p.watch=setTimeout(fallback,20000);
     indicator(t('Loading recording…','Cargando grabación…'));
@@ -584,6 +594,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       clearTimeout(p.watch);
       indicator('');
       p.ready=true;
+      watchRecording(p,fallback);
       updateQuality();
       p.refreshZones();
       syncPlayback(p);
@@ -598,10 +609,12 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
           t('No recording at this time','Sin grabación a esta hora'));
         return;
       }
-      p.base=segment.start_ms;
-      p.end=segment.end_ms;
+      p.segmentStart=segment.start_ms;
+      p.base=p.flat?windowStart(segment,p.target):p.segmentStart;
+      p.end=p.flat?Math.min(segment.end_ms,p.base+12000):segment.end_ms;
       for(const event of ['loadedmetadata','loadeddata','canplay','seeked'])video.addEventListener(event,position);
-      if(!continuation?.next||video.error)video.src=recordingURL(p.c.id,p.base);
+      if(!continuation?.next)loadRecording(p,video,segment,p.target).catch(fallback);
+      else if(video.error)fallback();
       else position();
     }
     if(continuation?.segment)open(continuation.segment);
@@ -773,9 +786,47 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   }else fallback();
   }
 }
-// Playback reads the indexed MP4 directly. Only an explicit clip export
-// should queue for the recorder's remux worker.
-const recordingURL=(cam,start)=>'/api/playback.mp4?'+new URLSearchParams({cam,start});
+// Let WebKit decode a keyframe before presenting a non-keyframe seek.
+const windowStart=(segment,at)=>Math.max(segment.start_ms,at-3000);
+// WebKit may turn its clock while still showing the first frame of a long
+// fragmented file. Fetch a complete, independently seekable window once.
+async function loadRecording(p,video,segment,at){
+  const query=new URLSearchParams({cam:p.c.id,start:segment.start_ms});
+  const url='/api/playback.mp4?';
+  if(!p.flat){video.src=url+query;return;}
+  query.set('format','flat');
+  query.set('at',windowStart(segment,at));
+  const res=await fetch(url+query,{signal:p.lookup.signal,mode:'same-origin',cache:'no-store'});
+  if(!res.ok||!res.headers.get('Content-Type')?.startsWith('video/mp4'))throw Error('Recording unavailable');
+  const blob=await res.blob();
+  if(p.dead||p.error||p.lookup.signal.aborted)return;
+  if(!blob.size||blob.size>24*1024*1024)throw Error('Invalid recording size');
+  video.playbackObject=URL.createObjectURL(blob);
+  video.src=video.playbackObject;
+}
+function watchRecording(p,retry){
+  const video=p.video;
+  p.lastFrame=performance.now();
+  let last=-1;
+  function progress(time){
+    if(time!==last){p.lastFrame=performance.now();last=time;}
+  }
+  function sample(_,frame){
+    if(p.dead||p.error)return;
+    progress(frame.mediaTime);
+    p.frameToken=video.requestVideoFrameCallback(sample);
+  }
+  if(video.requestVideoFrameCallback)p.frameToken=video.requestVideoFrameCallback(sample);
+  p.timer=setInterval(()=>{
+    const stamp=performance.now();
+    if(!ui.playing||document.hidden||ui.seek<p.base||video.ended){
+      p.lastFrame=stamp;
+      return;
+    }
+    if(!video.requestVideoFrameCallback)progress(video.currentTime);
+    if(stamp-p.lastFrame>3500)retry();
+  },500);
+}
 async function recordingAt(p,start){
   const res=await fetch('/api/playback?'+new URLSearchParams({cam:p.c.id,start}),{
     signal:p.lookup.signal,cache:'no-store',mode:'same-origin'
@@ -814,13 +865,14 @@ function syncPlayback(p) {
     }
     return;
   }
-  if(ui.playing&&!p.prepared&&p.end-ui.seek<8000){
+  if(ui.playing&&!p.prepared&&p.end-ui.seek<Math.min(10000,6000*Math.max(1,ui.speed))){
     p.prepared=true;
-    recordingAt(p,p.end).then(segment=>{
+    recordingAt(p,p.end).then(async segment=>{
       if(!segment||p.dead||p.error)return;
       const next=document.createElement('video');
       next.preload='auto';next.playsInline=true;next.muted=true;
-      next.src=recordingURL(p.c.id,segment.start_ms);
+      await loadRecording(p,next,segment,p.end);
+      if(p.dead||p.error){releaseMedia(next);return;}
       p.nextSegment=segment;
       p.next=next;
     }).catch(()=>{}); // A speculative miss is retried at the boundary.
@@ -835,7 +887,7 @@ function restartRecording(p,at,tries=0,next=null){
   disposePlayer(p);
   players=players.filter(x=>x!==p);
   p.media.replaceChildren();
-  mountVideo(p.media,p.c,p.quality,{tries},{next,at,segment:next?p.nextSegment:null});
+  mountVideo(p.media,p.c,p.quality,{tries},{next,at:next?p.end:at,flat:p.flat,segment:next?p.nextSegment:null});
 }
 function tick() {
   const stamp=performance.now();
@@ -864,10 +916,12 @@ function tick() {
     const viable=players.filter(p=>p.ready&&!p.finished&&!p.dead&&!p.error);
     // A stalled tile cannot keep the others at the same frame forever.
     const current=viable.filter(p=>p.base<=ui.seek);
-    const leader=current.find(p=>!p.video.seeking&&!p.video.paused&&p.video.readyState>=3)||current[0];
-    if(leader){
-      const v=leader.video;
-      if(!v.seeking)ui.seek=Math.max(ui.seek,Math.round(leader.base+v.currentTime*1000));
+    if(current.length){
+      for(const p of current){
+        const v=p.video;
+        if(v.seeking||v.paused||v.readyState<2||stamp-p.lastFrame>850)continue;
+        ui.seek=Math.max(ui.seek,Math.min(p.end,Math.round(p.base+v.currentTime*1000)));
+      }
     }else if(viable.length){
       // Only step over a shared gap once every camera has resolved its lookup.
       if(players.every(p=>p.ready||p.finished||p.error&&!p.retry))

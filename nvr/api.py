@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlparse
 from . import common as C, first_run, tailnet
 from . import protection, storage, onboarding, update_client, monitor, bookmarks, record_health, preview, realtime
 
-VERSION = '0.8.15'
+VERSION = '0.8.16'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
 _account_lock = threading.RLock()
@@ -22,6 +22,9 @@ _active_changes = 0
 WEB_DIR = os.environ.get('NVR_WEB', os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'web'))
 CLIP_CACHE_BYTES = 400 * 1024 * 1024
 _clip_lock = threading.Lock()
+_FLAT_LIMIT = 24 * 1024 * 1024
+_FLAT_WORKERS = 3
+_flat_slots = threading.BoundedSemaphore(_FLAT_WORKERS)
 _stats_lock = threading.Lock()
 _cpu_sample = None
 _net_sample = None
@@ -273,6 +276,36 @@ def _playback_segment(cam, at, exact):
     # player can wait there without accumulating an offset at each boundary.
     return db.execute(query + """s.start_ms>? AND s.start_ms<=? ORDER BY s.start_ms LIMIT 1""",
                       (cam, at, min(at + _TIMELINE_TOLERANCE_MS, C.now_ms()))).fetchone()
+
+
+def _flat_window(stack, fd, offset_ms, duration_ms):
+    """Short seekable MP4 for browsers that stall on fragmented recordings."""
+    if not _flat_slots.acquire(timeout=2):
+        raise OSError('Playback busy')
+    stack.callback(_flat_slots.release)
+    # Reserve space for every concurrent conversion and the live ring buffers.
+    # Never evict an export or queue behind the export lock.
+    if C.disk_usage(C.CACHE_DIR)[1] < 96 * 1024**2 + _FLAT_WORKERS * _FLAT_LIMIT:
+        raise OSError('Playback space unavailable')
+    with tempfile.TemporaryDirectory(dir=C.CACHE_DIR) as tmp:
+        output = os.path.join(tmp, 'window.mp4')
+        # Preserve negative preroll for the edit list. The browser can decode
+        # from the preceding keyframe while presenting the requested time.
+        cmd = [C.FFMPEG, '-nostdin', '-v', 'error', '-ss', '%.3f' % (offset_ms / 1000),
+               '-threads', '1', '-protocol_whitelist', 'file', '-f', 'mov', '-i', '/dev/fd/%d' % fd,
+               '-map', '0:v:0', '-map', '0:a:0?', '-map_metadata', '-1', '-map_chapters', '-1',
+               '-t', '%.3f' % (min(duration_ms, 12000) / 1000), '-fs', str(_FLAT_LIMIT),
+               '-c', 'copy', '-avoid_negative_ts', 'disabled', '-use_editlist', '1',
+               '-movflags', '+faststart', output]
+        subprocess.run(cmd, pass_fds=(fd,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=10, check=True)
+        window = stack.enter_context(open(output, 'rb'))
+        # FFmpeg may exit successfully after hitting -fs. Reject truncated
+        # output rather than advancing the playhead beyond missing footage.
+        if not 0 < os.fstat(window.fileno()).st_size < _FLAT_LIMIT:
+            raise OSError('Invalid playback window')
+        # Unlink before delivery. Only this request keeps the descriptor alive.
+        return window
 
 
 # ───────────────────────────── clip building ─────────────────────────────
@@ -576,19 +609,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def playback(self, query, media):
         from . import filmstrip
-        if (set(query) != {'cam', 'start'} or any(len(v) != 1 for v in query.values())
+        flat = media and query.get('format') == ['flat']
+        keys = {'cam', 'start', 'format', 'at'} if flat else {'cam', 'start'}
+        if (set(query) != keys or any(len(v) != 1 for v in query.values())
                 or not C.SAFE_ID.fullmatch(query['cam'][0])
-                or not re.fullmatch(r'[0-9]{1,15}', query['start'][0])):
+                or not re.fullmatch(r'[0-9]{1,15}', query['start'][0])
+                or (flat and not re.fullmatch(r'[0-9]{1,15}', query['at'][0]))):
             return self.send_error_json(400, 'Choose a camera and a recording time.')
-        cam, at = query['cam'][0], int(query['start'][0])
-        if not 0 < at <= C.now_ms():
+        cam, start = query['cam'][0], int(query['start'][0])
+        at = int(query['at'][0]) if flat else start
+        if not 0 < start <= at <= C.now_ms():
             return self.send_error_json(400, 'Invalid recording time.')
         with ExitStack() as stack:
             try:
                 root = C.recording_root()
                 if root not in C.ALLOWED_ROOTS or not os.path.isdir(root) or os.path.islink(root):
                     raise FileNotFoundError
-                row = _playback_segment(cam, at, media)
+                row = _playback_segment(cam, start, media)
                 if row is not None:
                     if not isinstance(row['path'], str) or not C.root_ok(row['path']):
                         raise FileNotFoundError
@@ -603,8 +640,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({'start_ms': None, 'end_ms': None})
             if not media:
                 return self.send_json({'start_ms': row['start_ms'], 'end_ms': row['start_ms'] + row['dur_ms']})
-            with os.fdopen(fd, 'rb', closefd=False) as f:
-                return self.stream_file(f, 'playback.mp4', 'video/mp4', 'private, no-store', None)
+            if flat:
+                remaining = start + row['dur_ms'] - at
+                if remaining <= 0:
+                    return self.send_error_json(400, 'Invalid recording time.')
+                try:
+                    f = _flat_window(stack, fd, at - start, remaining)
+                except (OSError, subprocess.SubprocessError):
+                    return self.send_error_json(503, 'Playback window unavailable.')
+            else:
+                f = stack.enter_context(os.fdopen(fd, 'rb', closefd=False))
+            return self.stream_file(f, 'playback.mp4', 'video/mp4', 'private, no-store', None)
 
     def api_get(self, path, q):
         one = lambda k, d=None: (q.get(k) or [d])[0]
