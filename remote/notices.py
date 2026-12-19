@@ -30,7 +30,7 @@ def generate(binary, expected):
         raise SystemExit('The linked Tailscale module differs from TSNET_VERSION.')
     yield 'VeoVeo | Optional Tailscale node | linux/amd64 | ' + module['Version']
     yield 'Third-party license notices for the distributed executable.'
-    yield 'Component source: https://github.com/galdo320/VeoVeo/tree/v0.8.14/remote'
+    yield 'Component source: https://github.com/galdo320/VeoVeo/tree/v0.8.15/remote'
     yield 'This application uses the Tailscale Go library. Tailscale is a trademark of Tailscale Inc.'
     yield from notices('Go ' + runtime.removeprefix('go'), Path(go('env', 'GOROOT')),
                        'https://go.dev/dl/' + runtime + '.src.tar.gz')

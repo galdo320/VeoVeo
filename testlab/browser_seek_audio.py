@@ -4,6 +4,7 @@ from http.server import ThreadingHTTPServer
 import os
 from pathlib import Path
 import secrets
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 import threading
@@ -44,9 +45,11 @@ def lab(stack):
                         str(picture/'s%d.ts'), str(picture/'index.m3u8')], check=True)
         db.execute("INSERT INTO cameras(id,name,url_main,audio,video_codec,audio_codec,width,height,added_ms) "
                    "VALUES (?,?,?,1,'h264','aac',320,180,?)", (name,name,str(source),stamp))
+        folder = storage/name/'2025-01-02'/'12'
+        folder.mkdir(parents=True)
         for i in range(2,12):
-            part = storage/f'{name}-{i}.mp4'
-            os.link(source,part)
+            part = folder/f'{i:04d}.mp4'
+            shutil.copyfile(source,part)
             db.execute('INSERT INTO segments(cam,path,start_ms,dur_ms,size) VALUES(?,?,?,?,?)',
                        (name,str(part),stamp-i*60000,60000,part.stat().st_size))
     port = start_server(stack, ThreadingHTTPServer((HOST,0),api.Handler))
@@ -171,9 +174,9 @@ def exercise(browser, url, password, touch):
         act('play')
         check('Resume after paused seek')
         page.evaluate("""()=>{
-          window.nextBase=players[0].base+windowMs;
+          window.nextBase=players[0].end;
           ui.seek=nextBase-1500;
-          for(const p of players)p.video.currentTime=43.5;
+          for(const p of players)p.video.currentTime=(ui.seek-p.base)/1000;
         }""")
         page.wait_for_function("players.every(p=>p.base===nextBase)")
         check('Next MP4 window')
@@ -187,7 +190,7 @@ def exercise(browser, url, password, touch):
             page.evaluate("""reason=>{
               const play=HTMLMediaElement.prototype.play;
               HTMLMediaElement.prototype.play=function(){
-                if(!this.muted&&this.src.includes('/api/clip.mp4')){
+                if(!this.muted&&this.src.includes('/api/playback.mp4')){
                   HTMLMediaElement.prototype.play=play;
                   return Promise.reject(new DOMException('Simulated playback refusal',reason));
                 }

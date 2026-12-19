@@ -5,13 +5,14 @@ clips built on demand with stream copy, and the JSON the UI needs.
 Updates and optional remote access use the configured public release source.
 """
 import hashlib, json, mimetypes, os, re, secrets, sqlite3, subprocess, tempfile, threading, time
+from contextlib import ExitStack
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 from . import common as C, first_run, tailnet
 from . import protection, storage, onboarding, update_client, monitor, bookmarks, record_health, preview, realtime
 
-VERSION = '0.8.14'
+VERSION = '0.8.15'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
 _account_lock = threading.RLock()
@@ -213,7 +214,10 @@ def full_state():
     }
 
 
-def merge_intervals(rows, tolerance=2500):
+_TIMELINE_TOLERANCE_MS = 2500
+
+
+def merge_intervals(rows, tolerance=_TIMELINE_TOLERANCE_MS):
     out = []
     for r in rows:
         s, e = r['start_ms'], r['start_ms'] + (r['dur_ms'] or 0)
@@ -247,6 +251,28 @@ def timeline(cam, start, end):
         'events': [{'id': e['id'], 'cam': cam, 'start_ms': e['start_ms'],
                     'dur': round(max(0, (e['end_ms'] or e['start_ms']) - e['start_ms']) / 1000, 1)} for e in evs],
     }
+
+
+def _playback_segment(cam, at, exact):
+    """Resolve UTC milliseconds against the index, never local-time filenames."""
+    db = C.db()
+    query = """SELECT s.*, i.inode, i.mtime_ns FROM segments s
+               JOIN cameras c ON c.id=s.cam LEFT JOIN recording_identity i ON i.path=s.path
+               WHERE s.cam=? AND s.dur_ms>0 AND """
+    if exact:
+        # A Range request must never move to a different file after eviction.
+        return db.execute(query + 's.start_ms=?', (cam, at)).fetchone()
+    # Like the filmstrip, bound the backwards seek even in a long archive.
+    # A restarted writer can briefly overlap the previous segment.
+    row = db.execute(query + """s.start_ms IN (SELECT start_ms FROM segments WHERE cam=? AND start_ms<=?
+                             ORDER BY start_ms DESC LIMIT 4) AND s.start_ms+s.dur_ms>?
+                             ORDER BY s.start_ms DESC LIMIT 1""", (cam, cam, at, at)).fetchone()
+    if row is not None:
+        return row
+    # The timeline merges short boundaries. Return the true next start so the
+    # player can wait there without accumulating an offset at each boundary.
+    return db.execute(query + """s.start_ms>? AND s.start_ms<=? ORDER BY s.start_ms LIMIT 1""",
+                      (cam, at, min(at + _TIMELINE_TOLERANCE_MS, C.now_ms()))).fetchone()
 
 
 # ───────────────────────────── clip building ─────────────────────────────
@@ -548,6 +574,38 @@ class Handler(BaseHTTPRequestHandler):
         except update_client.UpdateError as exc:
             return self.send_json({'error': str(exc), 'code': str(exc)}, exc.code)
 
+    def playback(self, query, media):
+        from . import filmstrip
+        if (set(query) != {'cam', 'start'} or any(len(v) != 1 for v in query.values())
+                or not C.SAFE_ID.fullmatch(query['cam'][0])
+                or not re.fullmatch(r'[0-9]{1,15}', query['start'][0])):
+            return self.send_error_json(400, 'Choose a camera and a recording time.')
+        cam, at = query['cam'][0], int(query['start'][0])
+        if not 0 < at <= C.now_ms():
+            return self.send_error_json(400, 'Invalid recording time.')
+        with ExitStack() as stack:
+            try:
+                root = C.recording_root()
+                if root not in C.ALLOWED_ROOTS or not os.path.isdir(root) or os.path.islink(root):
+                    raise FileNotFoundError
+                row = _playback_segment(cam, at, media)
+                if row is not None:
+                    if not isinstance(row['path'], str) or not C.root_ok(row['path']):
+                        raise FileNotFoundError
+                    # Pin the indexed file through retention, with the same scoped
+                    # no-follow opens and identity checks as recording diagnostics.
+                    fd, _ = stack.enter_context(filmstrip._open(row))
+            except (OSError, ValueError, sqlite3.Error):
+                return self.send_error_json(503, 'Recording storage unavailable.')
+            if row is None:
+                if media:
+                    return self.send_error_json(404, 'Recording unavailable.')
+                return self.send_json({'start_ms': None, 'end_ms': None})
+            if not media:
+                return self.send_json({'start_ms': row['start_ms'], 'end_ms': row['start_ms'] + row['dur_ms']})
+            with os.fdopen(fd, 'rb', closefd=False) as f:
+                return self.stream_file(f, 'playback.mp4', 'video/mp4', 'private, no-store', None)
+
     def api_get(self, path, q):
         one = lambda k, d=None: (q.get(k) or [d])[0]
         if path == '/api/state':
@@ -572,6 +630,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/filmstrip':
             from . import filmstrip
             return filmstrip.serve(self, q)
+        if path in ('/api/playback', '/api/playback.mp4'):
+            return self.playback(q, media=path.endswith('.mp4'))
         if path == '/api/recording-check':
             from . import record_check
             cid = one('cam', '')

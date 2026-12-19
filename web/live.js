@@ -165,6 +165,7 @@ function attachFeed(tile,c) {
 }
 function disposePlayer(p) {
   p.dead=true;
+  p.lookup?.abort();
   p.releaseStart?.();
   p.cancelProbe?.();
   p.closePeer?.();
@@ -471,8 +472,14 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     video.removeAttribute('src');
     video.load();
     if(historical) {
-      const recent=now()-p.base < (state.settings.segment_seconds+15)*1000;
-      playerMessage(p,recent?t('Recent video may still be processing','El video reciente podría estar en proceso'):t('Clip unavailable','Clip no disponible'));
+      p.lookup.abort();
+      if(attempt<2){
+        indicator(t('Retrying recording…','Reintentando la grabación…'));
+        p.retry=setTimeout(()=>restartRecording(p,ui.seek,attempt+1),500*(attempt+1));
+      }else{
+        indicator(t('Could not load recording · Retry','No se pudo cargar la grabación · Reintentar'),
+          ()=>restartRecording(p,ui.seek));
+      }
       return;
     }
     rememberFailure(reason);
@@ -552,18 +559,53 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     if(!active())return;
     updateQuality();
     p.refreshZones();
-    if(historical){
-      clearTimeout(p.watch);p.ready=true;syncPlayback(p);
-    }
   });
   if(historical){
-    p.watch=setTimeout(fallback,25000);
-    if(continuation?.next&&!video.error){
-      if(video.readyState>=2)video.dispatchEvent(new Event('loadeddata'));
-    }else video.src=clip(c.id,p.base,windowMs);
-    // Use the seek gesture while it is still active. Waiting for loadeddata
-    // before an audible play() can lose the browser's user activation.
-    if(ui.playing&&ui.sound===c.id&&video.paused)playRecording(p);
+    p.target=p.base;
+    p.lookup=new AbortController();
+    p.watch=setTimeout(fallback,20000);
+    indicator(t('Loading recording…','Cargando grabación…'));
+    // A paused seek must also decode the selected frame. Never let the
+    // beginning of a file take over the shared clock while seeking.
+    let positioned=false;
+    function position(){
+      if(!active()||p.ready||ui.seek===null||!p.end||!video.readyState||video.seeking)return;
+      if(ui.seek>=p.end)return restartRecording(p,ui.seek);
+      const goal=Math.max(0,(ui.seek-p.base)/1000);
+      const offset=Math.min(goal,Math.max(0,video.duration-.05));
+      // Do this only once. While a slow seek decodes, the other cameras
+      // keep advancing. Chasing them on every seeked can starve this tile.
+      if(!positioned&&Math.abs(video.currentTime-offset)>.15){
+        positioned=true;
+        video.currentTime=offset;
+        return;
+      }
+      if(video.readyState<2)return;
+      clearTimeout(p.watch);
+      indicator('');
+      p.ready=true;
+      updateQuality();
+      p.refreshZones();
+      syncPlayback(p);
+    }
+    function open(segment){
+      if(!active())return;
+      if(!segment){
+        clearTimeout(p.watch);
+        p.finished=true;
+        const recent=now()-p.target < (state.settings.segment_seconds+15)*1000;
+        playerMessage(p,recent?t('Recent video may still be processing','El video reciente podría estar en proceso'):
+          t('No recording at this time','Sin grabación a esta hora'));
+        return;
+      }
+      p.base=segment.start_ms;
+      p.end=segment.end_ms;
+      for(const event of ['loadedmetadata','loadeddata','canplay','seeked'])video.addEventListener(event,position);
+      if(!continuation?.next||video.error)video.src=recordingURL(p.c.id,p.base);
+      else position();
+    }
+    if(continuation?.segment)open(continuation.segment);
+    else recordingAt(p,p.target).then(open).catch(fallback);
     return;
   }
   indicator(recovery.recorderOnce&&wantsRTC(p)?t('Connecting via recorder…','Conectando con el grabador…'):
@@ -731,7 +773,20 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   }else fallback();
   }
 }
-const windowMs=45000;
+// Playback reads the indexed MP4 directly. Only an explicit clip export
+// should queue for the recorder's remux worker.
+const recordingURL=(cam,start)=>'/api/playback.mp4?'+new URLSearchParams({cam,start});
+async function recordingAt(p,start){
+  const res=await fetch('/api/playback?'+new URLSearchParams({cam:p.c.id,start}),{
+    signal:p.lookup.signal,cache:'no-store',mode:'same-origin'
+  });
+  if(!res.ok)throw Error('Recording lookup failed');
+  const segment=await res.json();
+  if(segment.start_ms===null&&segment.end_ms===null)return null;
+  if(!Number.isSafeInteger(segment.start_ms)||!Number.isSafeInteger(segment.end_ms)||
+      segment.end_ms<=Math.max(start,segment.start_ms))throw Error('Invalid recording interval');
+  return segment;
+}
 function playRecording(p){
   p.video.play().catch(err=>{
     // A fast seek, pause or disposal can reject the previous play promise.
@@ -745,41 +800,42 @@ function playRecording(p){
 function syncPlayback(p) {
   if(!p.ready||p.error||p.dead||p.finished||ui.seek===null)return;
   const v=p.video, goal=(ui.seek-p.base)/1000;
-  if(v.ended||goal>=v.duration) {
+  // A short break in one camera must not skip frames on the other cameras.
+  if(goal<0){
     if(!v.paused)v.pause();
-    if(v.duration>=windowMs/1000-.2 && ui.playing){
-      advanceWindow(p);
-      return;
-    }
-    if(!p.finished) {
-      p.finished=true;
-      playerMessage(p,t('End of clip','Fin del clip'),'history');
+    return;
+  }
+  if(ui.seek>=p.end||v.ended||goal>=v.duration){
+    if(ui.playing){
+      const at=Math.max(ui.seek,p.end);
+      const next=p.next && !p.next.error && p.nextSegment.end_ms>at ? p.next : null;
+      if(next)p.next=null;
+      restartRecording(p,at,0,next);
     }
     return;
   }
-  if(ui.playing && !p.next && !p.prepared && v.duration>=windowMs/1000-.2 && goal>windowMs/1000-8) {
+  if(ui.playing&&!p.prepared&&p.end-ui.seek<8000){
     p.prepared=true;
-    const next=document.createElement('video');
-    next.preload='auto';next.playsInline=true;next.muted=true;
-    next.src=clip(p.c.id,p.base+windowMs,windowMs);
-    p.next=next;
+    recordingAt(p,p.end).then(segment=>{
+      if(!segment||p.dead||p.error)return;
+      const next=document.createElement('video');
+      next.preload='auto';next.playsInline=true;next.muted=true;
+      next.src=recordingURL(p.c.id,segment.start_ms);
+      p.nextSegment=segment;
+      p.next=next;
+    }).catch(()=>{}); // A speculative miss is retried at the boundary.
   }
-  if(Math.abs(v.currentTime-goal)>.45) v.currentTime=Math.max(0,goal);
+  if(!v.seeking&&Math.abs(v.currentTime-goal)>.45)v.currentTime=Math.max(0,goal);
   v.playbackRate=ui.speed;
   if(ui.playing && v.paused)playRecording(p);
   else if(!ui.playing && !v.paused)v.pause();
 }
-function advanceWindow(p){
-  const at=p.base+windowMs;
-  const media=p.media;
-  const next=p.next;
-  p.next=null;
+function restartRecording(p,at,tries=0,next=null){
+  if(p.dead||!p.media.isConnected||ui.seek===null)return;
   disposePlayer(p);
   players=players.filter(x=>x!==p);
-  // Reuse the already buffered element. Keep the common UTC playhead across cameras.
-  if(ui.seek<at && at-ui.seek<=700)ui.seek=at;
-  media.replaceChildren();
-  mountVideo(media,p.c,p.quality,undefined,{next,at});
+  p.media.replaceChildren();
+  mountVideo(p.media,p.c,p.quality,{tries},{next,at,segment:next?p.nextSegment:null});
 }
 function tick() {
   const stamp=performance.now();
@@ -798,7 +854,7 @@ function tick() {
   }
   if(ui.seek!==null && ui.playing) {
     if(!demo && players.length && !players.some(p=>p.ready&&!p.finished&&!p.error)) {
-      if(players.every(p=>p.error||p.finished)) {
+      if(players.every(p=>(p.error&&!p.retry)||p.finished)) {
         ui.playing=false;timelineControls();paintTracks();
       }
       return;
@@ -807,22 +863,24 @@ function tick() {
     // the displayed clock ahead of the recorded frames.
     const viable=players.filter(p=>p.ready&&!p.finished&&!p.dead&&!p.error);
     // A stalled tile cannot keep the others at the same frame forever.
-    const leader=viable.find(p=>!p.video.seeking&&!p.video.paused&&p.video.readyState>=3)||viable[0];
+    const current=viable.filter(p=>p.base<=ui.seek);
+    const leader=current.find(p=>!p.video.seeking&&!p.video.paused&&p.video.readyState>=3)||current[0];
     if(leader){
       const v=leader.video;
-      if(!v.seeking)ui.seek=Math.round(leader.base+v.currentTime*1000);
+      if(!v.seeking)ui.seek=Math.max(ui.seek,Math.round(leader.base+v.currentTime*1000));
+    }else if(viable.length){
+      // Only step over a shared gap once every camera has resolved its lookup.
+      if(players.every(p=>p.ready||p.finished||p.error&&!p.retry))
+        ui.seek=Math.min(...viable.map(p=>p.base));
     }else ui.seek+=jump*ui.speed;
     if(ui.seek>=now())return goTo(null);
     if(ui.seek>anchor) {ui.end=Math.min(now(),ui.seek+ui.span*.8);updateTimeline();}
     for(const p of [...players]){
       // A second camera can carry the playhead across this camera's gap.
       // Only rejoin on a new recorded interval, never loop on the failed file.
-      if((p.finished||p.error)&&tracks[p.c.id]?.segments.some(([a,b])=>
-          a>p.base && a<=ui.seek && ui.seek<b)){
-        disposePlayer(p);
-        players=players.filter(other=>other!==p);
-        p.media.replaceChildren();
-        mountVideo(p.media,p.c,p.quality);
+      if((p.finished||p.error)&&!p.retry&&((p.end&&ui.seek>=p.end)||
+          tracks[p.c.id]?.segments.some(([a,b])=>a>p.target&&a<=ui.seek&&ui.seek<b))){
+        restartRecording(p,ui.seek);
       }else syncPlayback(p);
     }
     $$('.rec time').forEach(el=>el.textContent=timeOf(ui.seek,true));

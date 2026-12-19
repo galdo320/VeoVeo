@@ -2,19 +2,16 @@ name: Verify Synology installer
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/synology.yml
-      - tools/synology_spk.py
-      - testlab/spk_smoke.py
-      - testlab/spk_smoke.sh
+  # The signed SPK only exists after the release has been published.
+  release:
+    types: [published]
 
 permissions:
   contents: read
 
 jobs:
   signed-package:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:

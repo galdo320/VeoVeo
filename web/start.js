@@ -195,7 +195,12 @@ async function dispatch(el) {
     case 'play':
       if(ui.seek===null)return fromLive(120,true);
       if(!ui.playing&&players.length&&players.every(p=>p.error||p.finished))return goTo(ui.seek,true);
-      ui.playing=!ui.playing;players.forEach(syncPlayback);timelineControls();return paintTracks();
+      ui.playing=!ui.playing;
+      for(const p of [...players]){
+        if(ui.playing&&p.error&&!p.retry)restartRecording(p,ui.seek);
+        else syncPlayback(p);
+      }
+      timelineControls();return paintTracks();
     case 'skip':return ui.seek===null?fromLive(10):goTo(ui.seek+Number(id)*1000);
     case 'live':return goTo(null);
     case 'hour':return goTo((ui.seek??now())+Number(id)*ui.span);

@@ -1,5 +1,13 @@
 # VeoVeo preview validation
 
+## 0.8.15 Recorded camera grid
+
+Run `python3 -m testlab.browser_past_grid` with Playwright, Chrome and FFmpeg installed. Set `VEOVEO_TEST_WEBKIT=1` to use WebKit or `VEO_TEST_FULL_SIZE=1` for four 2688 × 1520 feeds at 20 fps.
+
+The [playback lab](../testlab/browser_past_grid.py) uses four synthetic H.264/AAC recordings, a temporary recorder and a browser in a different time zone. With the export worker held busy, Chromium and WebKit displayed the correct camera and date markers on all four tiles. The test checks a paused seek, a change to the previous date, a temporary read error on one tile, staggered file boundaries and rapid changes of position. No camera footage is included.
+
+The [audio lab](../testlab/browser_seek_audio.py) checks that the selected camera keeps audio focus through seeks and file changes. The [API tests](../testlab/test_playback.py) cover authentication, concurrent byte ranges, file identity, retention and missing intervals. These local checks cannot establish whether a particular recorder retained a particular interval.
+
 ## 0.8.14 Automatic tsnet updates on Synology
 
 The [first signed channel build](https://github.com/galdo320/VeoVeo/actions/runs/49933953125) published Tailscale 1.106.7. Local verification accepted the published manifest and rejected a modified copy. A separate two-node lab test with WebKit, four synthetic 2688 × 1520 H.264 feeds and Opus audio kept all four recorders running. The remote helper declined all 20 restart requests during active viewing.

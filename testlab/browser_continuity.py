@@ -240,7 +240,7 @@ def sample(root, args, results):
         wait(lambda:min(ends().values())>a+55000,70)
         third=view()
         third.evaluate('a=>{ui.speed=4;goTo(a,true)}',a)
-        third.wait_for_function('a=>ui.seek>a+46500&&players.length===4&&players.every(p=>p.ready&&!p.error&&p.base>=a+45000)',arg=a,timeout=35000)
+        third.wait_for_function('a=>ui.seek>a+46500&&players.length===4&&players.every(p=>p.ready&&!p.error&&p.base<=ui.seek&&p.end>ui.seek)',arg=a,timeout=35000)
         skew=third.evaluate('()=>players.map(p=>Math.round(p.base+p.video.currentTime*1000-ui.seek))')
         results['playback_skew_ms']=skew
         assert max(skew)-min(skew)<1000

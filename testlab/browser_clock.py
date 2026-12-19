@@ -42,7 +42,10 @@ def main():
             if url.path == '/api/timeline':
                 interval = [int(query[k][0]) for k in ('start', 'end')]
                 return request.fulfill(json=dict(segments=[interval], events=[]))
+            if url.path == '/api/playback':
+                return request.fulfill(json=dict(start_ms=None, end_ms=None))
             if url.path == '/api/clip.mp4':
+                assert request.request.method == 'HEAD' and query.get('download') == ['1']
                 return request.fulfill(content_type='video/mp4', body=b'')
             return request.fulfill(path=WEB/(url.path.lstrip('/') or 'index.html'))
 
