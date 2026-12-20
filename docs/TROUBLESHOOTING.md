@@ -18,7 +18,9 @@ Select **Diagnostics → Check recording** from the camera menu. The report coun
 
 ## The tile shows a still picture or falls back to HLS
 
-Choose **Settings → Live video on this device → Automatic · WebRTC first** and select the main H.264 profile. The grid staggers camera connections to give each decoder time to start. Leave the tab visible while the cameras connect. If the viewer switches to HLS, it continues playing while it checks for WebRTC in the background. Retry intervals grow from six seconds up to 90 seconds after repeated failures. An explicit HLS selection, a recording being played back or an extra live profile stays on its chosen path.
+Choose **Settings → Live video on this device → Automatic · WebRTC first** and select the main H.264 profile. The grid starts up to four connections together while recent activity loads separately. Keep the tab visible. A preview can appear before the first moving frame. For a per-camera measurement, open **Camera options → Diagnostics** and check **First frame**. This includes time in the viewer queue. Camera keyframes, network conditions and decoding speed affect how soon video appears.
+
+If the viewer switches to HLS, it keeps playing while VeoVeo checks for WebRTC in the background. The first retry becomes eligible after 1.2 seconds. Repeated failures increase the wait up to a minute. When the network comes back, the viewer can retry immediately. Manually selected HLS, playback and extra profiles stay on their chosen paths.
 
 Check **Diagnostics → WebRTC · Current → Source**. **Shared live feed** takes the recording stream before segmentation. **Direct camera** opens a separate reader if sharing is unavailable. **Recorder relay** uses completed segments for recovery and adds delay. HLS is the last fallback. **Camera options → Reconnect viewer** in Live view requests a fresh stream without restarting the recording. **Cameras → Reconnect** restarts the camera connection and can interrupt recording.
 

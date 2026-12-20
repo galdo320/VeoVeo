@@ -59,6 +59,7 @@ async function connect(t, {tracks = ['video', 'audio'], audio = true, failStats 
     connectionState = 'connected';
     iceConnectionState = 'connected';
     constructor() {
+      result.setConnection=state=>{this.connectionState=state;this.onconnectionstatechange();};
       result.emit = kind => this.ontrack?.({track: {kind, readyState: 'live', stop() {}}});
     }
     addTransceiver() {}
@@ -82,7 +83,8 @@ async function connect(t, {tracks = ['video', 'audio'], audio = true, failStats 
     fetch: async () => ({ok: true, status: 200, json: async () => ({answer: 'mock', viewer: 'mock'})}),
     api: async () => {
       result.renewals++;
-      if (result.rejectRenewal) throw Error('Lease ended');
+      if (result.ended) throw Object.assign(Error('Lease ended'),{code:'ended'});
+      if (result.rejectRenewal) throw Error('Lease unavailable');
       return {ok: true};
     },
   });
@@ -207,6 +209,31 @@ test('a failed stats query leaves playback and lease renewal intact', async t =>
   await s.advance(7000);
   assert.equal(s.failures.length, 1);
   assert.equal(s.p.video.srcObject, null);
+});
+
+test('a stall check coalesces outstanding renewals and recognizes a retired publisher',async t=>{
+  const s=await connect(t);
+  s.p.checkStall();
+  s.p.checkStall();
+  await flush();
+  assert.equal(s.renewals,1);
+  assert.deepEqual(s.failures,[]);
+  s.ended=true;
+  s.p.checkStall();
+  await flush();
+  assert.deepEqual(s.failures,['WebRTC session ended']);
+});
+
+test('a brief network interruption keeps the peer, a sustained one reconnects promptly',async t=>{
+  const s=await connect(t);
+  s.setConnection('disconnected');
+  await s.advance(1400);
+  s.setConnection('connected');
+  await s.advance(500);
+  assert.deepEqual(s.failures,[]);
+  s.setConnection('disconnected');
+  await s.advance(1500);
+  assert.deepEqual(s.failures,['WebRTC disconnected']);
 });
 
 test('a hidden page stops extending the lease and recognizes expiry on return', async t=>{

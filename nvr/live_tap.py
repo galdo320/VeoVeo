@@ -33,13 +33,19 @@ def tap_output(fd):
 TS = 188
 MAX_PENDING = 1024 * 1024
 MAX_READERS = 3  # Publishers are shared. Allow overlap while reconnecting.
+READ_SIZE = 65536
+MAX_GOP = MAX_PENDING - READ_SIZE  # Leave room for live data during a join.
+MAX_GOP_AGE = 2.5
+MAX_GOP_IDLE = .5
 
 
 def _join_point(data):
     # Fixed FFmpeg TS layout: first video PID 256, PMT PID 4096. Start
-    # at the tables just before a random-access video PES, never a P-frame.
-    for i in range(2 * TS, len(data), TS):
-        if (data[i:i+3] == b'\x47\x41\x00' and data[i+3] & 32 and data[i+4]
+    # at the tables for the latest random-access video PES. Use rfind to
+    # avoid a Python loop over every packet when there are no viewers.
+    i = len(data)
+    while (i := data.rfind(b'\x47\x41\x00', 2*TS, i)) >= 0:
+        if (i % TS == 0 and data[i+3] & 32 and data[i+4]
                 and data[i+5] & 64 and data[i-2*TS:i-2*TS+3] == b'\x47\x40\x00'
                 and data[i-TS:i-TS+3] == b'\x47\x50\x00'):
             return data[i-2*TS:]
@@ -86,6 +92,8 @@ class LiveTap:
         self.stopping = threading.Event()
         self.clients = {}
         self.tail = self.tables = b''
+        self.gop = bytearray()
+        self.gop_start = self.gop_end = 0
 
     def handed_off(self):
         if self.write_fd is not None:
@@ -131,6 +139,9 @@ class LiveTap:
             self.clients[client] = None
         except OSError:
             client.close()
+            return
+        if self.gop:
+            self.send(client, self.gop)
 
     def send(self, client, data=b''):
         pending = self.clients[client]
@@ -160,8 +171,20 @@ class LiveTap:
         if not end:
             return
         data = data[:end]
-        start = _join_point(self.tables + data) if None in self.clients.values() else None
+        start = _join_point(self.tables + data)
         self.tables = (self.tables + data[-2*TS:])[-2*TS:]
+        # Prime a new publisher from the last keyframe so the browser need
+        # only wait for the next one. Keep original timestamps and discard
+        # an oversized GOP in full. Existing readers always get live data.
+        if start:
+            self.gop_start = self.gop_end = time.monotonic()
+            self.gop = bytearray(start) if len(start) <= MAX_GOP else bytearray()
+        elif self.gop:
+            if len(self.gop) + len(data) > MAX_GOP:
+                self.gop.clear()
+            else:
+                self.gop.extend(data)
+                self.gop_end = time.monotonic()
         for client, pending in list(self.clients.items()):
             if pending is not None:
                 self.send(client, data)
@@ -171,10 +194,14 @@ class LiveTap:
     def run(self):
         try:
             while not self.stopping.is_set():
-                for key, flags in self.poll.select(.1):
+                events = self.poll.select(.1)
+                now = time.monotonic()
+                if now - self.gop_end > MAX_GOP_IDLE or now - self.gop_start > MAX_GOP_AGE:
+                    self.gop.clear()
+                for key, flags in events:
                     obj = key.fileobj
                     if obj == self.read_fd:
-                        chunk = os.read(obj, 65536)
+                        chunk = os.read(obj, READ_SIZE)
                         if not chunk:
                             return
                         self.forward(chunk)
@@ -187,14 +214,17 @@ class LiveTap:
                             self.send(obj)
         except OSError:
             # Keep the pipe drained even if the local socket fails.
+            self.gop.clear()
             self.listener.close()
             for client in list(self.clients):
                 self.drop(client)
             while not self.stopping.is_set():
                 try:
-                    if not os.read(self.read_fd, 65536):
+                    if not os.read(self.read_fd, READ_SIZE):
                         return
                 except BlockingIOError:
                     self.stopping.wait(.01)
                 except OSError:
                     return
+        finally:
+            self.gop.clear()

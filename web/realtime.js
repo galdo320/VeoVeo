@@ -2,28 +2,31 @@
 // Only the recorder knows camera addresses. This browser is a receive-only peer.
 const rtcBackoff=new Map();
 const rtcFailures=new Map();
-// Spread keyframe and decoder startup across the grid. A slow or missing
-// camera must not block the rest, and queued time is not a media timeout.
+// Start a four-camera grid together. Pace requests slightly so a larger
+// wall or a reconnect storm cannot launch every decoder at once.
 const rtcQueue=new Set();
-let rtcStarting=false, rtcNext=0;
+const rtcStartSlots=4, rtcSpacing=80;
+let rtcStarting=0, rtcNext=0, rtcPump=null;
 function pumpRTC(){
-  if(rtcStarting||!rtcQueue.size)return;
-  rtcStarting=true;
-  setTimeout(()=>{
+  if(rtcPump!==null||rtcStarting>=rtcStartSlots||!rtcQueue.size)return;
+  rtcPump=setTimeout(()=>{
+    rtcPump=null;
     const start=rtcQueue.values().next().value;
-    if(!start){rtcStarting=false;return;}
+    if(!start)return;
     rtcQueue.delete(start);
-    rtcNext=performance.now()+1500;
+    rtcStarting++;
+    rtcNext=performance.now()+rtcSpacing;
     let done=false;
     const release=()=>{
       if(done)return;
       done=true;
       clearTimeout(limit);
-      rtcStarting=false;
+      rtcStarting--;
       pumpRTC();
     };
     const limit=setTimeout(release,4000);
     start(release);
+    pumpRTC();
   },Math.max(0,rtcNext-performance.now()));
 }
 function queueRTC(p,start){
@@ -38,7 +41,7 @@ function queueRTC(p,start){
 function deferRTC(p){
   const tries=p.recovery.rtcTries||0;
   p.recovery.rtcTries=Math.min(4,tries+1);
-  rtcBackoff.set(p.c.id,performance.now()+Math.min(90000,6000*2**tries));
+  rtcBackoff.set(p.c.id,performance.now()+[1200,2400,6000,18000,60000][tries]);
   if(rtcBackoff.size>128)rtcBackoff.delete(rtcBackoff.keys().next().value);
 }
 
@@ -312,7 +315,7 @@ function openPeer(p,play,fail){
     if(['failed','closed'].includes(pc.connectionState))fail(t('WebRTC connection failed','Falló la conexión WebRTC'));
     else if(pc.connectionState==='disconnected')disconnected=setTimeout(()=>{
       if(!closed)fail(t('WebRTC disconnected','WebRTC se desconectó'));
-    },3000);
+    },1500);
   };
   pc.addTransceiver('video',{direction:'recvonly'});
   if(audio)pc.addTransceiver('audio',{direction:'recvonly'});
@@ -370,6 +373,9 @@ function openPeer(p,play,fail){
     };
     // A return just before expiry cannot wait for the next periodic tick.
     p.resumeLease=()=>{if(Date.now()-renewedAt>=7000)check();};
+    // A dead publisher may stop presenting frames without an ICE event.
+    // Ask the recorder once per interruption before giving up on the peer.
+    p.checkStall=check;
     timer=setInterval(check,7000);
   }
   connect().catch(()=>{if(!closed)fail(stage);});

@@ -89,7 +89,7 @@ function seedDemo() {
     ({entrance:'person',drive:'vehicle',patio:'pet',side:'motion'})[id],
     start_ms:base-minutes[i]*60000-(9*i%50)*1000,dur:8+(i*13)%35,thumb:true,
     protected_until_ms:i===3?base+59*day:0}));
-  state = {cameras,version:'0.8.17',storage:{
+  state = {cameras,version:'0.8.18',storage:{
     available:true,total:55.8*1024*GiB,free:43.2*1024*GiB,recordings:10.9*1024*GiB,other:1.7*1024*GiB,
     per_day:243*GiB,oldest_ms:base-45*day,root:'/recordings'},
     settings:{retention_mode:'free',retention_days:30,retention_free_gb:500,root:'/recordings',roots:['/recordings']},
@@ -293,13 +293,16 @@ async function refresh(full=false) {
       const fresh=await api('state');
       const sampled=(sent+performance.now())/2;
       if(request!==requestId)return;
-      const activity=await api('events?'+query);
+      // The viewer only needs the authenticated state. Don't hold any
+      // WebRTC offer or preview behind a slow activity query.
+      const activity=ui.page==='live'?null:await api('events?'+query);
       if(request!==requestId)return;
       offset=fresh.now-sampled;
       state=fresh;
       recoveryAvailable=fresh.recovery_available===true;
       if(!recoveryAvailable||fresh.recovery_saved)$('#recoveryReminder')?.remove();
-      events=activity.map(e=>({...e,kind:'motion'}));
+      if(activity)events=activity.map(e=>({...e,kind:'motion'}));
+      else if(!$('#grid'))events=[];
     }
     needsSetup=false;
     authenticated=true;
@@ -307,21 +310,41 @@ async function refresh(full=false) {
     failed=false;
     if (!cam(ui.primary)) ui.primary=layoutCameras()[0]?.id||'';
     if(recover&&$('#warning'))$('#warning').hidden=true;
-    if(full || old!==signature() || !$('main')) render();
+    const rebuild=full || old!==signature() || !$('main');
+    if(rebuild) render();
     else if(ui.page==='live' && cams().length) {
       if(!demo)refreshFeeds();
-      renderActivity(); renderHealth(); updateTimeline();
+      renderHealth(); updateTimeline();
+    } else if(ui.page==='events') renderEventList();
+    else if(ui.page==='storage') storageStats();
+    if(!demo){refreshMonitor();refreshShortcuts();}
+    if(ui.page==='live'&&cams().length){
+      if(!demo){
+        let activity;
+        try { activity=await api('events?'+query); }
+        catch {
+          if(request!==requestId||!authenticated||ui.page!=='live')return;
+          const warning=$('#warning');
+          if(warning){
+            failed=true;
+            warning.hidden=false;
+            warning.textContent=t('Recent activity unavailable. Retrying…','Actividad reciente no disponible. Reintentando…');
+          }
+          return;
+        }
+        if(request!==requestId||!authenticated||ui.page!=='live')return;
+        events=activity.map(e=>({...e,kind:'motion'}));
+      }
+      renderActivity();
       const latest=events[0];
-      if(!demo && ui.seek===null && latest && latest.id!==previousEvent?.id && now()-latest.start_ms<120000){
+      if(!demo && !rebuild && ui.seek===null && latest && latest.id!==previousEvent?.id && now()-latest.start_ms<120000){
         const tile=$('[data-cam="'+latest.cam+'"]');
         if(tile) {
           tile.classList.add('alert');
           setTimeout(()=>tile.classList.remove('alert'),3000);
         }
       }
-    } else if(ui.page==='events') renderEventList();
-    else if(ui.page==='storage') storageStats();
-    if(!demo){refreshMonitor();refreshShortcuts();}
+    }
   } catch(err) {
     if(request!==requestId)return;
     if(!authenticated) {

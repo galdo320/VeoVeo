@@ -173,7 +173,9 @@ def exercise(page, signaling):
     assert page.evaluate('players.every(p=>p.video.muted)')
     page.click('[data-do="sound:gate"]')
     check_feeds(page, 'Initial decoded tones (Hz)', 14000)
-    assert all(b[1]-a[1] >= 1 for a, b in zip(initial, initial[1:])), initial
+    # The fourth offer should not have to wait for a previous keyframe.
+    # Allow scheduling slack on busy machines running four 1520p encoders.
+    assert initial[-1][1]-first < 2, initial
     page.evaluate('window.original=new Map(players.map(p=>[p.c.id,p.video]))')
     signaling.fail_once = True
     assert signaling.failed.wait(10), 'No renewal received'

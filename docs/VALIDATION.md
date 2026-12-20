@@ -1,5 +1,16 @@
 # VeoVeo preview validation
 
+## 0.8.18 Live view startup and recovery
+
+With four synthetic H.264 cameras at 2688 × 1520, 20 fps and two seconds between keyframes, local WebKit tests showed all four videos within 1.3 to 1.4 seconds of sign-in in three consecutive runs. A single interrupted publisher recovered in 3.1 to 4.1 seconds. Network conditions, keyframe size and timing, recorder load and browser performance can change these times.
+
+To repeat the tests, set `VEO_TEST_MEDIAMTX` to a local MediaMTX executable. Use Chrome or set `VEOVEO_TEST_WEBKIT=1` for Playwright WebKit.
+
+- Run `python3 -m testlab.browser_live_start` to delay activity, timeline and the first camera response until all four offers arrive. The test measures presented frames after sign-in, stops one publisher and checks that only that viewer reconnects. It checks for active audio tracks and verifies that the recording processes stay running.
+- Run `python3 -m testlab.browser_rtc_grid` to check four different audio frequencies and the return from HLS to WebRTC. Run `VEO_TEST_TAP=1 VEO_TEST_GOP=40 VEO_TEST_FROZEN_PEER=1 python3 -m testlab.browser_realtime` to check progress when the connection stays open but video stops.
+
+The recorder keeps up to 960 KiB of compressed live data per shared feed in memory. It discards the buffer after 2.5 seconds from the keyframe, after half a second without packets or when the next data would exceed the size limit. New viewers then wait for a fresh keyframe.
+
 ## 0.8.17 First-frame timing
 
 An unusually long duration assigned to the first video frame in a fragmented MP4 can leave a camera showing the same picture while the playback clock advances. VeoVeo corrects the affected timing during playback. It leaves the original recording on disk intact.

@@ -90,6 +90,56 @@ class TapTests(unittest.TestCase):
         self.assertFalse(feed.thread.is_alive())
         self.assertFalse(self.path.exists())
 
+    def test_join_replays_latest_gop_then_follows_live_without_repeats(self):
+        feed = self.launch()
+        os.write(feed.write_fd, DELTA + IDR[:-80])
+        self.wait_for(lambda: bool(feed.tail))
+        os.write(feed.write_fd, IDR[-80:] + DELTA)
+        self.wait_for(lambda: feed.gop == IDR + DELTA)
+        first = self.connect().makefile('rb')
+        self.addCleanup(first.close)
+        # No more writes until the reader has received the cached bytes.
+        self.assertEqual(first.read(len(IDR + DELTA)), IDR + DELTA)
+        new_idr = IDR[:-1] + b'K'
+        batch = IDR + DELTA + new_idr + DELTA
+        os.write(feed.write_fd, batch)
+        self.assertEqual(first.read(len(batch)), batch)
+        with self.connect().makefile('rb') as second:
+            self.assertEqual(second.read(len(new_idr + DELTA)), new_idr + DELTA)
+            live = DELTA[:-1] + b'L'
+            os.write(feed.write_fd, live)
+            self.assertEqual(first.read(len(live)), live)
+            self.assertEqual(second.read(len(live)), live)
+        feed.close()
+        self.assertFalse(feed.gop)
+
+    def test_idle_source_discards_cache_until_next_keyframe(self):
+        feed = self.launch()
+        os.write(feed.write_fd, IDR)
+        self.wait_for(lambda: bool(feed.gop))
+        self.wait_for(lambda: not feed.gop)
+        client = self.connect()
+        self.wait_for(lambda: len(feed.clients) == 1)
+        fresh = IDR[:-1] + b'N'
+        os.write(feed.write_fd, DELTA + fresh)
+        with client.makefile('rb') as stream:
+            self.assertEqual(stream.read(len(fresh)), fresh)
+
+    def test_long_or_large_gop_is_discarded_not_truncated(self):
+        feed = self.launch()
+        with patch.object(tap, 'MAX_GOP', len(IDR + DELTA)):
+            os.write(feed.write_fd, IDR + DELTA)
+            self.wait_for(lambda: feed.gop == IDR + DELTA)
+            os.write(feed.write_fd, DELTA)
+            self.wait_for(lambda: not feed.gop)
+        with patch.object(tap, 'MAX_GOP_AGE', .2), patch.object(tap, 'MAX_GOP_IDLE', 5):
+            os.write(feed.write_fd, IDR)
+            self.wait_for(lambda: feed.gop == IDR)
+            self.wait_for(lambda: not feed.gop, timeout=1)
+        client = self.connect()
+        self.wait_for(lambda: len(feed.clients) == 1)
+        self.assertIsNone(next(iter(feed.clients.values())))
+
     def test_slow_reader_is_evicted_and_replacement_gets_new_data(self):
         feed = self.launch()
         idle = self.connect()

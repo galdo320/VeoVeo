@@ -237,9 +237,9 @@ if(demo)seedDemo();
 refresh(true);
 setInterval(tick,200);
 setInterval(()=>{if(authenticated && !document.hidden && !dragging && menu.hidden && !polling) {polling=true;refresh().finally(()=>polling=false);}},demo?30000:6500);
-function resumeFeeds(){
+function resumeFeeds(event){
   if(document.hidden||!authenticated)return;
-  for(const p of [...players])p.resumeLive?.();
+  for(const p of [...players])p.resumeLive?.(event?.type==='online');
   refresh();
 }
 document.addEventListener('visibilitychange',resumeFeeds);

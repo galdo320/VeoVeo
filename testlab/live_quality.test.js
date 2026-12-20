@@ -180,28 +180,65 @@ test('a real failure of the shared feed requests the recorder exactly once',asyn
   assert.equal(view.ctx.retryFromRecorder(view.player),false);
 });
 
-test('a slow peer cannot block the grid and a removed tile never starts',()=>{
+test('the first four offers start within a quarter second even if no camera answers',()=>{
   const {ctx,advance,player}=liveTile(false);
-  const starts=[],slots=[{},{},{}];
+  const starts=[],slots=Array.from({length:6},()=>({}));
   slots.forEach((item,i)=>ctx.queueRTC(item,()=>{
     starts.push([i,ctx.performance.now()]);
-    item.releaseStart();
   }));
   slots[1].video={removeAttribute(){},load(){}};
   ctx.disposePlayer(slots[1]);
-  advance(3999);
-  assert.deepEqual(starts,[]);
+  advance(250);
+  assert.deepEqual(starts,[[0,1080],[2,1160],[3,1240]]);
+  advance(3749);
+  assert.equal(starts.length,3);
   advance(1);
+  assert.deepEqual(starts[3],[4,5000]);
+  // A late first frame after the slot expired cannot free a second slot.
   player.releaseStart();
-  advance(1499);
-  assert.deepEqual(starts,[[0,5000]]);
+  advance(79);
+  assert.equal(starts.length,4);
   advance(1);
-  assert.deepEqual(starts,[[0,5000],[2,6500]]);
+  assert.deepEqual(starts[4],[5,5080]);
+  advance(4000);
+  assert.equal(vm.runInContext('rtcStarting+rtcQueue.size',ctx),0);
+});
+
+test('freeing a startup slot admits only one waiting camera before the timeout',()=>{
+  const {ctx,advance,player}=liveTile(false);
+  const starts=[];
+  for(let i=0;i<5;i++)ctx.queueRTC({},()=>starts.push(i));
+  advance(400);
+  player.releaseStart();
+  player.releaseStart();
+  advance(500);
+  assert.deepEqual(starts,[0,1,2,3]);
+  assert.equal(vm.runInContext('rtcStarting',ctx),4);
+  assert.equal(vm.runInContext('rtcQueue.size',ctx),1);
+});
+
+test('network return probes automatic HLS immediately and leaves manual HLS and healthy peers alone',()=>{
+  const {ctx,player}=liveTile(false);
+  let probes=0;
+  ctx.probeRTC=()=>{probes++;};
+  player.ready=true;
+  player.resumeLive(true);
+  assert.equal(probes,0);
+  player.delivery='main';
+  ctx.deferRTC(player);
+  player.resumeLive();
+  assert.equal(probes,0);
+  player.resumeLive(true);
+  assert.equal(probes,1);
+  assert.equal(player.recovery.rtcTries,0);
+  vm.runInContext("pref('transport','hls')",ctx);
+  player.resumeLive(true);
+  assert.equal(probes,1);
 });
 
 test('only automatically managed main feeds retry with bounded intervals',()=>{
   const {ctx,player}=liveTile(false);
-  for(const delay of [6000,12000,24000,48000,90000,90000]){
+  for(const delay of [1200,2400,6000,18000,60000,60000]){
     ctx.deferRTC(player);
     assert.equal(ctx.wantsRTC(player),false);
     assert.equal(vm.runInContext('rtcBackoff.get("gate")-performance.now()',ctx),delay);

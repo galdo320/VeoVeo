@@ -541,7 +541,12 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   if(!historical&&video.requestVideoFrameCallback){
     const sample=(stamp,meta)=>{
       if(!active())return;
-      if(frameAdvanced(p,meta))measuredFrame(stamp);
+      if(frameAdvanced(p,meta)){
+        measuredFrame(stamp);
+        // A presented frame can precede the first timeupdate by hundreds
+        // of milliseconds, especially on WebKit MediaStreams.
+        if(!p.ready)moving();
+      }
       p.frameToken=video.requestVideoFrameCallback(sample);
     };
     p.frameToken=video.requestVideoFrameCallback(sample);
@@ -648,8 +653,16 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     }
   };
   video.addEventListener('timeupdate',moving);
-  p.resumeLive=()=>{
+  function recoverRTC(){
+    if(p.ready&&p.delivery!=='rtc'&&!p.cancelProbe&&!tile.dataset.wallHls&&wantsRTC(p))
+      probeRTC(p,next=>replaceFeed(p,quality,undefined,next));
+  }
+  p.resumeLive=(online=false)=>{
     if(document.hidden)return;
+    if(online&&rtcEligible(p)&&p.delivery!=='rtc'){
+      rtcBackoff.delete(c.id);
+      recovery.rtcTries=0;
+    }
     if(p.error)return p.retryNow?.();
     if(!active())return;
     if(p.leaseExpired?.())return rejoin();
@@ -660,20 +673,26 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     if(p.ready&&!blocked){
       if(ui.sound===p.c.id&&video.muted)setPlayerSound(p,true);
       if(video.paused)playLive();
+      recoverRTC();
     }
   };
   p.watch=setInterval(()=>{
     if(document.hidden||blocked||p.queued)return;
     moving();
     if(p.leaseExpired?.())return rejoin();
-    if(p.ready&&p.delivery!=='rtc'&&!p.cancelProbe&&!tile.dataset.wallHls&&wantsRTC(p)){
-      probeRTC(p,next=>replaceFeed(p,quality,undefined,next));
-    }
+    recoverRTC();
     const stamp=performance.now(),elapsed=stamp-progress;
     const frameAge=stamp-Math.max(p.frameAt||p.started,p.resumedAt||0);
+    if(p.ready&&p.delivery==='rtc'&&frameAge>1000&&p.checkedFrame!==p.frameAt){
+      p.checkedFrame=p.frameAt;
+      p.checkStall?.();
+    }
     const playlist=p.c.playlists?.[p.delivery||quality];
     const period=Math.max(p.targetSeconds||0,playlist?.target_s||0,playlist?.segment_s||0);
-    const grace=Math.min(18000,Math.max(p.ready?8500:10000,period*1500+2000));
+    // RTC has no playlist to refill. Once decoding has started, detect a
+    // silent video stall without waiting through an HLS segment timeout.
+    const grace=p.ready&&p.delivery==='rtc'?3500:
+      Math.min(18000,Math.max(p.ready?8500:10000,period*1500+2000));
     // After sleep or a network break the playhead can fall outside the rolling
     // playlist. Rejoin the live window once before discarding a working decoder.
     if(p.ready&&elapsed>1800&&p.catchup!==progress&&video.seekable.length){
@@ -683,7 +702,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
         video.currentTime=Math.max(start,end-Math.max(1.5,period));
       }
     }
-    if(elapsed>grace||(p.ready&&frameAge>Math.max(grace,10000))){
+    if(elapsed>grace||(p.ready&&frameAge>(p.delivery==='rtc'?grace:Math.max(grace,10000)))){
       fallback(p.ready?t('Video stalled','Video detenido'):t('First frame timeout','Demora del primer cuadro'));
     }
     else if(p.ready&&liveMode(c)==='auto'&&quality!=='sub'&&p.c.live.sub&&
@@ -706,7 +725,8 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     queueRTC(p,()=>{
       p.queued=false;
       if(document.hidden)return parkPeer();
-      progress=p.started=performance.now();
+      // Start the media timeout now. Keep queue time in First frame.
+      progress=performance.now();
       try{openPeer(p,playLive,fallback);}catch{fallback(t('WebRTC unavailable','WebRTC no disponible'));}
     });
     return;
@@ -1091,6 +1111,12 @@ function goTo(ms,play=ui.seek===null?!!ui.sound:ui.playing,retain=false) {
 async function updateTimeline() {
   if(!$('.ruler')||dragging)return;
   const request=++timelineRequest, list=visible();
+  // Leave HTTP connections available for the first set of WebRTC offers.
+  // A manual seek or range change supersedes this initial background load.
+  if(ui.seek===null&&players.some(p=>p.queued)){
+    await new Promise(resolve=>setTimeout(resolve,rtcStartSlots*rtcSpacing));
+    if(request!==timelineRequest||!$('.ruler')||dragging)return;
+  }
   const end=ui.end??now(), start=end-ui.span;
   if(demo) {
     tracks=Object.fromEntries(list.map(c=>[c.id,{
