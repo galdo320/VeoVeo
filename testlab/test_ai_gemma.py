@@ -96,7 +96,7 @@ print(json.dumps({{'summary':'Ready.'}}))
         # open. Killing just its worker must also close the inherited pipe.
         helper = self.executable(f'os.write({write_fd}, b"R")\ntime.sleep(10)')
         worker = ("import time\nfrom nvr.ai_gemma import _run\n"
-                  f"_run([{helper!r}], [{write_fd}], time.monotonic()+15, None)")
+                  f"_run([{helper!r}], [{write_fd}], time.monotonic()+15, cancel=None, pause=None)")
         with os.fdopen(write_fd, 'wb') as pipe:
             proc = subprocess.Popen([sys.executable, '-B', '-c', worker],
                                     cwd=Path(gemma.__file__).resolve().parents[1],

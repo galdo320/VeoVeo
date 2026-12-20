@@ -106,6 +106,7 @@ class LocalAnalysis(unittest.TestCase):
         self.db.execute('DELETE FROM events')
         self.assertEqual(self.db.execute('SELECT count(*) FROM event_ai').fetchone()[0],0)
 
+    @patch.object(worker, 'sys', Mock(platform='simulated'))
     def test_single_event_two_distinct_frames_and_overload(self):
         detector = Mock()
         detector.detect.return_value=[{'label':'person'},{'label':'bus'},{'label':'unknown'}]
@@ -131,6 +132,12 @@ class LocalAnalysis(unittest.TestCase):
             self.assertEqual(self.events('vehicle')[0]['ai']['labels'],['bus','person'])
             self.assertEqual(len(self.events('match')),1)
             obj.jobs.append((time.time(),(1,'cam',100),[b'x']))
+            obj.cpu = .95
+            self.assertEqual(obj.step(time.time()),'paused')
+            self.assertTrue(obj.throttle.is_set())
+            self.assertFalse(obj.interrupt.is_set())
+            self.assertTrue(obj.jobs)
+            obj.cpu = 0
             health.return_value={'valid':False}
             self.assertEqual(obj.step(time.time()),'paused')
             self.assertTrue(obj.interrupt.is_set())
