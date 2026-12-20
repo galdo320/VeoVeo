@@ -24,7 +24,7 @@ Allow room for the downloads on the volume containing the recorder configuration
 
 The vehicle labels cover cars, trucks, buses, bicycles and motorcycles. Animal labels include cats, dogs, birds, horses, sheep, cows and bears. The detector has no dedicated parcel label. Movement can still appear as **Motion** if the detector found nothing or skipped a sample.
 
-### Moving vehicles in 0.9.1
+### Moving vehicles in 0.9.2
 
 VeoVeo checks for movement in the vehicle's own area across at least two distinct snapshots of a new event. It compares positions and changes in the image, including arrivals and departures. A pedestrian passing a parked car can still trigger **People**. The filter keeps no long-term parking map and leaves past labels and recordings unchanged.
 
@@ -82,6 +82,6 @@ Gemma processes one event at a time, with at most four waiting. Queued images ex
 The recorder downloads only requested components and verifies their sizes and SHA-256 digests. Inference runs locally. The download requests contain no camera frames, names or face templates. Download services receive ordinary network requests, including the source IP address.
 
 - **Vision** uses [YOLOX-Nano, YuNet and SFace](../nvr/ai_vision.py) from GitHub and [OpenCV 4.13.0.92](../nvr/ai_assets.py) from Python's package hosting service. The face models ship with the vision download. Using them requires turning on face matching.
-- **Descriptions** use [Gemma 4 E2B Q4_0 and its Q8_0 vision projector](../nvr/ai_gemma.py) from Hugging Face. VeoVeo fetches the [llama.cpp b9430 runtime](https://github.com/galdo320/VeoVeo/releases/download/v0.9.1/VeoVeo-GemmaRuntime-0.9.1-linux-amd64.gz) from GitHub. [Runtime notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.1/VeoVeo-GemmaRuntime-Notices.txt) list the upstream software.
+- **Descriptions** use [Gemma 4 E2B Q4_0 and its Q8_0 vision projector](../nvr/ai_gemma.py) from Hugging Face. VeoVeo fetches the [llama.cpp b9430 runtime](https://github.com/galdo320/VeoVeo/releases/download/v0.9.2/VeoVeo-GemmaRuntime-0.9.2-linux-amd64.gz) from GitHub. [Runtime notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.2/VeoVeo-GemmaRuntime-Notices.txt) list the upstream software.
 
 The recorder keeps the models and encrypted face registry in its configuration volume under `local-ai`. The event database stores labels, match IDs and descriptions. Deleting an event removes its analysis from the live database. See [application updates and rollback](UPDATES.md#optional-local-ai-components) for what happens to this data when versions change.

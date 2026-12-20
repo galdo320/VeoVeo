@@ -18,6 +18,47 @@ class WriterRecovery(unittest.TestCase):
         self.now = 100.
         self.enterContext(patch.object(record.time, 'monotonic', side_effect=lambda: self.now))
 
+    def run_reports(self, reports):
+        """One second per poll, via the actual FFmpeg progress parser."""
+        w = self.writer
+        w.proc = Mock()
+        w.proc.poll.side_effect = [None] * len(reports) + [0]
+        w.proc.stdout.read.return_value = b''
+        w.proc.stderr.read.side_effect = reports
+
+        def tick(delay):
+            self.now += 1
+
+        w.stop_flag.wait = tick
+        with patch.object(record.os, 'set_blocking'):
+            return w.watchdog(True, False)
+
+    def test_first_frame_survives_zero_frames_and_early_audio_time(self):
+        for initial in (b'frame=0\nout_time_us=0\n', b'frame=0\nout_time_us=64000\n',
+                        b'out_time_us=64000\n'):
+            with self.subTest(initial=initial):
+                start = self.now
+                reason = self.run_reports([initial, b'frame=1\nout_time_us=0\n'])
+                self.assertEqual(reason, 'Video connection ended')
+                self.assertEqual(self.writer.last_progress, start + 2)
+                self.assertEqual(self.writer.last_frames, 1)
+                self.assertEqual(self.writer.last_pts, 0)
+                self.assertGreater(self.writer.stats['last_frame_ms'], 0)
+
+    def test_zero_frames_cannot_advance_or_shorten_startup_timeout(self):
+        reason = self.run_reports([f'frame=0\nout_time_us={i*1000000}\n'.encode() for i in range(20)])
+        self.assertEqual(reason, 'Camera timestamps or video frames stopped advancing')
+        self.assertEqual(self.now, 116)
+        self.assertEqual(self.writer.last_progress, 100)
+        self.assertEqual(self.writer.stats['last_frame_ms'], 0)
+        self.assertEqual(self.writer.epoch, 0)
+
+    def test_one_frame_and_continued_audio_still_time_out(self):
+        reason = self.run_reports([f'frame=1\nout_time_us={i*1000000}\n'.encode() for i in range(20)])
+        self.assertEqual(reason, 'Camera timestamps or video frames stopped advancing')
+        self.assertEqual(self.now, 117)
+        self.assertEqual(self.writer.last_progress, 101)
+
     def test_camera_clock_reset_requires_fresh_frames_and_a_new_advancing_timestamp(self):
         writer = self.writer
         writer.last_pts = writer.last_frames = -1

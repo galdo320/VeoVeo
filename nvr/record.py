@@ -520,7 +520,9 @@ class Recorder(threading.Thread):
                 self.frame_report = time.monotonic()
                 self.frame_report_ms = C.now_ms()
             self.frames = frames
-        if key == 'out_time_us' and value.strip().isdigit():
+        # FFmpeg can report an audio clock or zero timestamp before its
+        # first video frame. Preserve the startup deadline until video arrives.
+        if key == 'out_time_us' and self.frames > 0 and value.strip().isdigit():
             timestamp = int(value)
             # A timestamp jump must not force a healthy writer to catch up
             # to an old high-water mark. Require a subsequent increase in
@@ -561,7 +563,7 @@ class Recorder(threading.Thread):
         start = time.monotonic()
         self.last_progress = self.last_write = self.last_close = self.rate_start = start
         self.frame_report = self.frame_report_ms = 0
-        self.last_pts = self.last_frames = -1
+        self.last_pts, self.last_frames = -1, 0
         self.frames = self.fragment = self.byte_count = self.epoch = self.last_start = 0
         self.verified, self.next_verify = False, 0
         self.buffers = {}

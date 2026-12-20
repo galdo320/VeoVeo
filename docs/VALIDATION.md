@@ -1,6 +1,8 @@
 # VeoVeo preview validation
 
-## 0.9.1 Recovery during local analysis
+## 0.9.2 Recovery during local analysis
+
+The 0.9.1 preview was withdrawn after startup failures. The recovery checks now include initial zero-frame reports, audio timestamps before video, a first video frame at timestamp zero, and genuine stalls. The recorder must keep its initial startup window and still detect an input that never delivers video.
 
 Run `python3 -B -m unittest testlab.test_caption_health testlab.test_ai_gemma testlab.test_vehicle_motion testlab.test_record_continuity testlab.test_recorder_recovery testlab.test_realtime`. The fixtures cover camera interruptions, missing audio, delayed database writes, expired work and parked vehicles. Use `node --test testlab/*.test.js` for the viewer and `python3 -B -m testlab.browser_ai` for the bilingual controls.
 
