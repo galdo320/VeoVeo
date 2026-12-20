@@ -10,7 +10,7 @@ Watch live, rewind to a motion event and save the clip you need. Your recordings
 
 ## Installation
 
-**[Download VeoVeo for Synology · 0.8.18 preview](https://github.com/galdo320/VeoVeo/releases/download/v0.8.18/VeoVeo-0.8.18-0021-x86_64.spk)**
+**[Download VeoVeo for Synology · 0.8.19 preview](https://github.com/galdo320/VeoVeo/releases/download/v0.8.19/VeoVeo-0.8.19-0022-x86_64.spk)**
 One `.spk` file for a new installation on an Intel or AMD **x86-64** NAS. Keep the file intact.
 
 **Already running VeoVeo 0.8?** Use **Settings → Updates → Check for updates → Install → Install now**. Keep your existing installation in place. Recording pauses briefly while the services restart. [Update and rollback guide](docs/UPDATES.md) · [Moving from 0.7](docs/MIGRATION.md)
@@ -19,8 +19,8 @@ One `.spk` file for a new installation on an Intel or AMD **x86-64** NAS. Keep t
 
 You need DSM **7.2.1-69057** or later, **Container Manager 20.10.23-1432** or later, space for recordings and a trusted private LAN. Reserve TCP 8099 and UDP 8189 on the NAS. This SPK supports x86-64 only.
 
-1. **Get ready.** Sign in to DSM as a local administrator. In **Package Center**, install or start **Container Manager**. To check the downloaded package, open the [offline verifier](https://github.com/galdo320/VeoVeo/releases/download/v0.8.18/Verify-VeoVeo.html) on your computer and select the SPK. Look for **Signature verified**.
-2. **Install one file.** In **Package Center → Manual Install**, select `VeoVeo-0.8.18-0021-x86_64.spk`. Review the third-party notice and choose a volume with space for your video.
+1. **Get ready.** Sign in to DSM as a local administrator. In **Package Center**, install or start **Container Manager**. To check the downloaded package, open the [offline verifier](https://github.com/galdo320/VeoVeo/releases/download/v0.8.19/Verify-VeoVeo.html) on your computer and select the SPK. Look for **Signature verified**.
+2. **Install one file.** In **Package Center → Manual Install**, select `VeoVeo-0.8.19-0022-x86_64.spk`. Review the third-party notice and choose a volume with space for your video.
 3. **Create your VeoVeo account.** Enter a username and a separate password of at least 12 characters. Confirm it. Leave **NAS IPv4 address** blank on a single private LAN. Keep **Run after installation** enabled and finish.
 4. **Open VeoVeo** from Package Center and sign in. Save your recovery file in **Settings**, then [add your first camera](#add-a-camera-and-verify-recording). Other devices on the same subnet can use the NAS address with port 8099.
 
@@ -45,8 +45,8 @@ Once connected, leave **Automatic updates** on under **Settings → Remote acces
 
 | Recorder | Download | Install first |
 | --- | --- | --- |
-| Mac | [VeoVeo-Mac-0.8.18.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.8.18/VeoVeo-Mac-0.8.18.zip) | [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) |
-| Windows | [VeoVeo-Windows-0.8.18.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.8.18/VeoVeo-Windows-0.8.18.zip) | [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/) |
+| Mac | [VeoVeo-Mac-0.8.19.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.8.19/VeoVeo-Mac-0.8.19.zip) | [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) |
+| Windows | [VeoVeo-Windows-0.8.19.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.8.19/VeoVeo-Windows-0.8.19.zip) | [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/) |
 
 The first desktop build needs internet access and can take several minutes. Only the computer that records your cameras needs the ZIP.
 
@@ -72,13 +72,18 @@ The first start of a new ZIP installation creates **setup/VeoVeo-Setup.txt** ins
 <summary>Which other files are on the release page?</summary>
 
 - **VeoVeo-App** files are for the built-in updater. **SHA256SUMS.txt** lists checksums. The SPK signature and public key are also available for independent checks.
-- **VeoVeo-Tailscale** and **VeoVeo-TSVerify** files include the optional remote component, its update verifier and their dependency notices. VeoVeo downloads what it needs automatically. The separate `tsnet-stable-1` prerelease supplies updates to the recorder. For a first installation, download the SPK above. [Component notices](https://github.com/galdo320/VeoVeo/releases/download/v0.8.18/VeoVeo-Tailscale-Notices.txt) · [Verifier notices](https://github.com/galdo320/VeoVeo/releases/download/v0.8.18/VeoVeo-TSVerify-Notices.txt)
-- **VeoVeo-Synology-Setup.html** belongs to the optional manual [Synology ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.18/VeoVeo-Synology-0.8.18.zip).
-- The [Synology Sources archive](https://github.com/galdo320/VeoVeo/releases/download/v0.8.18/VeoVeo-Synology-Sources-0.8.18.tar) contains third-party sources and notices. GitHub's **Source code** links contain the VeoVeo project. These are optional developer downloads.
+- **VeoVeo-Tailscale** and **VeoVeo-TSVerify** files include the optional remote component, its update verifier and their dependency notices. VeoVeo downloads what it needs automatically. The separate `tsnet-stable-1` prerelease supplies updates to the recorder. For a first installation, download the SPK above. [Component notices](https://github.com/galdo320/VeoVeo/releases/download/v0.8.19/VeoVeo-Tailscale-Notices.txt) · [Verifier notices](https://github.com/galdo320/VeoVeo/releases/download/v0.8.19/VeoVeo-TSVerify-Notices.txt)
+- **VeoVeo-Synology-Setup.html** belongs to the optional manual [Synology ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.19/VeoVeo-Synology-0.8.19.zip).
+- The [Synology Sources archive](https://github.com/galdo320/VeoVeo/releases/download/v0.8.19/VeoVeo-Synology-Sources-0.8.19.tar) contains third-party sources and notices. GitHub's **Source code** links contain the VeoVeo project. These are optional developer downloads.
 
 </details>
 
-## What's new in 0.8.18
+## What's new in 0.8.19
+
+- **Update notices.** VeoVeo checks your release channel every six hours, even when the dashboard is closed. The administrator sees a notice in the dashboard when a newer version is available.
+- **You choose when to restart.** Select **Install now** to review the version and confirm installation. **Later** reminds you in 24 hours in this browser. You can still install from Settings at any time. [How update notices work](docs/UPDATES.md#update-notices)
+
+### From 0.8.18
 
 - **Faster live view.** Up to four cameras start together as soon as you sign in. Recent activity and the timeline load separately. Open **Camera options → Diagnostics → First frame** to check loading time for each camera.
 - **Quicker reconnections.** If one live feed stops sending video, VeoVeo checks it and reconnects that camera independently. If the network returns while the viewer is using HLS, the automatic setting can retry WebRTC right away. [How we tested startup and recovery](docs/VALIDATION.md#0818-live-view-startup-and-recovery)
@@ -113,7 +118,7 @@ The first start of a new ZIP installation creates **setup/VeoVeo-Setup.txt** ins
 - **Synology installer.** One SPK includes the runtime, detects a single private LAN automatically and creates your account in the DSM wizard.
 - **Full screen.** Move the pointer or tap to reveal **Fit** and **Fill**. The selected option stays highlighted. **Fit** shows the entire frame and puts shared margins outside the grid. **Fill** covers the display and keeps the top-left timestamp visible, cropping the right or bottom edge when needed. Switching views preserves the live connections and leaves recordings unchanged. Press **Esc** or choose **Exit** to return.
 
-[Release notes](https://github.com/galdo320/VeoVeo/releases/tag/v0.8.18) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Roadmap](ROADMAP.md)
+[Release notes](https://github.com/galdo320/VeoVeo/releases/tag/v0.8.19) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Roadmap](ROADMAP.md)
 
 ## Explore VeoVeo
 
@@ -122,7 +127,7 @@ The first start of a new ZIP installation creates **setup/VeoVeo-Setup.txt** ins
   <img alt="VeoVeo live view with four sample cameras, recent activity and a recording timeline" src="docs/screenshots/live.jpg" width="100%">
 </picture>
 
-**Try it without cameras.** [Download the demo HTML file](https://github.com/galdo320/VeoVeo/releases/download/v0.8.18/VeoVeo-Demo.html) and open it in a browser. Switch layouts, scrub the timeline and change themes offline. The screenshots use sample pictures and simulated activity. The recorder detects motion today. Person, vehicle and pet labels in the demo illustrate [planned local detection](ROADMAP.md).
+**Try it without cameras.** [Download the demo HTML file](https://github.com/galdo320/VeoVeo/releases/download/v0.8.19/VeoVeo-Demo.html) and open it in a browser. Switch layouts, scrub the timeline and change themes offline. The screenshots use sample pictures and simulated activity. The recorder detects motion today. Person, vehicle and pet labels in the demo illustrate [planned local detection](ROADMAP.md).
 
 - **Reorder cameras** in **Live view** or **Cameras**. Drag a camera or use the arrows and select **Save order**. The grid, timeline, camera list and shortcuts follow your order in this browser.
 - **Review events** grouped by camera and hour. Expand a group to play or protect individual clips.

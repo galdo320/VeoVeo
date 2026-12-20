@@ -105,6 +105,8 @@ async function dispatch(el) {
     case 'nextVideo':return nextRecording();
     case 'protectVideo':return holdRecording(id);
     case 'updates':return openUpdates();
+    case 'reviewUpdate':return openUpdates(id);
+    case 'laterUpdate':return deferUpdate(id);
     case 'reset':return location.reload();
     case 'exit':return location.assign('./');
     case 'logout':await api('logout',{});return location.reload();

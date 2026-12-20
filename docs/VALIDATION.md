@@ -1,5 +1,11 @@
 # VeoVeo preview validation
 
+## 0.8.19 Update notices
+
+Run `python3 -B -m unittest testlab.test_update_notices` to check scheduling, retries and administrator visibility. With a local test recorder, `VEO_CHANNEL=preview python3 -B -m testlab.update_lab` checks for a release notice before any manual check or installation. It uses a simulated release feed and a temporary signing key. Repeat with `--fail-worker` to test automatic recovery.
+
+Run `python3 -B -m testlab.browser_update_notice` with Chrome and repeat with `VEOVEO_TEST_WEBKIT=1` for mobile WebKit. This test checks both languages, the 24-hour reminder, a newer release during a deferral and a stale notice. It verifies that cancelling sends no installation request and that a confirmed installation submits only the reviewed version.
+
 ## 0.8.18 Live view startup and recovery
 
 With four synthetic H.264 cameras at 2688 × 1520, 20 fps and two seconds between keyframes, local WebKit tests showed all four videos within 1.3 to 1.4 seconds of sign-in in three consecutive runs. A single interrupted publisher recovered in 3.1 to 4.1 seconds. Network conditions, keyframe size and timing, recorder load and browser performance can change these times.

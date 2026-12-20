@@ -3,6 +3,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import sqlite3
@@ -15,6 +16,9 @@ CONTROL = Path(os.getenv('NVR_UPDATE_BUS', '/control')) / 'control.sock'
 STORE = Path(os.getenv('NVR_UPDATES', '/updates'))
 ROLES = ('web', 'recorder', 'storage', 'motion', 'discovery')
 _action_lock = threading.Lock()
+CHECK_INTERVAL = 6 * 3600
+CHECK_RETRY = 15 * 60
+SWITCH_HOLD = 24 * 3600
 
 
 class UpdateError(Exception):
@@ -46,6 +50,111 @@ def rpc(request, path=CONTROL):
     if response.get('rejected'):
         raise UpdateError(409, response['rejected'])
     return response
+
+
+def _version(value):
+    # Match the image's release format without importing its bootstrap code.
+    if isinstance(value, str) and re.fullmatch(r'(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}', value):
+        return tuple(map(int, value.split('.')))
+    return ()
+
+
+class UpdateNotices:
+    """One web worker checks through the trusted updater, even with no tabs open."""
+    def __init__(self):
+        self.available = ''
+        self.last = None
+        self.due = 0
+        self.checking = False
+        self.wake = threading.Event()
+        self.stopping = False
+        self.thread = None
+
+    def start(self, version):
+        if self.thread and self.thread.is_alive():
+            return
+        self.stopping = False
+        self.wake.clear()
+        self.thread = threading.Thread(target=self.run, args=(version,), name='update-notices', daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.stopping = True
+        self.wake.set()
+        if self.thread:
+            self.thread.join(timeout=3)
+        self.available = ''
+
+    def accepted(self, action):
+        # Called with _action_lock held. Discard a status read already in flight.
+        self.available = ''
+        self.checking = action in ('check', 'configure')
+        self.last = None
+        self.wake.set()
+
+    def run(self, version):
+        pause = 10  # Let the supervisor commit a successful service switch first.
+        while True:
+            self.wake.wait(pause)
+            self.wake.clear()
+            if self.stopping:
+                return
+            pause = self.poll(version)
+
+    def poll(self, version):
+        try:
+            status = rpc({'action': 'status'})
+            if not _action_lock.acquire(blocking=False):
+                return 2
+            try:
+                if self.wake.is_set() or self.stopping:
+                    return 2
+                return self.observe(status, version)
+            finally:
+                _action_lock.release()
+        except UpdateError:
+            self.available = ''
+            return 60
+
+    def observe(self, status, version):
+        phase, checked = status.get('phase'), status.get('checked', 0)
+        if (not status.get('repo') or not status.get('fingerprint') or not _version(version)
+                or status.get('current') != version or status.get('ready') is not True or type(checked) is not int
+                or phase not in ('idle', 'current', 'available', 'updated', 'rolled_back', 'failed')):
+            self.available = ''
+            if phase == 'checking':
+                return 2
+            return 10 if status.get('ready') is False else 60
+
+        now = time.monotonic()
+        key = phase, checked, status.get('error')
+        if key != self.last:
+            # The updater timestamps successful checks only. Keep a monotonic
+            # deadline so failures and a changed system clock cannot cause a loop.
+            delay = max(0, min(CHECK_INTERVAL, checked + CHECK_INTERVAL - int(time.time()))) if checked else 0
+            if phase in ('rolled_back', 'failed'):
+                # Checking overwrites the updater's last result. Give the owner
+                # a day to see a rollback or an installation failure.
+                retry = phase == 'failed' and self.checking and status.get('error') == 'unavailable'
+                delay = CHECK_RETRY if retry else SWITCH_HOLD
+            elif phase == 'updated':
+                delay = max(60, delay)
+            self.last, self.due, self.checking = key, now + delay, False
+        if now >= self.due:
+            self.available = ''
+            self.due = now + CHECK_RETRY
+            if rpc({'action': 'check'}).get('phase') == 'checking':
+                # Two consecutive network failures have identical status keys.
+                # Count the next retry from completion of this check in either case.
+                self.last = None
+                self.checking = True
+            return 2
+        latest = status.get('latest')
+        self.available = latest if phase == 'available' and _version(latest) > _version(version) else ''
+        return min(60, self.due - now)
+
+
+notices = UpdateNotices()
 
 
 def snapshot():
@@ -95,7 +204,9 @@ def action(data):
                 snapshot()
             except (OSError, sqlite3.Error) as exc:
                 raise UpdateError(503, 'backup_failed') from exc
-        return rpc(data)
+        result = rpc(data)
+        notices.accepted(name)
+        return result
     finally:
         _action_lock.release()
 

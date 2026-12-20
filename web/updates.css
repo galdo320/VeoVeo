@@ -1,3 +1,20 @@
+#updateNotice{
+ display:flex;align-items:center;gap:14px;padding:10px var(--pad);
+ color:var(--text);background:var(--soft);border-bottom:1px solid var(--line)
+}
+#updateNotice>svg{color:var(--blue)}
+#updateNotice strong{display:block;overflow-wrap:anywhere}
+#updateNotice p{color:var(--text);font-size:13px}
+#updateNotice .row{margin-left:auto;flex:none}
+#updateNotice .btn{min-height:44px;white-space:normal}
+#updateNotice .btn:not(.primary){background:var(--panel);color:var(--text)}
+#app.wall #updateNotice{display:none}
+@media(max-width:720px){
+ #updateNotice{flex-wrap:wrap;gap:9px}
+ #updateNotice>svg{display:none}
+ #updateNotice .row{width:100%}
+ #updateNotice .btn{flex:auto;padding-inline:9px}
+}
 #updates{gap:14px;overflow-wrap:anywhere}
 #updates p{font-size:13px;color:#bcc6d8}
 #updates .error:not(:empty){font-size:13px;padding:12px 14px;background:#f0787818;border-radius:10px}

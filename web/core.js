@@ -89,7 +89,7 @@ function seedDemo() {
     ({entrance:'person',drive:'vehicle',patio:'pet',side:'motion'})[id],
     start_ms:base-minutes[i]*60000-(9*i%50)*1000,dur:8+(i*13)%35,thumb:true,
     protected_until_ms:i===3?base+59*day:0}));
-  state = {cameras,version:'0.8.18',storage:{
+  state = {cameras,version:'0.8.19',storage:{
     available:true,total:55.8*1024*GiB,free:43.2*1024*GiB,recordings:10.9*1024*GiB,other:1.7*1024*GiB,
     per_day:243*GiB,oldest_ms:base-45*day,root:'/recordings'},
     settings:{retention_mode:'free',retention_days:30,retention_free_gb:500,root:'/recordings',roots:['/recordings']},
@@ -221,7 +221,9 @@ function shell() {
       </div>
     </div></header>
     <button id="alarms" data-do="alerts" role="status" hidden></button><div id="warning" role="alert" hidden></div>
+    <div id="updateNotice" aria-live="polite" aria-atomic="true" hidden></div>
     ${recoveryReminder()}<main></main>`;
+  refreshUpdateNotice();
   setSidebar(sidebarState());
   refreshShortcuts();
   requestAnimationFrame(appearance.checkContrast);
@@ -317,7 +319,10 @@ async function refresh(full=false) {
       renderHealth(); updateTimeline();
     } else if(ui.page==='events') renderEventList();
     else if(ui.page==='storage') storageStats();
-    if(!demo){refreshMonitor();refreshShortcuts();}
+    if(!demo){
+      if(!rebuild)refreshUpdateNotice();
+      refreshMonitor();refreshShortcuts();
+    }
     if(ui.page==='live'&&cams().length){
       if(!demo){
         let activity;

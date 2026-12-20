@@ -12,6 +12,17 @@ The panel never asks for a DSM or GitHub password. Compatible updates require ou
 
 The 0.8 preview uses runtime **2**. Application updates cover the dashboard and compatible worker code. The base image, updater, supervisor, Docker configuration and media services belong to the installation kit. A new runtime requires a new kit. See [the 0.7 migration procedure](MIGRATION.md).
 
+## Update notices
+
+If you are using 0.8.18 or earlier, use the manual steps above once to get this feature. Starting with 0.8.19, a recorder with a configured update source checks its release channel in the background every six hours. It can check even with all browsers closed. The check leaves recording and live video running.
+
+The administrator sees the version in a banner on the dashboard. Leave full screen or expanded view to see it. If the dashboard is closed, the notice appears when you return.
+
+- **Install now** opens a review of the exact version offered. Choose **Confirm installation** to start the backup, verification and brief restart. **Cancel** leaves the recorder running.
+- **Later** hides the notice for that version for 24 hours in this browser. Another release can show sooner. To install before the reminder, use **Settings → Updates**.
+
+After a temporary network failure during a check, VeoVeo retries in 15 minutes. After a rollback or failed installation it pauses automatic checks for a day so you can review the result. You can still check manually. Application updates always require confirmation. Automatic updates for the optional Tailscale component work separately.
+
 ## Optional Tailscale component
 
 On a compatible x86-64 Synology SPK, **0.8.14** adds automatic updates to the remote access feature introduced in 0.8.13. Installing the app update does not enable remote access. To opt in, follow the [iPhone guide](TAILSCALE.md) on the recorder's LAN. The recorder joins your private network as a separate device. The NAS Tailscale package, if installed, keeps its own settings and update cycle.
@@ -54,13 +65,13 @@ The second command is for a publisher with an external RSA signing key. A fork m
 
 | File | Purpose |
 | --- | --- |
-| `VeoVeo-App-0.8.18.zip` | Application code for the dashboard updater |
-| `VeoVeo-App-0.8.18.zip.sig` | Detached signature over the exact ZIP bytes |
-| `VeoVeo-App-0.8.18.pub.pem` | Public verification key |
+| `VeoVeo-App-0.8.19.zip` | Application code for the dashboard updater |
+| `VeoVeo-App-0.8.19.zip.sig` | Detached signature over the exact ZIP bytes |
+| `VeoVeo-App-0.8.19.pub.pem` | Public verification key |
 
 The separate platform ZIPs are first-install kits. The app signature covers the app ZIP only. Compare the kit's SHA-256 digest with the release checksums to catch damaged or incomplete downloads.
 
-For remote access, include `VeoVeo-Tailscale-0.8.18-linux-amd64.gz`, `VeoVeo-Tailscale-Notices.txt`, `VeoVeo-TSVerify-0.8.18-linux-amd64.gz` and `VeoVeo-TSVerify-Notices.txt` with the application release. The [build script](../remote/build.sh) produces the compressed Linux component. Confirm that the archive, executable and verifier SHA-256 digests match the values pinned by the app before signing the app ZIP. Users do not need to install these files manually.
+For remote access, include `VeoVeo-Tailscale-0.8.19-linux-amd64.gz`, `VeoVeo-Tailscale-Notices.txt`, `VeoVeo-TSVerify-0.8.19-linux-amd64.gz` and `VeoVeo-TSVerify-Notices.txt` with the application release. The [build script](../remote/build.sh) produces the compressed Linux component. Confirm that the archive, executable and verifier SHA-256 digests match the values pinned by the app before signing the app ZIP. Users do not need to install these files manually.
 
 ## Privacy and publication
 

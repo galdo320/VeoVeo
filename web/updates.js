@@ -1,6 +1,47 @@
 'use strict';
 
-function openUpdates() {
+// The recorder checks the configured release channel. Only an administrator
+// receives the available version in state. Never poll GitHub from a viewer.
+let deferredUpdate='';
+function refreshUpdateNotice(){
+  const notice=$('#updateNotice');
+  if(!notice)return;
+  const version=state?.update_available;
+  const [later,until]=(pref('updateLater')||deferredUpdate).split('|');
+  const show=!demo&&authenticated&&version&&version!==state.version&&
+    !(version===later&&Number(until)>now());
+  if(!show){
+    notice.hidden=true;
+    return;
+  }
+  if(notice.dataset.version!==version){
+    notice.dataset.version=version;
+    notice.innerHTML=`${icon('download',22)}
+      <div><strong>${esc(t('VeoVeo '+version+' is available','VeoVeo '+version+' está disponible'))}</strong>
+        <p>${t('Install now? Recording will pause briefly.','¿Instalar ahora? La grabación se pausará brevemente.')}</p></div>
+      <div class="row">
+        ${pill('laterUpdate:'+version,t('Later','Más tarde'),'','btn')}
+        ${pill('reviewUpdate:'+version,t('Install now','Instalar ahora'),'','btn primary')}
+      </div>`;
+  }
+  notice.hidden=false;
+}
+function deferUpdate(version){
+  if(!authenticated||version!==state?.update_available)return;
+  deferredUpdate=version+'|'+(now()+day);
+  pref('updateLater',deferredUpdate);
+  refreshUpdateNotice();
+  toast(t('Reminder in 24 hours. You can update sooner in Settings.',
+    'Te avisaremos en 24 horas. Puedes actualizar antes en Ajustes.'));
+}
+window.addEventListener('storage',event=>{
+  if(event.key==='veoveo.updateLater'){
+    deferredUpdate=event.newValue||'';
+    refreshUpdateNotice();
+  }
+});
+
+function openUpdates(offeredVersion='') {
   if(demo)return;
   popup(t('Updates','Actualizaciones'),`<section id="updates" class="form">
     <div class="updateBanner" role="status" aria-atomic="true"></div>
@@ -75,7 +116,8 @@ function openUpdates() {
     message((rollback?t('Return to ','Volver a '):t('Install ','Instalar '))+version+'?',rollback?'rotate-ccw':'download');
     show(`<p>${t('VeoVeo will back up your settings and restart. Recording and live video will pause briefly. Saved recordings stay in place.','VeoVeo respaldará tu configuración y se reiniciará. La grabación y el video en vivo se pausarán brevemente. Se conservan las grabaciones guardadas.')}</p>
       ${rollback?`<p>${t('Only the app version changes. Your current settings stay active.','Solo cambia la versión de la app. Se mantiene tu configuración actual.')}</p>`:''}
-      ${review(rollback?'rollback':'install',rollback?t('Return to ','Volver a ')+version:t('Install now','Instalar ahora'))}`);
+      ${review(rollback?'rollback':'install',rollback?t('Return to ','Volver a ')+version:
+        offeredVersion?t('Confirm installation','Confirmar instalación'):t('Install now','Instalar ahora'))}`);
   }
   function display(){
     const {phase,latest,previous,current,checked}=status;
@@ -121,7 +163,7 @@ function openUpdates() {
       ${previous&&previous!==current?button('return',t('Return to ','Volver a ')+previous,'rotate-ccw'):''}`);
     if(phase==='failed')error.textContent=errors[status.error]||t('Check the update service and try again.','Revisa el servicio de actualización e inténtalo de nuevo.');
   }
-  async function request(body){
+  async function request(body,reviewVersion=''){
     if(!active())return;
     // A dropped POST can mean the web service is already restarting. Only
     // retry status reads so neither installation nor rollback is submitted twice.
@@ -134,6 +176,10 @@ function openUpdates() {
       if(!active())return;
       status=result;
       retries=0;
+      // An old tab may be showing a release that another administrator
+      // already installed or replaced. Only confirm the version clicked.
+      if(reviewVersion&&status.phase==='available'&&status.repo&&
+         status.current===openedVersion&&status.latest===reviewVersion)return confirmSwitch(false);
       display();
     }catch(err){
       if(!active())return;
@@ -167,5 +213,5 @@ function openUpdates() {
     }
   };
   message(t('Loading…','Cargando…'),'');
-  request();
+  request(undefined,offeredVersion);
 }

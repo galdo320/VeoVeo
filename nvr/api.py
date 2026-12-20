@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlparse
 from . import common as C, first_run, tailnet
 from . import protection, storage, onboarding, update_client, monitor, bookmarks, record_health, preview, realtime
 
-VERSION = '0.8.18'
+VERSION = '0.8.19'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
 _account_lock = threading.RLock()
@@ -745,13 +745,18 @@ class Handler(BaseHTTPRequestHandler):
         one = lambda k, d=None: (q.get(k) or [d])[0]
         if path == '/api/state':
             state = full_state()
-            if first_run.recovery_available():
+            recovery = first_run.recovery_available()
+            available = update_client.notices.available
+            if recovery or available:
                 with _account_lock:
                     session = self.session()
                     if not session:
                         return self.send_error_json(401, 'sign in required')
                     if session['user'] == first_run.administrator():
-                        state.update(recovery_available=True, recovery_saved=C.setting(first_run.RECOVERY_SAVED) == '1')
+                        if recovery:
+                            state.update(recovery_available=True, recovery_saved=C.setting(first_run.RECOVERY_SAVED) == '1')
+                        if available:
+                            state['update_available'] = available
             return self.send_json(state)
         if path == '/api/tailscale':
             return self.remote_access()
@@ -1227,9 +1232,11 @@ def main():
     C.log('web', 'Web interface started', 'http://0.0.0.0:%d · UI %s' % (C.PORT, WEB_DIR))
     monitor.start(camera_states, storage)
     try:
+        update_client.notices.start(VERSION)
         tailnet.node.resume()
         srv.serve_forever()
     finally:
+        update_client.notices.stop()
         tailnet.node.shutdown()
         realtime.shutdown()
         preview.shutdown()

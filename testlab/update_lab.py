@@ -178,6 +178,13 @@ def run(work, stack, fail_worker):
     if feed.channel() == 'preview':
         status = api('updates')
         assert status['channel'] == 'preview' and status['repo'] == REPO and status['fingerprint'] == pin
+        # A configured recorder discovers the release without a button click.
+        # No installation, backup or restart before administrator confirmation.
+        eventually(lambda: api('state').get('update_available') == version)
+        assert api('updates')['phase'] == 'available'
+        assert not (work / 'data/update-backups').exists()
+        verify(current)
+        print('PASS  Background notice before any manual check or installation', flush=True)
     else:
         api('updates', dict(action='configure', repo=REPO, fingerprint=pin))
         assert wait_for('available')['latest'] == version
@@ -193,10 +200,12 @@ def run(work, stack, fail_worker):
         return
     assert wait_for('updated')['previous'] == current
     verify(version)
+    assert 'update_available' not in api('state')
     print(f'PASS  {current} → {version}  Signed install with five supervised services', flush=True)
     api('updates', dict(action='rollback', version=current))
     assert wait_for('rolled_back')['current'] == current
     verify(current)
+    assert 'update_available' not in api('state')
     backups = list((work / 'data/update-backups').glob('auto-*'))
     assert len(backups) == 2
     for backup in backups:
