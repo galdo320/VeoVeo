@@ -1,5 +1,9 @@
 """Read-only continuity summary and bounded sampling of a closed recording."""
 import json
+import os
+import re
+import sqlite3
+import struct
 import subprocess
 import threading
 
@@ -7,6 +11,72 @@ from . import common as C, filmstrip
 
 
 _probe_slot = threading.Lock()
+
+
+def _broken_cadence(fd):
+    """Confirm a long video hold AND a burst of one-tick frames in the same MP4."""
+    scale = None
+    total = tiny = longest = elapsed = 0
+    for kind, pos, _, body in filmstrip._metadata(fd):
+        if kind == b'moov':
+            (video, scale), _ = filmstrip._tracks(body)
+        elif kind == b'moof' and scale:
+            for name, origin, traf in filmstrip._boxes(body, pos + 8):
+                if name != b'traf':
+                    continue
+                track, base, samples, *_ = filmstrip._run(traf, origin)
+                if track != video:
+                    continue
+                total += len(samples)
+                if base != elapsed or total > 65536:
+                    return False
+                elapsed += sum(samples)
+                longest = max(longest, max(samples))
+                tiny += samples.count(1)
+    return bool(scale and scale >= 1000 and total >= 60 and longest >= 3 * scale and tiny >= 10)
+
+
+def needs_arrival_clock(cam_id):
+    """Inspect at most three suspect files during input setup. Never change the index."""
+    try:
+        if C.recording_root() not in C.ALLOWED_ROOTS:
+            return False
+        db = C.db()
+        rows = db.execute("""SELECT id,start_ms,dur_ms,path FROM segments
+            WHERE cam=? AND start_ms>=? AND dur_ms>0 ORDER BY start_ms DESC LIMIT 1500""",
+            (cam_id, C.now_ms() - 86400000)).fetchall()
+        budget = 3
+        for newer, middle, older in zip(rows, rows[1:], rows[2:]):
+            gap = newer['start_ms'] - middle['start_ms'] - middle['dur_ms']
+            overlap = older['start_ms'] + older['dur_ms'] - middle['start_ms']
+            if gap < 3000 or overlap < 3000 or abs(gap - overlap) > 1000:
+                continue
+            # Separate writers can overlap around a restart. Require three
+            # consecutive files from one process before inspecting the clock.
+            names = [re.fullmatch(r'\d{13}-([0-9a-f]{16})-(\d{8,})\.mp4',
+                                  os.path.basename(r['path'] or '')) for r in (older, middle, newer)]
+            if not all(names) or len({m[1] for m in names}) != 1:
+                continue
+            if any(int(b[2]) != int(a[2]) + 1 for a, b in zip(names, names[1:])):
+                continue
+            row = db.execute("""SELECT s.*,i.inode,i.mtime_ns FROM segments s
+                LEFT JOIN recording_identity i ON i.path=s.path
+                WHERE s.cam=? AND s.id=? AND s.path=?""",
+                (cam_id, middle['id'], middle['path'])).fetchone()
+            if not row:
+                continue
+            try:
+                with filmstrip._open(row) as (fd, _):
+                    if _broken_cadence(fd):
+                        return True
+            except (OSError, ValueError, IndexError, struct.error, TypeError):
+                pass
+            budget -= 1
+            if not budget:
+                break
+    except (sqlite3.Error, OSError, TypeError, ValueError):
+        pass  # A failed diagnostic must never prevent recording.
+    return False
 
 
 def _summary():
@@ -79,6 +149,8 @@ def check(cam_id):
     cutoff = now - 86_400_000
     gaps, reported = _summary(), _summary()
     first = end = latest = None
+    after_gap = overlap_ms = None
+    previous_overlap = before_gap = None
     count = 0
     # Include the segment straddling the cutoff. Keep the raw end time so
     # a camera/index clock ahead of the NAS remains visible.
@@ -88,10 +160,18 @@ def check(cam_id):
         ORDER BY start_ms,id""", (cam_id, cam_id, cutoff, cutoff, cutoff))
     for latest, start, duration in rows:
         count += 1
+        # A late close report can shift one segment and leave an overlap
+        # with its successor. Show the evidence without subtracting it from
+        # the gap. The index alone cannot prove that frames were preserved.
+        if after_gap is not None and overlap_ms is None:
+            overlap_ms = max(0, min(after_gap, start + duration) - start)
         if first is None:
             first = max(cutoff, start)
         elif start - end >= 3000:
             _gap(gaps, end, start)
+            after_gap, overlap_ms = start + duration, None
+            before_gap = previous_overlap
+        previous_overlap = None if end is None else max(0, min(end - start, duration))
         end = max(end or 0, start + duration)
     for start, stop in db.execute("""SELECT start_ms,end_ms FROM gaps
             WHERE cam=? AND start_ms<=? AND (end_ms IS NULL OR end_ms>?)
@@ -101,4 +181,5 @@ def check(cam_id):
         JOIN cameras c ON s.cam=c.id LEFT JOIN recording_identity i ON i.path=s.path
         WHERE s.cam=? AND s.id=?""", (cam_id, latest)).fetchone()
     return dict(now_ms=now, start_ms=first, end_ms=end, ahead_ms=max(0, (end or 0) - now),
+                overlap_after_last_gap_ms=overlap_ms, overlap_before_last_gap_ms=before_gap,
                 segments=count, gaps=gaps, recorder_gaps=reported, sample=_sample(row))

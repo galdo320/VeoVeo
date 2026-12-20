@@ -4,7 +4,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from nvr import api, common as C, onboarding, onvif_media, preview
+from nvr import api, common as C, onboarding, onvif_media, preview, record_health
 from testlab import test_api, test_onvif_media as soap
 from testlab.test_onboarding import AQARA, CHANNELS, LOGIN, aqara_info, sample
 
@@ -114,6 +114,18 @@ class Profiles(unittest.TestCase):
             self.assertTrue(self.post('/api/cameras/gate/preview',dict(quality='p1'))[1]['ok'])
             wait(lambda: not preview._workers, 3)
             spawn.assert_not_called()
+
+    def test_extra_profile_yields_even_when_old_main_playlist_looks_fresh(self):
+        relay = preview._Relay('gate', 'p1', 'unused', 'h264')
+        with patch.object(preview, 'fresh_playlist', return_value=True), \
+             patch.object(C, 'disk_usage', return_value=(0, preview.LIVE_RESERVE, 0)):
+            self.assertTrue(relay.may_read())
+            record_health.publish('gate', dict(active=True, state='reconnecting'))
+            self.assertFalse(relay.may_read())
+            now = C.now_ms()
+            record_health.publish('gate', dict(active=True, valid=True, state='recording',
+                                               last_write_ms=now, last_frame_ms=now))
+            self.assertTrue(relay.may_read())
 
 
 if __name__ == '__main__':

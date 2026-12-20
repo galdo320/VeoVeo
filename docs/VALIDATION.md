@@ -1,5 +1,20 @@
 # VeoVeo preview validation
 
+## 0.9.3 Recovery during local analysis
+
+The 0.9.1 and 0.9.2 previews were withdrawn after recording interruptions. Exercise an RTSP disconnect after a working session and a delayed file close while frames continue. Check that a true stall is still detected, the other cameras keep recording, and no reconnection occurs for the delayed close alone. Compare the embedded frame sequence and audio counts with each source. Test both a stable clock and one with a long sample followed by compressed timestamps. An overlap must never be deducted from a gap in the diagnostic report.
+
+The recovery checks now include initial zero-frame reports, audio timestamps before video, a first video frame at timestamp zero, and genuine stalls. The recorder must keep its initial startup window and still detect an input that never delivers video.
+
+Run `python3 -B -m unittest testlab.test_caption_health testlab.test_ai_gemma testlab.test_vehicle_motion testlab.test_record_continuity testlab.test_recorder_recovery testlab.test_realtime`. The fixtures cover camera interruptions, missing audio, delayed database writes, expired work and parked vehicles. Use `node --test testlab/*.test.js` for the viewer and `python3 -B -m testlab.browser_ai` for the bilingual controls.
+
+Set up the four-camera lab below. Test once with all cameras running. Then use each of these options separately in WebKit and Chromium.
+
+- `VEO_TEST_AI_PAUSE=1 python3 -B -m testlab.browser_ai_grid` injects an eight-second recording alarm only in the AI worker. The same job must resume and all four recordings must stay continuous.
+- `VEO_TEST_AI_OUTAGE=1 python3 -B -m testlab.browser_ai_grid` stops one loopback RTSP source during a caption and starts it again. The three unaffected recorders must keep writing. The interrupted channel must report the gap, recover and record a fresh segment. Check for four saved descriptions, four distinct audio tones and moving 1520p video.
+
+On a working recorder, leave the cameras connected. Record each reconnect counter and the time of the last gap. After the update restart, compare those readings across a complete description in **Settings → Local AI**. Verify the result in **Events → With description** and check the latest closed recording on each camera. A successful test covers the observed interval only.
+
 ## 0.9.0 Local AI and recorder continuity
 
 Run `python3 -B -m unittest testlab.test_ai testlab.test_ai_vision testlab.test_ai_gemma`. These tests use temporary databases and check permissions, registration, forgetting, duplicate frames, recording pressure, cancellation and file verification. Run `python3 -B -m testlab.browser_ai` to exercise the panel with simulated responses.

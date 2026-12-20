@@ -233,12 +233,16 @@ function eventDetail(ev) {
   openedEvent=ev;
   const locked=isLocked(ev), c=cam(ev.cam);
   const [kind,sym]=aiEventTitle(ev);
-  const href=clip(c.id,ev.start_ms,Math.min(900000,(ev.dur+5)*1000));
+  const duration=Math.min(900000,ev.clip_ms||(ev.dur+5)*1000);
+  const href=clip(c.id,ev.start_ms,duration);
+  const extra=Math.round(duration/1000-ev.dur);
+  const context=extra>0?t(`Includes up to ${extra} s after motion ends.`,
+    `Incluye hasta ${extra} s después de que termina el movimiento.`):'';
   const expiry=locked?recorderLabel(ev.protected_until_ms):'';
   popup(camName(c),`<div class="row spread detailLine ${ev.kind}"><strong>${icon(sym)}${kind}</strong>
     <span>${dayLabel(ev.start_ms)} · ${timeOf(ev.start_ms,true)} · ${Math.round(ev.dur)} s</span></div>
     <div class="preview">${demo?`<img src="${thumb(ev)}" alt="">`:`<video controls autoplay muted playsinline src="${href}" poster="${thumb(ev)}"></video>`}</div>
-    <div class="hint" id="clipHint">${demo?t('Sample image · Simulated event','Imagen de muestra · Evento simulado'):''}</div>
+    <div class="hint" id="clipHint">${demo?t('Sample image · Simulated event','Imagen de muestra · Evento simulado'):context}</div>
     ${demo?'':'<div id="aiDetail">'+aiEventDetail(ev)+'</div>'}
     <div class="hint">${locked?t('Protected until ','Protegido hasta ')+expiry:t('Protect available footage against automatic cleanup for 60 days.','Protege el video disponible de la limpieza automática por 60 días.')}</div>
     <div class="actions">

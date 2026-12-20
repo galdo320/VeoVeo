@@ -8,7 +8,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from nvr import common as C, record_check as check, storage
+from nvr import common as C, record, record_check as check, storage
 
 
 class RecordCheck(unittest.TestCase):
@@ -51,6 +51,77 @@ class RecordCheck(unittest.TestCase):
              last_start_ms=self.now-12000, last_duration_ms=5000, open=False))
         self.assertEqual(result['recorder_gaps'], dict(count=2, total_ms=7000,
              last_start_ms=self.now-1000, last_duration_ms=1000, open=True))
+
+    def test_gap_and_overlap_are_reported_separately(self):
+        base = self.now - 600_000
+        def add(offset):
+            self.db.execute("INSERT INTO segments(cam,start_ms,dur_ms) VALUES('gate',?,60000)", (base+offset,))
+        add(0)
+        add(72_700)
+        self.assertIsNone(check.check('gate')['overlap_after_last_gap_ms'])
+        add(120_000)
+        add(180_000)
+        result = check.check('gate')
+        self.assertEqual(result['gaps']['total_ms'], 12_700)
+        self.assertEqual(result['overlap_after_last_gap_ms'], 12_700)
+        add(252_700)
+        self.assertIsNone(check.check('gate')['overlap_after_last_gap_ms'])
+        add(312_700)
+        result = check.check('gate')
+        self.assertEqual(result['gaps']['total_ms'], 25_400)
+        self.assertEqual(result['overlap_after_last_gap_ms'], 0)
+
+    def test_clock_selection_needs_both_a_same_writer_pair_and_bad_media_clock(self):
+        base = self.now - 300_000
+        for seq, (offset, duration) in enumerate([(0, 60), (48, 72), (132, 48)]):
+            start = base + offset * 1000
+            path = self.folder / f'{start}-12345678abcdef00-{seq:08d}.mp4'
+            path.write_bytes(b'invalid')
+            self.db.execute("INSERT INTO segments(cam,path,start_ms,dur_ms,size) VALUES('gate',?,?,?,7)",
+                            (str(path), start, duration * 1000))
+            storage.remember_file(path)
+        before = self.db.total_changes
+        self.assertFalse(check.needs_arrival_clock('gate'))
+        report = check.check('gate')
+        self.assertEqual(report['overlap_before_last_gap_ms'], 12000)
+        self.assertEqual(report['gaps']['total_ms'], 12000)
+        with patch.object(check, '_broken_cadence', return_value=True) as probe:
+            self.assertTrue(check.needs_arrival_clock('gate'))
+            self.assertFalse(check.needs_arrival_clock('other'))
+            probe.assert_called_once()
+            self.assertEqual(self.db.total_changes, before)
+            self.db.execute("UPDATE segments SET path=replace(path,'12345678abcdef00','22345678abcdef00') "
+                            "WHERE start_ms=?", (base,))
+            self.assertFalse(check.needs_arrival_clock('gate'))
+            probe.assert_called_once()
+
+    def test_bad_clock_requires_both_a_hold_and_compressed_samples(self):
+        def broken(samples):
+            with (patch.object(check.filmstrip, '_metadata', return_value=[
+                        (b'moov', 0, 8, b''), (b'moof', 8, 8, b'')]),
+                  patch.object(check.filmstrip, '_tracks', return_value=((1,10000),(2,16000))),
+                  patch.object(check.filmstrip, '_boxes', return_value=[(b'traf',0,b'')]),
+                  patch.object(check.filmstrip, '_run', return_value=(1,0,samples))):
+                return check._broken_cadence(0)
+        self.assertFalse(broken([500]*500))
+        self.assertFalse(broken([500]*100 + [100000] + [500]*100))
+        self.assertFalse(broken([1]*200 + [500]*100))
+        self.assertTrue(broken([500]*100 + [100000] + [1]*200))
+
+    def test_clock_is_scoped_to_affected_rtsp_writer(self):
+        cam = dict(self.db.execute("SELECT * FROM cameras WHERE id='gate'").fetchone())
+        cam.update(url_main='rtsp://localhost/stream', video_codec='h264', audio_codec='aac')
+        with patch.object(check, 'needs_arrival_clock', return_value=True) as detect:
+            writer = record.Recorder(cam)
+            for recording, codec, expected in [(False,'h264','0'),(True,'hevc','0'),
+                                                (True,'h264','1'),(True,'h264','1')]:
+                cmd = writer.build_cmd(dict(cam,video_codec=codec), recording)
+                self.assertEqual(cmd[cmd.index('-use_wallclock_as_timestamps')+1], expected)
+                self.assertEqual(writer.stats['arrival_clock'], expected == '1')
+                self.assertEqual(cmd[cmd.index('-c:v')+1], 'copy')
+                if recording:
+                    self.assertEqual(cmd[cmd.index('-c:a')+1], 'copy')
+            detect.assert_called_once_with('gate')
 
     def test_empty_and_window_boundary(self):
         self.assertEqual(check.check('gate')['sample']['status'], 'empty')

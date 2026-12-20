@@ -40,3 +40,15 @@ def read(cam_id):
 def publish(cam_id, sample):
     sample['heartbeat_ms'] = C.now_ms()
     C.set_setting('recorder_health_' + cam_id, json.dumps(sample, separators=(',', ':')))
+
+
+def reserving_input(cam_id):
+    """Give the main writer priority over optional RTSP readers during recovery."""
+    sample = read(cam_id)
+    if not sample['active']:
+        return False  # Streaming only, or a legacy writer without health reports.
+    if not sample['valid']:
+        return True
+    # Let the new input settle before adding any camera sessions. Local
+    # consumers of its socket and rolling playlist can join immediately.
+    return bool(sample['last_reconnect_ms'] and 0 <= C.now_ms() - sample['started_ms'] < 15000)

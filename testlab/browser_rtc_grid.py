@@ -54,7 +54,7 @@ def bridge(stack, root):
     return pub
 
 
-def lab(stack, *, backdrop=None):
+def lab(stack, *, backdrop=None, publishers=None):
     root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='veoveo-grid-')))
     storage = root / 'recordings'
     storage.mkdir()
@@ -92,6 +92,8 @@ def lab(stack, *, backdrop=None):
             '-rtsp_transport', 'tcp', '-f', 'rtsp', url], start_new_session=True)
         stack.callback(stop_worker, source)
         sources.append(source)
+        if publishers is not None:
+            publishers[cid] = source
         db.execute("INSERT INTO cameras(id,name,url_main,audio,video_codec,audio_codec,width,height,added_ms) "
                    "VALUES (?,?,?,1,'h264','aac',2688,1520,?)", (cid, cid.title(), url, C.now_ms()))
     time.sleep(1)

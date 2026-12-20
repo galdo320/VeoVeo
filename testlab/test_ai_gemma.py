@@ -4,12 +4,13 @@ import os
 from pathlib import Path
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from nvr import ai_gemma as gemma
 
@@ -134,20 +135,52 @@ print(json.dumps({{'summary':'Ready.'}}))
             launch.assert_not_called()
         self.assertLess(time.monotonic()-start, 3)
 
-    def test_cpu_pause_and_resume_preserves_caption(self):
-        helper = self.executable("print(json.dumps({'summary':'Resumed.'}))")
-        from unittest.mock import Mock
-        pause = Mock(side_effect=[True, False, False, False, False, False])
-        result = gemma.describe(FRAME, self.root, executable=helper, pause=pause, timeout=3)
-        self.assertEqual(result,'Resumed.')
-        self.assertGreaterEqual(pause.call_count,2)
+    def test_launch_waits_for_recording_recovery(self):
+        with patch.object(gemma.C, 'spawn') as launch:
+            with self.assertRaisesRegex(gemma.GemmaError, '^timeout$'):
+                gemma._run([], [], time.monotonic() + .10, None, lambda: True)
+            launch.assert_not_called()
+
+    def test_pause_budget_is_separate_and_cumulative(self):
+        # Advance a virtual clock through two separate pauses. A single
+        # processing deadline keeps counting active time across both of them.
+        for second, complete in ((30, True), (120, False)):
+            clock, proc = Mock(), Mock()
+            clock.monotonic.return_value = 0.
+            def advance(dt):
+                clock.monotonic.return_value += dt
+            clock.sleep.side_effect = advance
+            proc.poll.return_value = proc.returncode = 0
+            def communicate(timeout):
+                advance(timeout)
+                if clock.monotonic() < 390:
+                    raise subprocess.TimeoutExpired('test', timeout)
+                return b'{"summary":"Resumed."}', None
+            proc.communicate.side_effect = communicate
+            def pause():
+                now = clock.monotonic()
+                return 50 <= now < 250 or 270 <= now < 270 + second
+            with patch.object(gemma, 'time', clock), patch.object(gemma.C, 'spawn') as launch:
+                launch.return_value.__enter__.return_value = proc
+                if complete:
+                    self.assertEqual(gemma._run([], [], 300, None, pause), 'Resumed.')
+                else:
+                    with self.assertRaisesRegex(gemma.GemmaError, '^timeout$'):
+                        gemma._run([], [], 300, None, pause)
+                launch.assert_called_once()
+                signals = [call(signal.SIGSTOP), call(signal.SIGCONT), call(signal.SIGSTOP)]
+                if complete:
+                    signals.append(call(signal.SIGCONT))
+                self.assertEqual(proc.send_signal.call_args_list, signals)
 
     def test_paused_child_still_cancels(self):
         helper = self.executable('import time; time.sleep(20)')
         start = time.monotonic()
-        with self.assertRaisesRegex(gemma.GemmaError,'cancelled'):
-            gemma.describe(FRAME, self.root, executable=helper, pause=lambda: True,
-                           cancel=lambda: time.monotonic()-start>.25)
+        with patch.object(gemma.C, 'spawn', wraps=gemma.C.spawn) as launch:
+            with self.assertRaisesRegex(gemma.GemmaError,'cancelled'):
+                gemma.describe(FRAME, self.root, executable=helper, pause=lambda: launch.called,
+                               cancel=lambda: time.monotonic()-start>.35)
+            launch.assert_called_once()
         self.assertLess(time.monotonic()-start,3)
 
     def test_no_diagnostics_returned_on_child_failure(self):

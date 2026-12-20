@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 
 from nvr import ai, ai_assets as assets, ai_worker as worker, api, common as C
 from testlab import test_api
+from testlab.test_vehicle_motion import car, frame
 
 
 class LocalAnalysis(unittest.TestCase):
@@ -109,7 +110,8 @@ class LocalAnalysis(unittest.TestCase):
     @patch.object(worker, 'sys', Mock(platform='simulated'))
     def test_single_event_two_distinct_frames_and_overload(self):
         detector = Mock()
-        detector.detect.return_value=[{'label':'person'},{'label':'bus'},{'label':'unknown'}]
+        detector.sample.side_effect=[frame(car(x, label='bus'),car(121,label='person'),car(80,label='unknown'))
+                                     for x in (16, 34)]
         detector.recognize.return_value=[{'id':'a'},{'id':'a'}]
         obj = worker.Analysis(detector)
         obj.since, obj.templates = 1, {'a':[1.]}
@@ -125,10 +127,12 @@ class LocalAnalysis(unittest.TestCase):
             self.assertEqual(obj.pending['cam',100].votes,{'a':1})
             snapshot.write_bytes(b'frame2')
             obj.step(time.time())
-            self.assertEqual(obj.pending['cam',100].keyframes(), [b'frame1'])
+            pending = obj.pending['cam',100]
             self.event()
             marker.unlink()
             obj.step(time.time())
+            self.assertEqual(pending.keyframes(), [b'frame1'])
+            self.assertTrue(pending.best_has_vehicle)
             self.assertEqual(self.events('vehicle')[0]['ai']['labels'],['bus','person'])
             self.assertEqual(len(self.events('match')),1)
             obj.jobs.append((time.time(),(1,'cam',100),[b'x']))
@@ -138,19 +142,47 @@ class LocalAnalysis(unittest.TestCase):
             self.assertFalse(obj.interrupt.is_set())
             self.assertTrue(obj.jobs)
             obj.cpu = 0
+            health.return_value={'valid':True,'last_write_ms':C.now_ms()-7000}
+            self.assertEqual(obj.step(time.time()),'paused')
+            self.assertTrue(obj.throttle.is_set())
+            self.assertFalse(obj.interrupt.is_set())
+            self.assertTrue(obj.jobs)
             health.return_value={'valid':False}
             self.assertEqual(obj.step(time.time()),'paused')
-            self.assertTrue(obj.interrupt.is_set())
-            self.assertFalse(obj.jobs)
+            self.assertTrue(obj.throttle.is_set())
+            self.assertFalse(obj.interrupt.is_set())
+            self.assertTrue(obj.jobs)
             health.return_value={'valid':True,'last_write_ms':C.now_ms()}
-            health.return_value['last_write_ms'] -= 7000
-            self.assertEqual(obj.step(time.time()),'paused')
-            health.return_value['last_write_ms'] = C.now_ms()
             with patch.object(worker,'reserve',return_value=1024):
                 self.assertEqual(obj.step(time.time()),'paused')
+                self.assertTrue(obj.interrupt.is_set())
+                self.assertFalse(obj.jobs)
             obj.step(time.time())
             self.assertFalse(obj.interrupt.is_set())
-            self.assertEqual(detector.detect.call_count,2)
+            self.assertEqual(detector.sample.call_count,2)
+
+    def test_parked_car_is_not_an_event_label_or_caption_trigger(self):
+        parked = car(13)
+        event = worker.Event(frames=[b'a', b'b'], samples=[frame(parked), frame(parked)])
+        self.assertTrue(event.store(self.event()))
+        self.assertFalse(event.labels)
+        self.assertFalse(event.keyframes())
+        self.assertFalse(self.events('vehicle'))
+        person = car(80, label='person')
+        mixed = worker.Event(frames=[b'a', b'b'], samples=[frame(parked), frame(parked,person)])
+        mixed.store(self.event(200))
+        self.assertEqual(self.events('person')[0]['ai']['labels'], ['person'])
+        self.assertFalse(self.events('vehicle'))
+        self.assertEqual(mixed.keyframes(), [b'b'])
+        self.assertFalse(mixed.best_has_vehicle)
+
+    def test_snapshot_before_motion_is_rejected(self):
+        path = Path(C.LIVE_DIR)/'recent.jpg'
+        path.write_bytes(b'earlier')
+        detector = Mock()
+        event = worker.Event(start_ms=path.stat().st_mtime_ns//1000000+100)
+        self.assertFalse(event.sample(path, detector, {}, time.time()))
+        detector.sample.assert_not_called()
 
     def test_caption_budget_stale_events_and_errors(self):
         obj = worker.Analysis(Mock(),'models','runner')
@@ -160,7 +192,7 @@ class LocalAnalysis(unittest.TestCase):
         with patch.object(worker,'reserve',return_value=5<<30):
             obj.dispatch(5)
             self.assertIsNone(obj.task)
-        obj.dispatch(500)
+        obj.dispatch(1 + worker.MAX_WAIT + 1)
         self.assertFalse(obj.jobs)
         with patch('nvr.ai_gemma.describe',side_effect=RuntimeError()):
             task = threading.Thread(target=obj.caption,args=(key,[b"x"]))

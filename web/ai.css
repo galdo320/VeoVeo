@@ -3,6 +3,9 @@
 #localAI p, #localAI small { font-size: 13px; line-height: 1.45 }
 #localAI .updateBanner small { font-variant-numeric: tabular-nums; margin: 4px 0 0 }
 #localAI .updateBanner strong { font-size: 17px }
+#aiCaptions { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 8px;
+  font-size: 13px; line-height: 1.45; font-variant-numeric: tabular-nums }
+#aiCaptions .aiTotals { color: var(--low); margin-top: 4px }
 #localAI .row { gap: 14px; min-height: 44px }
 #localAI label.row { cursor: pointer; font-size: 14px; font-weight: 570 }
 #localAI label.row small { display: block; font-weight: 410; margin-top: 4px }

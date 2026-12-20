@@ -24,7 +24,7 @@ _WHEELS = {
                 'opencv_python_headless-4.13.0.92-cp37-abi3-manylinux_2_28_aarch64.whl',
                 35010236, 'eb60e36b237b1ebd40a912da5384b348df8ed534f6f644d8e0b4f103e272ba7d'),
 }
-_RUNNER = ('https://github.com/galdo320/VeoVeo/releases/download/v0.9.0/VeoVeo-GemmaRuntime-0.9.0-linux-amd64.gz',
+_RUNNER = ('https://github.com/galdo320/VeoVeo/releases/download/v0.9.3/VeoVeo-GemmaRuntime-0.9.3-linux-amd64.gz',
            3129865, '0eef28c6b357c2d951d7e5b5b2ced9d01df9a93b79bc811dc22981ef59794bfd')
 _RUNNER_SHA = '49aa5f59fbd8ec8deced9a80400b53450821f53b5ba2f6035ec3635b4c9a1f87'
 _HOSTS = {'huggingface.co', 'us.aws.cdn.hf.co', 'cas-bridge.xethub.hf.co', 'cdn-lfs.hf.co', 'cdn-lfs-us-1.hf.co',

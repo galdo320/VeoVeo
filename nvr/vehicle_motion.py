@@ -1,0 +1,151 @@
+"""Conservative motion evidence for vehicles in a short series of snapshots."""
+from collections import Counter
+from functools import lru_cache
+
+import numpy as np
+
+from .ai import LABELS
+
+
+def _box(detection, shape):
+    h, w = shape
+    if detection.get('box') is None:
+        return None
+    x, y, dx, dy = detection['box']
+    left, right = max(0, round(x*w)), min(w, round((x+dx)*w))
+    top, bottom = max(0, round(y*h)), min(h, round((y+dy)*h))
+    if min(right-left, bottom-top) >= 3:
+        return left, top, right, bottom
+
+
+def _distance(a, b):
+    # Center distance in units of mean object width / height. A change of
+    # class (e.g. car vs truck) must not break an otherwise stationary track.
+    distance = 0
+    for axis in (0, 1):
+        x, y = a[axis], b[axis]
+        w, v = a[axis+2]-x, b[axis+2]-y
+        if max(w, v) > 2.5 * min(w, v):
+            return float('inf')
+        distance = max(distance, abs(2*(x-y)+w-v) / max(16, w+v))
+    return distance
+
+
+def _tracks(frames):
+    tracks = []
+    for i, boxes in enumerate(frames):
+        # Match the nearest pairs first. A passing car must not displace a
+        # better match to a parked one. Allow one missed detection.
+        pairs = [(_distance(track[-1][1], box), t, k)
+                 for t, track in enumerate(tracks) if i-track[-1][0] <= 2
+                 for k, (box, _) in enumerate(boxes)]
+        matched = set()
+        for distance, t, k in sorted(pairs):
+            if distance > 1.5:
+                break
+            if k not in matched and tracks[t][-1][0] < i:
+                tracks[t].append((i, *boxes[k]))
+                matched.add(k)
+        for k, item in enumerate(boxes):
+            if k not in matched:
+                tracks.append([(i, *item)])
+    return tracks
+
+
+def moving_vehicles(samples):
+    """Return only vehicle detections supported by movement, per input frame.
+
+    Inputs are chronological (detections, uint8 gray thumbnail) pairs. A
+    lone picture cannot distinguish a parked car from one driving past.
+    """
+    result = [[] for _ in samples]
+    indexes = [i for i, (_, gray) in enumerate(samples) if gray is not None]
+    if len(indexes) < 2:
+        return result
+    frames, images, masks = [], [], []
+    for index in indexes:
+        detections, gray = samples[index]
+        visible = np.ones(gray.shape, dtype=bool)
+        boxes = []
+        for d in sorted(detections, key=lambda item: -item.get('score', 0)):
+            box = _box(d, gray.shape)
+            if not box:
+                continue
+            if d['label'] == 'person':
+                x, y, r, b = box
+                visible[max(0, y-1):b+1, max(0, x-1):r+1] = False
+            elif d['label'] in LABELS['vehicle']:
+                # YOLOX suppresses duplicates per class, not across classes.
+                if all(_distance(box, other) > .18 for other, _ in boxes):
+                    boxes.append((box, d))
+        frames.append(boxes)
+        images.append(gray.astype(np.int16))
+        masks.append(visible)
+
+    @lru_cache(maxsize=66)  # At most 12 thumbnails, 66 distinct pairs.
+    def difference(i, j):
+        delta = images[i] - images[j]
+        # Remove global exposure changes and ignore pedestrians in either
+        # frame. Masked pixels still count in the box area denominator.
+        return (np.abs(delta - np.median(delta)) >= 22) & masks[i] & masks[j]
+
+    def changed(i, j, box, appearance=False):
+        x, y, r, b = box
+        diff = difference(min(i, j), max(i, j))
+        region = diff[y:b, x:r]
+        count = np.count_nonzero(region)
+        if count < 8 or count < .14 * region.size:
+            return False
+        if appearance:
+            # Without a second position, require a large, localized change
+            # across the vehicle, not a sliver of motion on one side.
+            if count < .32 * region.size or any(_distance(box, old) < .38 for old, _ in frames[j]):
+                return False
+            margin = max(3, min(r-x, b-y)//2)
+            outer = diff[max(0, y-margin):b+margin, max(0, x-margin):r+margin]
+            surround = (np.count_nonzero(outer)-count) / max(1, outer.size-region.size)
+            if (count / region.size <= surround + .14 or
+                    any((region.mean(axis=k) >= .15).mean() < .55 for k in (0, 1))):
+                return False
+        # Headlights can brighten a parked car and momentarily obscure it
+        # from the detector. Reject the same local pattern at a new contrast.
+        area = np.s_[max(0, y-2):b+2, max(0, x-2):r+2]
+        visible = masks[i][area] & masks[j][area]
+        left, right = images[i][area][visible], images[j][area][visible]
+        left, right = left - left.mean(), right - right.mean()
+        return left @ right <= .86 * np.sqrt((left @ left) * (right @ right))
+
+    for track in _tracks(frames):
+        evidence = set()
+        for k, (i, a, _) in enumerate(track):
+            for j, b, _ in track[k+1:]:
+                if i in evidence and j in evidence:
+                    continue
+                if (_distance(a, b) >= .28 and changed(i, j, a) and changed(i, j, b)):
+                    evidence.update((i, j))
+        # Check only the ends, never an intermittent detector miss in the
+        # middle. A one-frame pass must differ from both neighbors if present.
+        if not evidence:
+            for (i, box, _), j in ((track[0], track[0][0]-1), (track[-1], track[-1][0]+1)):
+                if 0 <= j < len(frames):
+                    if changed(i, j, box, appearance=True):
+                        evidence.add(i)
+                    elif len(track) == 1:
+                        evidence.clear()
+                        break
+            if len(track) == 1 and track[0][2].get('score', 0) < .55:
+                continue
+        if not evidence:
+            continue
+        # Use the whole track to settle the class. At an arrival or departure
+        # the first/last detection may be a poorly classified partial view.
+        votes = Counter()
+        for _, _, d in track:
+            votes[d['label']] += d['score']
+        winner = votes.most_common(1)[0][0]
+        reliable = [(i, d) for i, _, d in track if d['label'] == winner]
+        nearest = min(abs(i-j) for i, _ in reliable for j in evidence)
+        for i, d in reliable:
+            if any(abs(i-j) == nearest for j in evidence):
+                result[indexes[i]].append(d)
+    return result

@@ -64,13 +64,15 @@ class EventHolds(unittest.TestCase):
         self.assertEqual(self.hold(event)['protected_until_ms'], expires)
         C.init_db()  # another worker can initialize without disturbing existing holds
         self.assertEqual(self.events(True)[0]['protected_until_ms'], expires)
-        # Only the two segments overlapping [20s,40s) stay, plus newest per camera.
-        clips = [self.segment(i * 10000) for i in range(1, 6)]
+        self.assertEqual(self.events(True)[0]['dur'],10)
+        self.assertEqual(self.events(True)[0]['clip_ms'],30000)
+        # Keep the four segments overlapping [20s,55s) plus newest per camera.
+        clips = [self.segment(i * 10000) for i in range(1, 8)]
         other = self.segment(20000, cam='gate')
         self.segment(30000, cam='gate')
         C.now_ms.return_value = expires - 1
         storage.run_once()
-        self.assertEqual([p.exists() for p in clips], [False, True, True, False, True])
+        self.assertEqual([p.exists() for p in clips], [False, True, True, True, True, False, True])
         self.assertFalse(other.exists())
         self.assertTrue(thumb.exists())
         C.now_ms.return_value = expires
@@ -84,9 +86,9 @@ class EventHolds(unittest.TestCase):
     def test_free_space_skips_held_batches(self):
         event, thumb = self.event(14000, 276000)
         self.hold(event)
-        kept = [self.segment(i * 10000) for i in range(1, 29)]
-        stale, latest = self.segment(290000), self.segment(300000)
-        _, old_thumb = self.event(291000, 292000)
+        kept = [self.segment(i * 10000) for i in range(1, 30)]
+        stale, latest = self.segment(300000), self.segment(310000)
+        _, old_thumb = self.event(301000, 302000)
         C.set_setting('retention_mode', 'free')
         with patch.object(C, 'disk_usage', return_value=(1000 * storage.GB, 0, 1000 * storage.GB)):
             storage.run_once()
@@ -99,7 +101,7 @@ class EventHolds(unittest.TestCase):
         clip = self.segment(10000)
         self.segment(20000)
         event, thumb = self.event(23000, 24000)  # pre-roll extends to 18s
-        event2, _ = self.event(6000, 7000)  # post-roll extends to 12s
+        event2, _ = self.event(6000, 7000)  # post-roll extends to 27s
         row = protection.candidates(1)[0]
         self.hold(event)
         self.assertEqual(storage.delete_segment(row, set()), 0)

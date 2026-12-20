@@ -10,7 +10,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from . import common as C
+from . import common as C, record_health
 from .live_tap import tap_path
 from .record import end_process, fresh_playlist
 
@@ -119,6 +119,12 @@ class Source(threading.Thread):
         # across container boundaries. Older workers still support RTSP.
         self.tap_only = tap_only is not None
         tap = None if preview else tap_only or _tap_input(self.cid)
+        if not tap and not preview and record_health.reserving_input(self.cid):
+            # A missing socket is expected while the writer restarts. Connecting
+            # directly now could take the camera's last available RTSP session.
+            preview = _preview_input(self.cid)
+            if not preview:
+                raise ValueError('Writer recovering')
         self.origin = 'recorder' if preview else 'tap' if tap else 'camera'
         self.established = False
         self.done = threading.Event()
@@ -151,6 +157,11 @@ class Source(threading.Thread):
             return False
 
     def _publishing(self):
+        if self.origin == 'camera' and record_health.reserving_input(self.cid):
+            # Release a secondary connection even if its viewer is still
+            # healthy. Readers of the local socket/playlist cost no RTSP slot.
+            self.error = 'media_unavailable'
+            return False
         # Never replace a working publisher or restart one after it has served a viewer.
         with _lock:
             if self.done.is_set() or not self.viewers or _pool.get(self.slot) is not self:
@@ -187,6 +198,7 @@ class Source(threading.Thread):
                 for uri in old:
                     _drop(uri)
         finally:
+            C.close_db()
             with _lock:
                 self.retire()
                 paths = [uri for _, _, uri in self.viewers.values()]

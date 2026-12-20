@@ -25,11 +25,11 @@ def main():
         now = int(time()*1000)
         me = dict(user='fixture', admin=True)
         cam = dict(id='cam', name='Camera', status='offline', recording=False, live={}, motion=dict(zones=[]))
-        state = dict(now=now, version='0.9.0', cameras=[cam], health=dict(ok=True, system={}),
+        state = dict(now=now, version='0.9.3', cameras=[cam], health=dict(ok=True, system={}),
                      storage=dict(available=False), settings=dict(timezone='UTC'))
         data = dict(enabled=False, faces=False, gemma=False, local=True, status='off', people=[],
                     analyzed=0, last_ms=0, vision_status='missing', gemma_status='missing')
-        events = [dict(id=1, cam='cam', start_ms=now-25_000, dur=12, thumb=False)]
+        events = [dict(id=1, cam='cam', start_ms=now-45_000, dur=12, clip_ms=32000, thumb=False)]
         alias = 'Fixture <i>person</i>'
 
         def route(r):
@@ -106,10 +106,12 @@ def main():
         close = '#modal [data-do=close]'
         vision = '[data-part=vision] button'
         enabled = page.locator('[name=enabled]')
+        captions = page.locator('#aiCaptions')
         page.goto(ORIGIN)
         expect(page.locator('#activity')).to_contain_text('Motion')
         settings()
         fits('#modal')
+        expect(captions).to_be_hidden()
         expect(enabled).to_be_disabled()
         assert not actions
         tap(vision)
@@ -126,7 +128,14 @@ def main():
         expect(page.locator('.updateBanner')).to_contain_text('7')
         tap('[name=gemma]')
         expect(page.locator('[name=faces]')).to_be_enabled()
+        expect(captions).to_be_hidden()  # Earlier recorders have no caption telemetry.
+        data.update(caption_state='running', caption_ms=74400, caption_count=3, caption_reason='',
+                    caption_pending=1, caption_last_ms=180100)
         tap('[name=faces]')
+        expect(captions).to_contain_text('Describing an event · 1 min 14 s')
+        expect(captions).to_contain_text('Saved this session · 3 · 1 queued')
+        expect(captions).to_contain_text('3 min 00 s')
+        fits('#modal')
         tap('#aiEnrollment summary')
         page.fill('[name=alias]', alias)
         file = BytesIO()
@@ -150,8 +159,13 @@ def main():
         tap('#aiEnroll button')
         expect(page.locator('.aiFeedback')).to_contain_text('one person')
         expect(page.locator('[name=alias]')).to_have_value(alias)
+        data.update(caption_state='completed', caption_ms=92000, caption_count=4,
+                    caption_pending=0, caption_last_ms=92000)
         tap('#aiEnroll button')
         expect(page.locator('#aiPeople')).to_contain_text(alias)
+        expect(captions).to_contain_text('Last description saved · 1 min 32 s')
+        expect(captions).not_to_contain_text('queued')
+        expect(page.locator('#localAI .updateBanner strong')).to_have_text('Object detection on')
         assert not page.locator('#aiPeople i').count()
         assert alias not in page.evaluate('JSON.stringify(localStorage)')
         tap('[name=alerts]')
@@ -165,6 +179,9 @@ def main():
         expect(page.locator('#aiDetail')).to_contain_text('Truck')
         assert 'invalid' not in page.locator('#aiDetail').inner_text()
         video = page.locator('#modal video').element_handle()
+        for selector, attr in [('#modal video','src'),('#modal .eventDownload','href')]:
+            query = parse_qs(urlsplit(page.locator(selector).get_attribute(attr)).query)
+            assert query['dur'] == ['32000'] and query['start'] == [str(events[0]['start_ms'])]
         events[0]['ai']['description'] = 'Fixture <b>example</b>'
         page.evaluate('refresh()')
         expect(page.locator('#aiDetail')).to_contain_text('<b>example</b>')
@@ -181,21 +198,42 @@ def main():
             fits('.archive')
         tap('header [data-do=settings]')
         page.select_option('#lang','es')
+        data.update(caption_state='paused', caption_reason='write', caption_ms=14000, status='paused')
         tap('[data-do=localAI]')
         tap('#aiEnrollment summary')
         fits('#modal')
         expect(page.locator('#localAI')).to_contain_text('Reconocimiento facial')
+        expect(captions).to_contain_text('En pausa · Demora al guardar video · 14 s')
+        data.update(caption_state='cancelled', caption_reason='recording', status='running')
         tap('[data-forget]')
         expect(page.locator('#aiPeople')).to_be_empty()
+        expect(captions).to_contain_text('Último intento cancelado · Falló la verificación de grabación')
         expect(page.locator('.archive')).not_to_contain_text(alias)
+        tap(close)
+        data.update(caption_state='queued', caption_reason='memory', caption_pending=2)
+        settings()
+        expect(captions).to_contain_text('En espera · Poca memoria disponible')
+        expect(captions).to_contain_text('2 en cola')
+        expect(captions.locator('.aiElapsed')).to_be_empty()
+        tap(close)
+        data.update(caption_state='error', caption_reason='timeout', caption_pending=0,
+                    caption_ms=300000, status='error')
+        settings()
+        expect(captions).to_contain_text('Falló el último intento · Tiempo agotado · 5 min 00 s')
+        tap(close)
+        data.update(caption_reason='storage')
+        settings()
+        expect(captions).to_contain_text('No se pudo guardar la descripción')
         tap('[name=enabled]')
         expect(enabled).not_to_be_checked()
+        expect(captions).to_be_hidden()
         tap(close)
         data.update(local=False, gemma_status='unsupported')
         settings()
         expect(enabled).to_be_disabled()
         expect(page.locator('#aiAccess')).to_contain_text('red local')
         expect(page.locator('[data-part=gemma]')).to_contain_text('No disponible')
+        expect(captions).to_be_hidden()
         tap(close)
         me.update(admin=False)
         tap('header [data-do=settings]')

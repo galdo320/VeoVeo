@@ -117,15 +117,22 @@ function openLocalAI() {
   popup(t('Local AI','IA local'),`<section id="localAI" class="form">
     <div class="updateBanner">
       <span>${icon('scan-line',24)}</span>
-      <div><strong role="status">${t('Checking recorder…','Consultando el grabador…')}</strong><small></small></div>
+      <div>
+        <strong role="status">${t('Checking recorder…','Consultando el grabador…')}</strong>
+        <small></small>
+        <div id="aiCaptions" hidden>
+          <span role="status"></span><span class="aiElapsed"></span>
+          <div class="aiTotals"></div>
+        </div>
+      </div>
     </div>
     <p id="aiAccess" hidden></p>
     <p>${t('Only new motion events are analyzed. Download the models, then switch on detection. The recorder verifies the files and processes images locally. No restart needed.',
       'Solo se analizan eventos de movimiento nuevos. Descarga los modelos y activa la detección. El grabador verifica los archivos y procesa las imágenes localmente. No hace falta reiniciar.')}</p>
     <div class="aiGroup">
       ${toggle('enabled',t('Object detection','Detección de objetos'),
-        t('YOLOX-Nano looks for people, vehicles and animals. The download includes face models (up to 103 MB total).',
-          'YOLOX-Nano busca personas, vehículos y animales. La descarga incluye modelos de rostros (hasta 103 MB en total).'))}
+        t('VeoVeo uses YOLOX-Nano to detect people, moving vehicles and animals. The download includes face models (up to 103 MB total).',
+          'VeoVeo usa YOLOX-Nano para detectar personas, vehículos en movimiento y animales. La descarga incluye modelos de rostros (hasta 103 MB en total).'))}
       ${download('vision',t('Download vision models','Descargar modelos de visión'))}
     </div>
     <div class="aiGroup">
@@ -187,9 +194,52 @@ function openLocalAI() {
   };
   const phases={
     off:t('AI off','IA desactivada'),waiting:t('Waiting for activity','Esperando actividad'),
-    running:t('Analyzing locally','Analizando localmente'),paused:t('Paused to prioritize recording','En pausa para dar prioridad a la grabación'),
+    running:t('Object detection on','Detección de objetos activa'),paused:t('Paused to prioritize recording','En pausa para dar prioridad a la grabación'),
     error:t('Analysis error','Error de análisis')
   };
+  const captionStates={
+    idle:t('Waiting for an event','Esperando un evento'),
+    queued:t('Waiting to start','En espera'),
+    running:t('Describing an event','Describiendo un evento'),
+    paused:t('Paused','En pausa'),
+    completed:t('Last description saved','Última descripción guardada'),
+    cancelled:t('Last attempt cancelled','Último intento cancelado'),
+    error:t('Last attempt failed','Falló el último intento')
+  };
+  const captionReasons={
+    cpu:t('High CPU usage','Uso alto de CPU'),
+    write:t('Delayed video write','Demora al guardar video'),
+    recording:t('Recording check failed','Falló la verificación de grabación'),
+    memory:t('Low available memory','Poca memoria disponible'),
+    timeout:t('Time limit reached','Tiempo agotado'),
+    inference:t('Model error','Error del modelo'),
+    storage:t('Could not save description','No se pudo guardar la descripción'),
+    output:t('Invalid description','Descripción no válida'),
+    other:t('Unknown cause','Causa desconocida')
+  };
+  const captions=$('#aiCaptions',root);
+  function duration(ms){
+    const sec=Math.floor(ms/1000);
+    return sec>=60?Math.floor(sec/60)+' min '+pad(sec%60)+' s':sec+' s';
+  }
+  function displayCaptions(s){
+    const state=s.caption_state;
+    captions.hidden=!(s.enabled&&s.gemma&&s.status!=='off'&&s.gemma_status==='ready'&&
+      Object.hasOwn(captionStates,state))||(s.status==='error'&&state==='running');
+    if(captions.hidden)return;
+    const reason=Object.hasOwn(captionReasons,s.caption_reason)?captionReasons[s.caption_reason]:'';
+    const statusText=['Gemma',captionStates[state],reason].filter(Boolean).join(' · ');
+    const label=$('[role=status]',captions);
+    // Announce changes of state, not the timer on every refresh.
+    if(label.textContent!==statusText)label.textContent=statusText;
+    $('.aiElapsed',captions).textContent=!['idle','queued'].includes(state)&&s.caption_ms>0?
+      ' · '+duration(s.caption_ms):'';
+    const totals=[t('Saved this session','Guardadas en esta sesión'),(s.caption_count||0).toLocaleString(locale())];
+    if(s.caption_pending)totals.push(s.caption_pending+t(' queued',' en cola'));
+    if(state!=='completed'&&s.caption_last_ms>0)
+      totals.push(t('Last description took ','La última descripción tardó ')+duration(s.caption_last_ms));
+    $('.aiTotals',captions).textContent=totals.join(' · ');
+  }
   const parts={
     missing:t('Not downloaded','Sin descargar'),
     downloading:t('Downloading and verifying…','Descargando y verificando…'),
@@ -212,6 +262,7 @@ function openLocalAI() {
     $('.updateBanner',root).className='updateBanner'+(s.status==='running'?' success':s.status==='error'?' problem':'');
     $('.updateBanner small',root).textContent=t('Images analyzed','Imágenes analizadas')+' · '+(s.analyzed||0).toLocaleString(locale())+
       (s.last_ms?'   ·   '+t('Last image','Última imagen')+' '+recorderLabel(s.last_ms,{dateStyle:'short',timeStyle:'medium'}):'');
+    displayCaptions(s);
     access.hidden=local;
     access.textContent=local?'':localOnly;
     for(const part of $$('.aiAsset',root)){
@@ -264,6 +315,7 @@ function openLocalAI() {
         'No se pudo guardar. Revisa la conexión e inténtalo de nuevo.'),true);
       else {
         $('.updateBanner strong',root).textContent=t('Cannot reach AI settings. Retrying…','Ajustes de IA no disponibles. Reintentando…');
+        captions.hidden=true;
         for(const el of $$('input:not([name=alerts]),[data-forget],.aiAsset button,form button',root))el.disabled=true;
         return;
       }

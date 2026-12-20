@@ -12,7 +12,7 @@ import subprocess
 import threading
 import time
 
-from . import common as C
+from . import common as C, record_health
 from .onboarding import SetupError
 from .record import clear_playlist, end_process, fresh_playlist, hls_output
 
@@ -65,6 +65,12 @@ class _Relay(threading.Thread):
         while self.active() and time.monotonic() < end:
             self.stop_flag.wait(.25)
 
+    def may_read(self):
+        # A previous writer's playlist may still look fresh during a restart.
+        cid = self.key[0]
+        return (fresh_playlist(cid) and not record_health.reserving_input(cid)
+                and C.disk_usage(C.LIVE_DIR)[1] >= LIVE_RESERVE)
+
     def run(self):
         try:
             failures = 0
@@ -76,7 +82,7 @@ class _Relay(threading.Thread):
                 except (SetupError, ValueError):
                     break
                 # Never compete for camera slots during recorder startup or recovery.
-                if not fresh_playlist(self.key[0]) or C.disk_usage(C.LIVE_DIR)[1] < LIVE_RESERVE:
+                if not self.may_read():
                     self.state = 'waiting'
                     self.pause(1)
                     continue
@@ -92,7 +98,7 @@ class _Relay(threading.Thread):
                                    stderr=subprocess.DEVNULL)
                     since = time.monotonic()
                     while self.active() and proc.poll() is None:
-                        if not fresh_playlist(self.key[0]) or C.disk_usage(C.LIVE_DIR)[1] < LIVE_RESERVE:
+                        if not self.may_read():
                             break
                         if fresh_playlist(*self.key):
                             self.state = 'online'

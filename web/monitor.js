@@ -202,7 +202,17 @@ function recordingReport(result) {
     row(t('Latest file ends','Fin del último archivo'),stamp(result.end_ms)),
     row(t('Gaps between files ≥ 3 s','Huecos entre archivos ≥ 3 s'),summary(result.gaps)),
     row(t('Recorder interruptions','Interrupciones del grabador'),summary(result.recorder_gaps))];
-  if(result.gaps.count)rows.push(row(t('Last gap','Último hueco'),stamp(result.gaps.last_start_ms)));
+  if(result.gaps.count){
+    const duration=ms=>(ms/1000).toFixed(1)+' s';
+    rows.push(row(t('Last gap','Último hueco'),stamp(result.gaps.last_start_ms)+
+      (Number.isFinite(result.gaps.last_duration_ms)?' · '+duration(result.gaps.last_duration_ms):'')));
+    if(Number.isFinite(result.overlap_before_last_gap_ms))
+      rows.push(row(t('Overlap of the previous two files','Solapamiento de los dos archivos anteriores'),
+        duration(result.overlap_before_last_gap_ms)));
+    if(Number.isFinite(result.overlap_after_last_gap_ms))
+      rows.push(row(t('Overlap of the next two files','Solapamiento de los dos archivos siguientes'),
+        duration(result.overlap_after_last_gap_ms)));
+  }
   if(result.ahead_ms>5000)rows.push(row(t('Time ahead of NAS clock','Adelanto sobre el reloj del NAS'),(result.ahead_ms/1000).toFixed(1)+' s'));
   if(sample.status==='ok'){
     rows.push(row(t('Latest file · sample','Último archivo · muestra'),sample.width+' × '+sample.height+' · '+String(sample.video_codec).toUpperCase()),
@@ -298,6 +308,7 @@ function drawDiagnostics(panel) {
     ${adviceMarkup(cameraAdvice(c,active,failure,audioTrack))}
     <div class="diagCols"><section><h3>${t('Recorder','Grabador')}</h3>
     ${row(t('Configured stream','Flujo configurado'),describeStream(c.streams?.main||c))}
+    ${health.arrival_clock?row(t('Recording clock','Reloj de grabación'),t('Recorder · packet arrival','Grabador · llegada de paquetes')):''}
     ${row(t('Write rate','Tasa de escritura'),unit(health.bitrate_bps/1e6,'Mb/s'))}
     ${row(t('Average bitrate','Bitrate promedio'),unit(rate/1e6,'Mb/s'))}
     ${row(t('Frame rate','Cuadros por segundo'),unit(health.fps,'fps'))}

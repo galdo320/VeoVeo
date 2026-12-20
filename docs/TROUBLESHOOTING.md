@@ -14,7 +14,9 @@ Under **Cameras → Change streams**, choose **Refresh streams** when available.
 
 ## Check a recording
 
-Select **Diagnostics → Check recording** from the camera menu. The report counts indexed files and gaps of at least three seconds between them over the last 24 hours. Recorder interruptions are recorded separately. Maintenance or retention may explain gaps. Check the newest file time against the recorder clock and play back any period of interest. The sample decodes a limited number of video frames and counts audio packets from the latest closed file. Play the clip with sound to confirm the audio content.
+Select **Diagnostics → Check recording** from the camera menu. The report counts indexed files and gaps of at least three seconds between them over the last 24 hours. Recorder interruptions are recorded separately. Maintenance or retention may explain gaps. Compare the last gap with overlaps on either side. A similar overlap can indicate a clock problem. To check for actual loss, compare the camera's own on-screen timestamps and frame progression in both neighboring files and inside each clip. An index gap alone cannot establish what was lost.
+
+For H.264 RTSP, the recorder checks up to 1,500 recent index entries from the past day on connection. It looks for an overlap and a similar gap in consecutive files from one writer and confirms abnormal frame durations in the MP4. When the test passes, **Recording clock** shows **Recorder · packet arrival**. This affects new recordings and the live source from that writer only. Network jitter can still affect timing. Existing files and their indexes stay unchanged. Check the newest file time against the recorder clock and play back any period of interest. The sample decodes a limited number of video frames and counts audio packets from the latest closed file. Play the clip with sound to confirm the audio content.
 
 ## The tile shows a still picture or falls back to HLS
 
@@ -38,6 +40,10 @@ To measure delay, point a test camera at a running millisecond clock and photogr
 Confirm that the selected profile has an audio track and audio is enabled for the camera. Tap the speaker to allow playback in the browser. Skipping between clips keeps sound on for the same camera. Muting the tile keeps it silent across jumps. If your browser blocks playback after a jump or after the device wakes up, tap **Tap to restore sound** on that tile. Test a saved clip to separate a camera issue from a live playback issue. WebRTC converts supported source audio to Opus. HLS compatibility depends on the track and browser.
 
 ## Recording gaps or a full drive
+
+Open **Camera options → Diagnostics → Check recording**. Compare the most recent gap with the last reconnect time. A missing audio track can delay video writes. Version 0.9.3 limits how long the recorder buffers other packets while waiting for audio. Check the camera's own stream and network if video still stops arriving. VeoVeo cannot reconstruct frames lost at the source.
+
+While a writer is recovering, the viewer can temporarily lose its direct camera option. The recorder gets the available connection first. Under **Settings → Local AI**, check whether Gemma is paused for recording or is waiting for memory. A new description requires a qualifying event and 6 GiB available to the recorder. Use **Events → With description** to see saved results.
 
 Check the recorder status, free space and whether the recordings folder is available. Verify newly saved segments after reconnecting. An MP4 export stops at the first gap. Select a shorter interval if a clip ends early. Protection prevents automatic cleanup of protected material. Export important footage before changing retention. Keep a reserve large enough for the other services on the volume.
 

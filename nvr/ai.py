@@ -12,7 +12,7 @@ import tempfile
 import threading
 import unicodedata
 
-from . import ai_assets as assets, common as C
+from . import ai_assets as assets, common as C, protection
 
 LABELS = {'person': ('person',), 'vehicle': ('car','truck','bus','bicycle','motorcycle'),
           'animal': ('cat','dog','bird','horse','sheep','cow','bear')}
@@ -54,8 +54,9 @@ def include_results(rows):
     names = None
     result = []
     for r in rows:
+        duration = max(0, (r['end_ms'] or r['start_ms']) - r['start_ms'])
         event = {'id':r['id'], 'cam':r['cam'], 'camera':r['name'], 'start_ms':r['start_ms'],
-                 'dur':round(max(0, (r['end_ms'] or r['start_ms']) - r['start_ms']) / 1000, 1),
+                 'dur':round(duration / 1000, 1), 'clip_ms':min(900000, duration + protection.POST_ROLL_MS),
                  'thumb':bool(r['thumb']), 'protected_until_ms':r['protected_until_ms']}
         if r['labels'] is not None:
             matches = json.loads(r['matches'])
