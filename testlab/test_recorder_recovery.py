@@ -56,6 +56,57 @@ class WriterRecovery(unittest.TestCase):
         self.assertEqual(writer.state, 'recording')
         self.assertEqual(writer.fragment, 128)
 
+    def test_frozen_audio_clock_needs_both_new_frames_and_a_verified_fragment(self):
+        w = self.writer
+        w.verified = True
+        w.last_progress = w.rate_start = self.now
+        w.last_pts = w.last_frames = -1
+        w.epoch = w.fragment = w.byte_count = 0
+        w.progress('frame=40')
+        w.progress('out_time_us=2000000')
+        self.now += 2
+        w.progress('frame=80')
+        w.progress('out_time_us=2000000')
+        self.assertEqual(w.last_progress, 100)
+        self.now += 1
+        w.note_write(500, None)
+        self.assertEqual(w.last_progress, 102)
+        self.now += 5
+        w.progress('frame=80')
+        w.progress('out_time_us=2000000')
+        w.note_write(600, None)
+        self.assertEqual(w.last_progress, 102)
+        # Late audio catches up. It cannot claim a new video frame.
+        w.progress('out_time_us=8000000')
+        self.assertEqual(w.last_progress, 102)
+        w.progress('frame=81')
+        w.note_write(600, None)
+        self.assertEqual(w.last_progress, 102)
+
+    def test_slow_connection_timeouts_do_not_add_30_seconds_to_retries(self):
+        w = self.writer
+        w.cam = lambda: self.camera
+        w.build_cmd = Mock(return_value=[])
+        delays = []
+
+        def wait(delay):
+            delays.append(delay)
+            if len(delays) == 8:
+                w.stop_flag.set()
+
+        def watch(*args):
+            self.now += 10
+            return 'Camera connection timed out'
+
+        w.watchdog = watch
+        w.stop_flag.wait = wait
+        with patch.object(record.LiveTap, 'open', return_value=None), \
+             patch.object(record, 'clear_playlist'), patch.object(C, 'spawn'), patch.object(C, 'log'):
+            w.supervise()
+        self.assertEqual(delays, [.5]*8)
+        self.assertFalse(w.stats['valid'])
+        self.assertEqual(w.stats['reconnects'], 8)
+
     def test_offline_input_retries_with_tap_and_measures_full_recovery(self):
         writer = self.writer
         writer.cam = lambda: self.camera

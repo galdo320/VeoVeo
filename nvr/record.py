@@ -29,6 +29,10 @@ PART = re.compile(NAME + r'\.part')
 _closed = queue.Queue(maxsize=256)
 _writers = set()
 _writers_lock = threading.Lock()
+# The segmenter and its child MP4 muxer each buffer packets while waiting
+# for the other track. Bound both waits well below the recorder watchdog.
+INTERLEAVE_US = '500000'
+SEGMENT_STALL = 'Recording segment did not close'
 
 
 def input_failure(line):
@@ -248,9 +252,11 @@ class Recorder(threading.Thread):
         self.state = ''
         self.stats = health.read(self.cam_id)
         self.stats.update(active=bool(cam['recording']), valid=False)
+        self.clock_segments = self.stats['last_error'] == SEGMENT_STALL
         self.recovering_since = None
         self.prefix = None
         self.pending = None
+        self.frames = 0
 
     def cam(self):
         return C.db().execute('SELECT * FROM cameras WHERE id=?', (self.cam_id,)).fetchone()
@@ -279,10 +285,17 @@ class Recorder(threading.Thread):
             self.prefix = '%013d-%s-' % (C.now_ms(), secrets.token_hex(8))
             self.pending = folder / (self.prefix + '00000000.part')
             pattern = os.fspath(folder).replace('%', '%%') + '/' + self.prefix + '%08d.part'
+            # If the camera's media clock previously failed to reach the
+            # segment boundary, cut at the next keyframe after each NAS
+            # clock boundary instead. Never rewrite packet timestamps.
+            clock = self.clock_segments and url.startswith(('rtsp://', 'rtsps://'))
             cmd += tracks + [
+                '-max_interleave_delta', INTERLEAVE_US,
                 '-f', 'segment', '-segment_time', str(C.SEGMENT_SECONDS), '-reset_timestamps', '1',
+                *(['-segment_atclocktime', '1'] if clock else []),
                 '-segment_format', 'mp4', '-segment_list_type', 'csv', '-segment_list', 'pipe:1',
-                '-segment_format_options', 'movflags=+frag_keyframe+empty_moov+default_base_moof:flush_packets=1',
+                '-segment_format_options', 'movflags=+frag_keyframe+empty_moov+default_base_moof:flush_packets=1:'
+                'max_interleave_delta=' + INTERLEAVE_US,
                 pattern,
             ]
         # Keep Safari on the same MPEG-TS stream when the viewer unmutes.
@@ -294,7 +307,7 @@ class Recorder(threading.Thread):
             picture = False
         if picture:
             if tap_fd is not None:
-                cmd += tracks + tap_output(tap_fd)
+                cmd += tracks + ['-max_interleave_delta', INTERLEAVE_US] + tap_output(tap_fd)
             cmd += ['-map', '0:v:0', '-c:v', 'copy', '-bsf:v', 'h264_mp4toannexb']
             if cam['audio'] and acodec:
                 cmd += ['-map', '0:a:0?', '-af', 'aresample=48000:async=1000',
@@ -421,6 +434,8 @@ class Recorder(threading.Thread):
                 break
             if reason == 'Video connection ended' and self.input_issue and ended - self.issue_at < 5:
                 reason = self.input_issue
+            if reason == SEGMENT_STALL:
+                self.clock_segments = True
             # Fall back on startup failure with an unsupported optional output.
             # A transient input outage must not permanently disable the shared
             # live feed or send later viewers directly to the camera.
@@ -436,8 +451,13 @@ class Recorder(threading.Thread):
             C.log(cam['name'], 'Restarting camera writer', reason, 'warn')
             if self.verified:
                 backoff = .25
-            elif ended - started > 30:
-                backoff = 1
+            elif not blocked and ended - started >= 5 and reason in (
+                    'Camera timestamps or video frames stopped advancing',
+                    'Camera connection timed out', 'Video connection ended'):
+                # A timed-out read already spent seconds waiting on the
+                # camera. Don't add up to 30 s before trying again. Keep
+                # exponential backoff for immediate refusals or bad access.
+                backoff = .5
             self.stop_flag.wait(backoff)
             backoff = min(backoff * 2, 30)
 
@@ -474,11 +494,19 @@ class Recorder(threading.Thread):
                 self.verified = movie_duration(path, timeout=3) > 0
             except (OSError, RuntimeError, subprocess.TimeoutExpired, KeyError, ValueError):
                 self.next_verify = now + 3
+        advanced = length > self.fragment
         self.byte_count += length - self.fragment
         self.fragment = length
         if self.verified:
             self.last_write = now
             self.stats['last_write_ms'] = self.stats['last_validated_ms'] = C.now_ms()
+            # FFmpeg's aggregate out_time_us can freeze on a missing audio
+            # packet while video continues. Accept independent evidence from
+            # a new complete MP4 fragment AND an advancing video counter.
+            # Credit the time of that frame, never the later disk flush.
+            if advanced and self.frame_report > self.last_progress:
+                self.last_progress = self.frame_report
+                self.stats['last_frame_ms'] = self.frame_report_ms
         if now - self.rate_start >= 3:
             self.stats['bitrate_bps'] = round(self.byte_count * 8 / (now - self.rate_start))
             self.rate_start = now
@@ -487,7 +515,11 @@ class Recorder(threading.Thread):
     def progress(self, line):
         key, _, value = line.partition('=')
         if key == 'frame' and value.strip().isdigit():
-            self.frames = int(value)
+            frames = int(value)
+            if frames > self.frames:
+                self.frame_report = time.monotonic()
+                self.frame_report_ms = C.now_ms()
+            self.frames = frames
         if key == 'out_time_us' and value.strip().isdigit():
             timestamp = int(value)
             # A timestamp jump must not force a healthy writer to catch up
@@ -497,7 +529,6 @@ class Recorder(threading.Thread):
                 self.last_frames, self.last_pts = self.frames, timestamp
                 return
             if timestamp > self.last_pts and self.frames > self.last_frames:
-                now = time.monotonic()
                 if not self.epoch:
                     self.epoch = max(self.stats['started_ms'], C.now_ms() - timestamp // 1000)
                 # Elapsed media time avoids poll-interval jitter and remains
@@ -505,8 +536,8 @@ class Recorder(threading.Thread):
                 if self.last_pts >= 0 and timestamp - self.last_pts >= 250000:
                     self.stats['fps'] = round((self.frames - self.last_frames) * 1000000 /
                                               (timestamp - self.last_pts), 1)
-                self.last_progress = now
-                self.stats['last_frame_ms'] = C.now_ms()
+                self.last_progress = self.frame_report
+                self.stats['last_frame_ms'] = self.frame_report_ms
                 self.last_frames, self.last_pts = self.frames, timestamp
         elif not key.isidentifier():
             issue = input_failure(line)
@@ -529,6 +560,7 @@ class Recorder(threading.Thread):
     def watchdog(self, recording, blocked):
         start = time.monotonic()
         self.last_progress = self.last_write = self.last_close = self.rate_start = start
+        self.frame_report = self.frame_report_ms = 0
         self.last_pts = self.last_frames = -1
         self.frames = self.fragment = self.byte_count = self.epoch = self.last_start = 0
         self.verified, self.next_verify = False, 0
@@ -546,7 +578,7 @@ class Recorder(threading.Thread):
                 return 'Recording storage recovered'
             if self.pending:
                 if now - self.last_close > C.SEGMENT_SECONDS + 30:
-                    return 'Recording segment did not close'
+                    return SEGMENT_STALL
                 try:
                     size = self.pending.stat().st_size
                     if size > self.stats['pending_bytes']:

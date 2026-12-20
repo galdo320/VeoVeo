@@ -39,6 +39,10 @@ Confirm that the selected profile has an audio track and audio is enabled for th
 
 ## Recording gaps or a full drive
 
+Open **Camera options → Diagnostics → Check recording**. Compare the most recent gap with the last reconnect time. A missing audio track can delay video writes. Version 0.9.1 limits how long the recorder buffers other packets while waiting for audio. Check the camera's own stream and network if video still stops arriving. VeoVeo cannot reconstruct frames lost at the source.
+
+While a writer is recovering, the viewer can temporarily lose its direct camera option. The recorder gets the available connection first. Under **Settings → Local AI**, check whether Gemma is paused for recording or is waiting for memory. A new description requires a qualifying event and 6 GiB available to the recorder. Use **Events → With description** to see saved results.
+
 Check the recorder status, free space and whether the recordings folder is available. Verify newly saved segments after reconnecting. An MP4 export stops at the first gap. Select a shorter interval if a clip ends early. Protection prevents automatic cleanup of protected material. Export important footage before changing retention. Keep a reserve large enough for the other services on the volume.
 
 ## The time looks wrong

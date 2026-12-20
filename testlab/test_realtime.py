@@ -9,7 +9,7 @@ from pathlib import Path
 import socket
 import tempfile
 from unittest.mock import Mock, patch
-from nvr import api, common as C, realtime as rt
+from nvr import api, common as C, realtime as rt, record_health
 from testlab import test_api
 
 OFFER='v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 102\r\na=recvonly\r\na=candidate:browser\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=recvonly\r\n'
@@ -100,6 +100,38 @@ class RealtimeTests(unittest.TestCase):
                 self.assertEqual(c['source'],'recorder')
                 self.assertEqual(rt._pool['lab'].origin,'tap')
                 self.assertEqual(self.post(self.path,dict(viewer=a['viewer'],action='renew'))[0],200)
+
+    def writer(self, state, started_ago=0):
+        now = C.now_ms()
+        record_health.publish('lab', dict(active=True, valid=state=='recording', state=state,
+                                          started_ms=now-started_ago, last_reconnect_ms=now-started_ago,
+                                          last_write_ms=now, last_frame_ms=now))
+
+    def test_missing_socket_during_reconnect_never_adds_an_rtsp_reader(self):
+        for state in ('interrupted','reconnecting','starting','recording'):
+            self.writer(state)
+            self.assertEqual(self.post(self.path, self.request)[0], 503)
+        self.spawn.assert_not_called()
+        self.assertNotIn('lab', rt._pool)
+        with patch.object(rt, 'fresh_playlist', return_value=True):
+            self.assertEqual(self.post(self.path, self.request)[1]['source'], 'recorder')
+        with patch.object(rt, '_tap_input', return_value=['-i','unix:/local/feed.sock']):
+            self.assertEqual(self.post(self.path, self.request)[1]['source'], 'tap')
+        for call in self.spawn.call_args_list:
+            self.assertNotIn('rtsp://lab.invalid/video', call.args[0])
+            self.assertIn('libopus', call.args[0])
+
+    def test_direct_reader_yields_to_reconnecting_recorder_then_returns_if_no_tap(self):
+        self.writer('recording', 30000)
+        self.assertEqual(self.post(self.path, self.request)[1]['source'], 'camera')
+        src = rt._pool['lab']
+        self.writer('reconnecting')
+        src.join(timeout=2)
+        self.assertFalse(src.is_alive())
+        self.spawn.return_value.terminate.assert_called_once()
+        self.assertEqual(self.post(self.path, self.request)[0], 503)
+        self.writer('recording', 30000)
+        self.assertEqual(self.post(self.path, self.request)[1]['source'], 'camera')
 
     def test_unusable_tap_path_does_not_open_files(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as tmp, patch.object(C,'LIVE_DIR',tmp):
