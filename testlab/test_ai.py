@@ -163,6 +163,41 @@ class LocalAnalysis(unittest.TestCase):
             self.assertFalse(obj.interrupt.is_set())
             self.assertEqual(detector.sample.call_count,2)
 
+    def test_repeated_weak_person_needs_local_change(self):
+        still = car(20, label='person', score=.51)
+        second = car(22, label='person', score=.49)
+        samples = [frame(still), frame(second, visible=[still, car(110)], base=90)]
+        event = worker.Event(frames=[b'a', b'b'], samples=samples, votes=Counter({'a':2}))
+        self.assertTrue(event.store(self.event()))
+        self.assertFalse(event.labels)
+        self.assertFalse(event.caption_frames(Mock()))
+        self.assertFalse(self.events('person'))
+        self.assertEqual(self.db.execute('SELECT matches FROM event_ai').fetchone()[0], '[]')
+        self.assertEqual(samples[1][0], [second])
+
+    def test_brief_person_wins_over_static_false_positive(self):
+        still = car(20, label='person', score=.59)
+        crossing = car(85, label='person', score=.44, width=8, height=20)
+        samples = [frame(still), frame(still, crossing), frame(still)]
+        event = worker.Event(frames=[b'a', b'b', b'c'], samples=samples)
+        event.classify()
+        self.assertEqual(event.labels, {'person'})
+        self.assertEqual(event.best, b'b')
+        self.assertEqual(event.subject, crossing)
+
+    def test_confident_stationary_person_and_complete_caption_subject(self):
+        edge = car(0, label='person', score=.87)
+        complete = car(55, label='person', score=.81)
+        event = worker.Event(frames=[b'a'], samples=[frame(edge)])
+        event.classify()
+        self.assertEqual(event.labels, {'person'})
+        self.assertEqual(event.best, b'a')
+        event.frames.extend([b'b', b'c'])
+        event.samples.extend([frame(complete), frame(complete)])
+        event.classify()
+        self.assertEqual(event.best, b'b')
+        self.assertEqual(event.subject, complete)
+
     def test_parked_car_is_not_an_event_label_or_caption_trigger(self):
         parked = car(13)
         event = worker.Event(frames=[b'a', b'b'], samples=[frame(parked), frame(parked)])

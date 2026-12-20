@@ -1,11 +1,15 @@
-"""Read-only continuity summary and bounded sampling of a closed recording."""
+"""Read-only recording checks and bounded H.264 input comparisons."""
+from collections import Counter
+import hashlib
 import json
 import os
 import re
+import selectors
 import sqlite3
 import struct
 import subprocess
 import threading
+import time
 
 from . import common as C, filmstrip
 
@@ -183,3 +187,138 @@ def check(cam_id):
     return dict(now_ms=now, start_ms=first, end_ms=end, ahead_ms=max(0, (end or 0) - now),
                 overlap_after_last_gap_ms=overlap_ms, overlap_before_last_gap_ms=before_gap,
                 segments=count, gaps=gaps, recorder_gaps=reported, sample=_sample(row))
+
+
+# One temporary RTSP reader for the whole panel. A read-only comparison
+# cannot change the writer or open an arbitrary user-supplied URL.
+_compare_slot = threading.Lock()
+_next_compare = 0.0
+
+
+class _Slices:
+    """Fingerprint VCL NALs, ignoring container headers, AUD and extra SPS/PPS."""
+
+    def __init__(self):
+        self.pending = bytearray()
+        self.items = []
+        self.total = 0
+        self.started = False
+
+    def feed(self, chunk):
+        self.total += len(chunk)
+        if self.total > 256 * 1024**2:
+            raise ValueError('limit')
+        data = self.pending
+        search = max(0, len(data) - 2)
+        data.extend(chunk)
+        start = 0
+        while (end := data.find(b'\x00\x00\x01', search)) >= 0:
+            if self.started and end > start:
+                kind = data[start] & 31
+                if kind in (1, 5):
+                    if len(self.items) >= 20000:
+                        raise ValueError('limit')
+                    self.items.append((kind, hashlib.sha256(data[start:end].rstrip(b'\0')).digest()))
+            self.started = True
+            start = search = end + 3
+        del data[:start]
+        if len(data) > 4 * 1024**2:
+            raise ValueError('limit')
+
+
+def _overlap(camera, recorder):
+    """Trim different start/end times using unambiguous, ordered anchors."""
+    def unique(seq):
+        index = {}
+        for i, item in enumerate(seq):
+            index[item] = i if item not in index else None
+        return index
+
+    left, right = unique(camera), unique(recorder)
+    anchors = [(i, right[item]) for item, i in left.items()
+               if i is not None and right.get(item) is not None]
+    if (len(anchors) < 30 or any(a[1] >= b[1] for a, b in zip(anchors, anchors[1:]))):
+        return {'status': 'unaligned'}
+    first, last = anchors[0], anchors[-1]
+    a = camera[first[0]:last[0]+1]
+    b = recorder[first[1]:last[1]+1]
+    # Count duplicates at most once per occurrence. Report a difference
+    # in order even if both samples contain the same set of payloads.
+    common = Counter(a) & Counter(b)
+    matches = sum(common.values())
+    return dict(status='equal' if a == b else 'different', matches=matches,
+                idrs=sum(n for (kind, _), n in common.items() if kind == 5),
+                camera_only=len(a)-matches, recorder_only=len(b)-matches)
+
+
+def _sample_inputs(cid, source, tap, baseline, seconds=60):
+    from . import record, record_health
+    streams = [_Slices(), _Slices()]
+    procs = []
+    first = time.monotonic()
+    checked = first
+    last = [first, first]
+    health = baseline
+    direct = ['-reorder_queue_size', '2', *C.input_args(source)]
+    try:
+        with selectors.DefaultSelector() as poll:
+            for i, args in enumerate((direct, tap)):
+                proc = C.spawn([C.FFMPEG, '-hide_banner', '-loglevel', 'error', *args,
+                                '-map', '0:v:0', '-an', '-c:v', 'copy', '-f', 'h264',
+                                '-flush_packets', '1', 'pipe:1'], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+                procs.append(proc)
+                poll.register(proc.stdout, selectors.EVENT_READ, i)
+            while True:
+                now = time.monotonic()
+                if now - checked >= .75 or now - first >= seconds:
+                    health = record_health.read(cid)
+                    if not health['valid'] or health['started_ms'] != baseline['started_ms']:
+                        return {'status': 'stopped'}
+                    checked = now
+                if now - min(last) > 8:
+                    return {'status': 'unavailable'}
+                if now - first >= seconds:
+                    break
+                for key, _ in poll.select(.25):
+                    data = os.read(key.fd, 65536)
+                    if not data:
+                        return {'status': 'unavailable'}
+                    streams[key.data].feed(data)
+                    last[key.data] = time.monotonic()
+    finally:
+        for proc in procs:
+            proc.stdout.close()
+            record.end_process(proc)
+    result = _overlap(*(s.items for s in streams))
+    result['rtp_missing'] = max(0, health.get('rtp_missing', 0) - baseline.get('rtp_missing', 0))
+    result['seconds'] = round(now - first)
+    return result
+
+
+def compare_inputs(cid):
+    from . import realtime, record_health
+    global _next_compare
+    if not _compare_slot.acquire(blocking=False):
+        return {'status': 'busy'}
+    try:
+        if time.monotonic() < _next_compare:
+            return {'status': 'busy'}
+        cam = C.db().execute('SELECT * FROM cameras WHERE id=? AND enabled=1', (cid,)).fetchone()
+        if not cam or cam['video_codec'] not in ('h264', 'avc'):
+            return {'status': 'unavailable'}
+        health = record_health.read(cid)
+        if not health['valid'] or not health.get('rtp_monitor') or record_health.reserving_input(cid):
+            return {'status': 'stopped'}
+        tap = realtime._tap_input(cid)
+        source = C.cam_urls(cam)[0]
+        if not tap or not source.startswith(('rtsp://', 'rtsps://')):
+            return {'status': 'unavailable'}
+        try:
+            return _sample_inputs(cid, source, tap, health)
+        finally:
+            _next_compare = time.monotonic() + 20
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError):
+        return {'status': 'unavailable'}
+    finally:
+        _compare_slot.release()

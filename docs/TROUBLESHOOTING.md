@@ -43,9 +43,16 @@ To measure delay, point a test camera at a running millisecond clock and photogr
 
 Confirm that the selected profile has an audio track and audio is enabled for the camera. Tap the speaker to allow playback in the browser. Skipping between clips keeps sound on for the same camera. Muting the tile keeps it silent across jumps. If your browser blocks playback after a jump or after the device wakes up, tap **Tap to restore sound** on that tile. Test a saved clip to separate a camera issue from a live playback issue. WebRTC converts supported source audio to Opus. HLS compatibility depends on the track and browser.
 
+## Compare the camera with the recorder
+
+1. On the local network, sign in as the administrator. Check that the main H.264 stream is recording over RTSP/TCP and the camera can accept one extra connection.
+2. Open **Camera options → Diagnostics → Compare RTSP**. Leave the report open for 60 seconds. Only one test runs at a time. A recorder restart or loss of recording health ends the test. Wait 20 seconds before trying again.
+3. The recorder compares a separate RTSP connection with its shared feed before browser playback. It compares the overlapping H.264 video slices in order, skipping headers. One frame can have several slices. IDR slices belong to keyframes. No comparison clips or fingerprints are saved.
+4. If both samples match, both may still contain the same damaged frame. If they differ, check the timestamp of missing input RTP packets and play the saved minute. The two connections can deliver different data. A comparison alone cannot locate loss on a cable or inside the camera. The recorder's RTP counter includes audio and video and may update slightly later. An unaligned result means there was too little unique common video for a comparison.
+
 ## Recording gaps or a full drive
 
-Open **Camera options → Diagnostics → Check recording**. Compare the most recent gap with the last reconnect time. A missing audio track can delay video writes. Version 0.9.4 limits how long the recorder buffers other packets while waiting for audio. Check the camera's own stream and network if video still stops arriving. VeoVeo cannot reconstruct frames lost at the source.
+Open **Camera options → Diagnostics → Check recording**. Compare the most recent gap with the last reconnect time. A missing audio track can delay video writes. Version 0.9.5 limits how long the recorder buffers other packets while waiting for audio. Check the camera's own stream and network if video still stops arriving. VeoVeo cannot reconstruct frames lost at the source.
 
 While a writer is recovering, the viewer can temporarily lose its direct camera option. The recorder gets the available connection first. Under **Settings → Local AI**, check whether Gemma is paused for recording or is waiting for memory. A new description requires a qualifying event and 6 GiB available to the recorder. Use **Events → With description** to see saved results.
 

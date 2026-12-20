@@ -246,6 +246,35 @@ test('a stall check coalesces outstanding renewals and recognizes a retired publ
   assert.deepEqual(s.failures,['WebRTC session ended']);
 });
 
+test('only growing video packet counts with no decode progress identify a missing keyframe interval',async t=>{
+  const s=await connect(t);
+  const video={type:'inbound-rtp',kind:'video',packetsReceived:50,framesDecoded:20};
+  const audio={type:'inbound-rtp',kind:'audio',packetsReceived:100};
+  const repair={...video,codecId:'rtx'};
+  s.report=new Map([['v',video],['a',audio],['r',repair],['rtx',{mimeType:'video/rtx'}]]);
+  await s.advance(400);
+  s.p.checkStall();
+  await flush();
+  audio.packetsReceived++;
+  repair.packetsReceived+=10;
+  await s.advance(600);
+  await s.p.sampleRTC();
+  assert.equal(s.p.undecodedSince,undefined);
+  video.packetsReceived+=100;
+  video.framesDecoded+=12;
+  await s.advance(600);
+  await s.p.sampleRTC();
+  assert.equal(s.p.undecodedSince,undefined);
+  video.packetsReceived+=100;
+  await s.advance(600);
+  await s.p.sampleRTC();
+  assert.equal(s.p.undecodedSince,1600);
+  assert.equal(s.p.ice.video.fps,0);
+  assert.equal(s.p.videoPackets,250);
+  assert.equal(s.renewals,1);
+  assert.deepEqual(s.failures,[]);
+});
+
 test('a brief network interruption keeps the peer, a sustained one reconnects promptly',async t=>{
   const s=await connect(t);
   s.setConnection('disconnected');

@@ -12,7 +12,7 @@ import threading
 import time
 
 from . import ai, ai_assets, common as C, record_health
-from .vehicle_motion import Parking, moving_vehicles
+from .vehicle_motion import Parking, moving_vehicles, supported_people
 
 MAX_FRAMES = 12
 # Three overlapping windows per event, even for continuous motion.
@@ -73,11 +73,20 @@ class Event:
     def classify(self):
         """Use the same movement evidence for filters, alerts and caption selection."""
         def priority(d):
-            return (d['label'] == 'person', d['label'] in ai.LABELS['animal'], d.get('score', 0))
+            person = d['label'] == 'person'
+            score = d.get('score', 0)
+            if person and d.get('box'):
+                # Prefer a similarly confident, complete view to a person
+                # entering or leaving the frame at the edge of the image.
+                x, y, w, h = d['box']
+                if min(x, y, 1-x-w, 1-y-h) < .01:
+                    score -= .10
+            return (person, d['label'] in ai.LABELS['animal'], score)
 
         rank = priority(self.subject) if self.subject else ()
-        motion = moving_vehicles(self.samples, self.parking)
-        for image, (objects, _), moving in zip(self.frames, self.samples, motion):
+        samples = supported_people(self.samples)
+        motion = moving_vehicles(samples, self.parking)
+        for image, (objects, _), moving in zip(self.frames, samples, motion):
             keep = [d for d in objects if d['label'] not in ai.LABELS['vehicle']] + moving
             if not keep:
                 continue
@@ -91,7 +100,7 @@ class Event:
         self.classify()
         event_id, cam, start = key
         # More than one distinct frame is required. Never store an unknown face.
-        matches = sorted(k for k, count in self.votes.items() if count >= 2)
+        matches = sorted(k for k, count in self.votes.items() if count >= 2 and 'person' in self.labels)
         flags = [int(not self.labels.isdisjoint(group)) for group in ai.LABELS.values()]
         return C.db().execute(
             'INSERT OR IGNORE INTO event_ai(event_id,labels,matches,description,person,vehicle,animal) '

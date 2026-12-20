@@ -94,6 +94,13 @@ class LiveTap:
         self.tail = self.tables = b''
         self.gop = bytearray()
         self.gop_start = self.gop_end = 0
+        self.unsafe_until = 0
+
+    def discontinuity(self):
+        # An RTP gap can be reported just before or after the affected PES
+        # reaches the FIFO. Only the tap thread mutates its replay buffer.
+        # Established readers keep receiving the original bytes.
+        self.unsafe_until = time.monotonic() + .5
 
     def handed_off(self):
         if self.write_fd is not None:
@@ -140,7 +147,7 @@ class LiveTap:
         except OSError:
             client.close()
             return
-        if self.gop:
+        if self.gop and time.monotonic() >= self.unsafe_until:
             self.send(client, self.gop)
 
     def send(self, client, data=b''):
@@ -176,6 +183,9 @@ class LiveTap:
         # Prime a new publisher from the last keyframe so the browser need
         # only wait for the next one. Keep original timestamps and discard
         # an oversized GOP in full. Existing readers always get live data.
+        if time.monotonic() < self.unsafe_until:
+            self.gop.clear()
+            start = None
         if start:
             self.gop_start = self.gop_end = time.monotonic()
             self.gop = bytearray(start) if len(start) <= MAX_GOP else bytearray()
@@ -196,7 +206,7 @@ class LiveTap:
             while not self.stopping.is_set():
                 events = self.poll.select(.1)
                 now = time.monotonic()
-                if now - self.gop_end > MAX_GOP_IDLE or now - self.gop_start > MAX_GOP_AGE:
+                if now < self.unsafe_until or now - self.gop_end > MAX_GOP_IDLE or now - self.gop_start > MAX_GOP_AGE:
                     self.gop.clear()
                 for key, flags in events:
                     obj = key.fileobj

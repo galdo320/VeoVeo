@@ -186,5 +186,57 @@ class RecordCheck(unittest.TestCase):
         self.assertGreater(sample['audio_packets'], 1)
 
 
+class CompareInputs(unittest.TestCase):
+    def test_split_start_codes_ignore_headers_and_unfinished_tail(self):
+        start = b'\0\0\1'
+        raw = start + b'\x67header' + start + b'\x65first\0' + start + b'\x41second' + start + b'\x41tail'
+        for step in (1, 2, 3, 7, len(raw)):
+            seq = check._Slices()
+            for n in range(0, len(raw), step):
+                seq.feed(raw[n:n+step])
+            self.assertEqual(seq.items, [(5, check.hashlib.sha256(b'\x65first').digest()),
+                                         (1, check.hashlib.sha256(b'\x41second').digest())])
+        with self.assertRaises(ValueError):
+            seq.feed(b'x' * (4*1024**2 + 1))
+
+    def test_overlap_skips_unshared_edges_and_reports_only_counts(self):
+        stream = [(5 if n % 10 == 0 else 1, str(n)) for n in range(70)]
+        self.assertEqual(check._overlap(stream[:-5], stream[4:]), dict(
+            status='equal', matches=61, idrs=6, camera_only=0, recorder_only=0))
+        edited = stream[:20] + [(5, 'partial')] + stream[22:]
+        self.assertEqual(check._overlap(stream, edited), dict(
+            status='different', matches=68, idrs=6, camera_only=2, recorder_only=1))
+        for other in (stream[::-1], stream[:10], [stream[0]]*100):
+            self.assertEqual(check._overlap(stream, other), {'status':'unaligned'})
+
+    def test_comparison_only_while_writer_is_healthy_and_single_reader(self):
+        from nvr import record_health
+        with check._compare_slot, patch.object(C, 'spawn') as spawn:
+            self.assertEqual(check.compare_inputs('gate'), {'status': 'busy'})
+            spawn.assert_not_called()
+        with patch.object(C, 'db') as db, patch.object(record_health, 'read', return_value={'valid': False}), \
+                patch.object(C, 'spawn') as spawn:
+            db.return_value.execute.return_value.fetchone.return_value = {'video_codec': 'h264'}
+            self.assertEqual(check.compare_inputs('gate'), {'status': 'stopped'})
+            spawn.assert_not_called()
+
+    def test_stop_and_close_both_readers_on_writer_restart(self):
+        from nvr import record_health
+        pipes = []
+        def open_pipe(*args, **kwargs):
+            import os
+            from types import SimpleNamespace
+            read, write = os.pipe()
+            pipes.append(write)
+            self.addCleanup(os.close, write)
+            return SimpleNamespace(stdout=os.fdopen(read,'rb'))
+        with patch.object(C, 'spawn', side_effect=open_pipe), patch.object(record, 'end_process') as stop, \
+                patch.object(record_health, 'read', return_value={'valid': True,'started_ms': 2}):
+            self.assertEqual(check._sample_inputs('gate', '', [], {'started_ms':1}, seconds=0),
+                             {'status':'stopped'})
+            self.assertEqual(stop.call_count, 2)
+            self.assertTrue(all(call.args[0].stdout.closed for call in stop.call_args_list))
+
+
 if __name__ == '__main__':
     unittest.main()

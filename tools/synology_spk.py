@@ -24,7 +24,7 @@ from tools.privacy_guard import check_assets
 
 ROOT = release.ROOT
 VERSION = release.VERSION
-BUILD = '0028'
+BUILD = '0029'
 PACKAGE = 'VeoVeoNVR'
 DATA = f'/var/packages/{PACKAGE}/var/recorder'
 MEDIA_CONFIG = '342dc7a774f94783fd4414e8b04b665f2013e90ab9f8520896be707485465c51'

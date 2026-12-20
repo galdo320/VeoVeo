@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from nvr.vehicle_motion import Parking, moving_vehicles
+from nvr.vehicle_motion import Parking, moving_vehicles, supported_people
 
 
 def car(x, y=38, label='car', score=.85, width=28, height=14):
@@ -17,6 +17,28 @@ def frame(*detections, visible=None, base=45):
         x, y, w, h = np.rint(np.asarray(d['box'])*[160,90,160,90]).astype(int)
         gray[y:y+h, x:x+w] = base + (40 if d['label'] == 'person' else 110)
     return list(detections), gray
+
+
+class PersonMotionTests(unittest.TestCase):
+    def test_only_confident_detections_without_comparable_images(self):
+        weak, strong = car(40, label='person', score=.5), car(100, label='person')
+        isolated = frame(weak, strong)
+        self.assertEqual(supported_people([isolated])[0][0], [strong])
+        self.assertEqual(supported_people([isolated, ([], None)])[0][0], [strong])
+
+    def test_small_posture_change_supports_repeated_person(self):
+        a = car(40, label='person', score=.50, width=10, height=24)
+        first, second = frame(a), frame(a)
+        second[1][43:47, 42:46] += 32
+        self.assertEqual([v for v, _ in supported_people([first, second])], [[a], [a]])
+        self.assertFalse(supported_people([first, ([], second[1])])[0][0])
+
+    def test_repeated_person_does_not_pass_on_global_noise(self):
+        a = car(40, label='person', score=.51)
+        for stride in (3, 10):
+            first, second = frame(a), frame(a)
+            second[1][:, ::stride] += 32
+            self.assertEqual([v for v, _ in supported_people([first, second])], [[], []])
 
 
 class VehicleMotionTests(unittest.TestCase):

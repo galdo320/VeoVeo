@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlparse
 from . import common as C, first_run, tailnet, ai
 from . import protection, storage, onboarding, update_client, monitor, bookmarks, record_health, preview, realtime
 
-VERSION = '0.9.4'
+VERSION = '0.9.5'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
 _account_lock = threading.RLock()
@@ -1066,6 +1066,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.local_ai(data)
         if path == '/api/updates':
             return self.updates(data)
+        compare = re.fullmatch(r'/api/cameras/([a-z0-9_-]{1,32})/compare', path)
+        if compare:
+            from . import record_check
+            host = self.headers.get('Host', '').lower()
+            if (self.headers.get('X-VeoVeo-Remote') or not host
+                    or self.headers.get('Origin', '').lower() not in ('http://' + host, 'https://' + host)
+                    or self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json'
+                    or self.headers.get('Sec-Fetch-Site', 'same-origin') not in ('same-origin', 'none')
+                    or (self.session() or {}).get('user') != first_run.administrator()):
+                return self.send_error_json(403, 'Use the local administrator panel.')
+            return self.send_json(record_check.compare_inputs(compare[1]))
         rtc = re.fullmatch(r'/api/cameras/([a-z0-9_-]{1,32})/webrtc', path)
         if rtc:
             if (self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json'

@@ -542,6 +542,9 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   let progress=performance.now(),position=0,blocked=false;
   function measuredFrame(stamp) {
     if(!active())return;
+    // The existing decoder won the race to the next good keyframe. An
+    // upgrade from HLS or the relay, on the other hand, should keep trying.
+    if(p.cancelProbe&&p.ice?.source==='tap')p.cancelProbe();
     if(p.firstMs==null)p.firstMs=Math.max(0,Math.round(stamp-p.started));
     if(p.delivery==='rtc'&&recovery.lostAt!=null){
       // Include detection, retries and any intervening HLS. A later
@@ -714,7 +717,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     // Background tabs can suspend both playback and frame callbacks. Keep
     // the real last-frame timestamp for diagnostics while restarting the watchdog.
     progress=p.resumedAt=performance.now();
-    delete p.checkedFrame;
+    if(p.ice?.source==='tap')p.cancelProbe?.();
     if(p.ready&&!blocked){
       if(ui.sound===p.c.id&&video.muted)setPlayerSound(p,true);
       if(video.paused)playLive();
@@ -728,20 +731,34 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     if(p.leaseExpired?.())return rejoin();
     recoverRTC();
     const stamp=performance.now(),elapsed=stamp-progress;
-    const frameAge=stamp-Math.max(p.frameAt||p.started,p.resumedAt||0);
-    if(p.ready&&p.delivery==='rtc'&&frameAge>750&&p.checkedFrame!==p.frameAt){
-      p.checkedFrame=p.frameAt;
-      p.checkStall?.();
+    const lastFrame=Math.max(p.frameAt??p.started,p.resumedAt||0);
+    const frameAge=stamp-lastFrame;
+    if(p.ready&&p.delivery==='rtc'&&frameAge>750){
+      if(p.checkedFrame!==lastFrame){
+        p.checkedFrame=lastFrame;
+        p.checkStall?.();
+      }else if(p.ice?.source==='tap'&&frameAge>=1500&&p.sampledFrame!==lastFrame){
+        // Compare two video reports during this pause, with one renewal.
+        p.sampledFrame=lastFrame;
+        p.sampleRTC?.();
+      }
     }
     const playlist=p.c.playlists?.[p.delivery||quality];
     const period=Math.max(p.targetSeconds||0,playlist?.target_s||0,playlist?.segment_s||0);
     // RTC has no playlist to refill. Once decoding has started, detect a
     // silent video stall without waiting through an HLS segment timeout.
-    // After a damaged keyframe even zero decoded fps is expected until
-    // the next IDR (2 s plus jitter). Never extend this deadline on packets
-    // alone. Ended tracks, dead leases and failed connections fail directly.
-    const idle=p.decoderIdleAt>Math.max(p.frameAt,p.resumedAt||0);
-    const rtcGrace=!idle?2500:p.ice?.state==='disconnected'?1500:2250;
+    // A damaged IDR can leave a connected decoder waiting for the next
+    // keyframe plus jitter. Give the original and a fresh decoder a single
+    // bounded race. Neither packets nor a pending probe reset the deadline.
+    const waitingForIDR=p.ready&&p.delivery==='rtc'&&p.ice?.source==='tap'&&
+      p.undecodedSince>lastFrame&&['connected','completed'].includes(p.ice.state);
+    const idle=p.decoderIdleAt>lastFrame;
+    const rtcGrace=waitingForIDR?3500:!idle?2500:p.ice?.state==='disconnected'?1500:2250;
+    if(waitingForIDR&&frameAge>=1750&&frameAge<=rtcGrace&&!p.cancelProbe&&
+        stamp>=(p.probeAfter||0)&&!tile.dataset.wallHls&&wantsRTC(p)){
+      p.probeAfter=stamp+4000;
+      probeRTC(p,next=>replaceFeed(p,quality,{...recovery,lostAt:lastFrame},next));
+    }
     const grace=p.ready&&p.delivery==='rtc'?rtcGrace:
       Math.min(18000,Math.max(p.ready?8500:10000,period*1500+2000));
     // After sleep or a network break the playhead can fall outside the rolling
@@ -756,7 +773,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     if(elapsed>grace||(p.ready&&frameAge>(p.delivery==='rtc'?grace:Math.max(grace,10000)))){
       fallback(p.ready?t('Video stalled','Video detenido'):t('First frame timeout','Demora del primer cuadro'));
     }
-    else if(p.ready&&liveMode(c)==='auto'&&quality!=='sub'&&p.c.live.sub&&
+    else if(p.ready&&p.delivery!=='rtc'&&liveMode(c)==='auto'&&quality!=='sub'&&p.c.live.sub&&
       (elapsed>3200||p.hls?.bandwidthEstimate>0&&p.c.streams?.main?.bitrate_bps>p.hls.bandwidthEstimate*1.2&&stamp-p.playedAt>5000)){
       rememberFailure(elapsed>3200?t('Video stalled','Video detenido'):t('Low bandwidth','Ancho de banda bajo'));
       replaceFeed(p,'sub',recovery);

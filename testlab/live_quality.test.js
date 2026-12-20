@@ -287,6 +287,125 @@ test('one lost keyframe keeps a connected peer through the next IDR, including j
   }
 });
 
+// Two stats samples taken after the last picture show RTP arriving without
+// decoded frames. Leave the candidate muted until it proves both tracks.
+function stalledTap(view){
+  const p=view.player;
+  let baseline;
+  p.checkStall=()=>{baseline=p.decoderIdleAt=view.ctx.performance.now();};
+  p.sampleRTC=()=>{p.undecodedSince=baseline;};
+  view.frame(1);
+  for(const delay of [1000,500,250]){
+    view.advance(delay);
+    p.watch();
+  }
+  view.advance();
+  const candidate=view.offers[1];
+  assert.equal(view.player,p);
+  assert.equal(candidate.p.tapOnly,true);
+  assert.equal(candidate.p.video.muted,true);
+  assert.equal(p.video.muted,false);
+  return candidate;
+}
+
+test('a late keyframe keeps the original shared viewer and its sound, even after the old timeout',()=>{
+  for(const state of ['connected','completed']){
+    const view=liveTile(false),p=view.player;
+    p.ice.state=state;
+    const candidate=stalledTap(view);
+    let released=0;
+    candidate.p.closePeer=()=>released++;
+    candidate.play();
+    const late=candidate.p.video.show;
+    for(let i=0;i<5;i++){
+      view.advance(250);
+      p.watch();
+      assert.equal(p.error,undefined);
+    }
+    view.frame(2);
+    assert.equal(released,1);
+    assert.equal(p.cancelProbe,null);
+    late(view.ctx.performance.now(),{mediaTime:0,presentedFrames:1});
+    view.advance(500);
+    p.watch();
+    assert.equal(view.offers.length,2);
+    assert.equal(view.player,p);
+    assert.equal(p.quality,'main');
+    assert.equal(p.video.muted,false);
+    assert.equal(vm.runInContext('rtcFailures.size+rtcBackoff.size',view.ctx),0);
+  }
+});
+
+test('a new decoder can take over the shared feed only after presenting frames with live audio',()=>{
+  const view=liveTile(false),original=view.player;
+  const candidate=stalledTap(view),video=candidate.p.video;
+  const audio={muted:true,readyState:'live'};
+  Object.assign(video,{paused:false,readyState:4,videoWidth:2688,videoHeight:1520,currentTime:0,
+    srcObject:{getAudioTracks:()=>[audio]}});
+  let poll;
+  view.ctx.setInterval=(fn,ms)=>{if(ms===200)poll=fn;return fn;};
+  candidate.play();
+  audio.muted=false;
+  for(const t of [1,2,3]){video.currentTime=t;poll();}
+  assert.equal(view.player,original);
+  audio.muted=true;
+  const show=index=>{
+    view.advance(100);
+    video.show(view.ctx.performance.now(),{mediaTime:0,presentedFrames:index});
+  };
+  show(1);show(2);
+  audio.muted=false;
+  show(3);
+  assert.equal(view.player,original);
+  show(4);
+  assert.equal(original.dead,true);
+  assert.equal(view.player,candidate.p);
+  assert.equal(view.player.ice.source,'tap');
+  assert.equal(view.player.video.muted,false);
+  show(5);
+  assert.equal(view.player.rtcRecoveryMs,2250);
+  assert.equal(view.offers.length,2);
+});
+
+test('continued packets cannot indefinitely postpone recorder recovery or force video-only quality',async()=>{
+  const view=liveTile(false),p=view.player;
+  vm.runInContext("pref('quality.gate','auto')",view.ctx);
+  const candidate=stalledTap(view);
+  let released=0;
+  candidate.p.closePeer=()=>released++;
+  for(let i=0;i<7;i++){
+    view.advance(250);
+    p.undecodedSince=view.ctx.performance.now()-250;
+    p.watch();
+    assert.equal(view.player,p);
+    assert.equal(p.error,undefined);
+  }
+  view.advance(250);
+  p.watch();
+  await flushRetry(view);
+  assert.equal(released,1);
+  assert.equal(view.offers.length,3);
+  assert.equal(view.player.ice.source,'recorder');
+  assert.equal(view.player.quality,'main');
+  assert.equal(view.player.video.muted,false);
+});
+
+test('resuming the page cancels a pending decoder and ignores the old packet interval',async()=>{
+  const view=liveTile(false),p=view.player;
+  stalledTap(view);
+  view.advance(10000);
+  p.resumeLive();
+  assert.equal(p.cancelProbe,null);
+  p.sampleRTC=null;
+  view.advance(1000);
+  p.watch();
+  view.advance(1400);
+  p.watch();
+  await flushRetry(view);
+  assert.equal(view.player.ice.source,'recorder');
+  assert.equal(view.offers.length,3);
+});
+
 test('a short pause keeps the peer, a sustained decoder stall restores audio and measures the entire gap',async()=>{
   const view=liveTile(false);
   const p=view.player;

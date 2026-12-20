@@ -1,5 +1,13 @@
 # VeoVeo preview validation
 
+## 0.9.5 RTSP comparison, live recovery and people
+
+Run the checks below for 0.9.4 as well as `python3 -B -m unittest testlab.test_live_tap`. During a four-camera run, compare a stable H.264 source with its recorder feed for a minute. Verify matching slices in the shared interval, continuous recording, active audio and no reconnection. Check different sample offsets, a truncated slice, reordered or insufficient data, a busy reader and interruption on writer restart.
+
+Test a pause with packets still arriving and decoding stopped. Verify that the original player can recover without replacement and that an alternate peer must show moving video and receive the requested audio before taking over. Check that established viewers keep receiving data after a gap while the replay buffer waits for a new keyframe.
+
+Test a brief crossing, a still person, a weak static detection, camera exposure changes and a person beside a parked car. Confirm the selected caption subject and check the four-camera recording and local AI exercises below.
+
 ## 0.9.4 Damaged keyframes and parked vehicles
 
 Use four loopback streams with distinct audio, 20 fps and two-second keyframe spacing. Compare a clean run with a damaged IDR in an established stream. Check the time between presented frames in WebKit and Chromium. An advancing audio clock alone cannot prove that pictures resumed. Verify that one bad IDR can recover on the same peer and that a sustained stall still triggers recovery. Run the four-camera AI checks below as well.

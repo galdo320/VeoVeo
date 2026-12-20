@@ -27,3 +27,12 @@ test('only measured overlaps are shown, including zero',()=>{
   assert.match(ctx.recordingReport({...report,overlap_after_last_gap_ms:0}),/Overlap of the next two files<\/span><strong>0\.0 s/);
   assert.doesNotMatch(ctx.recordingReport({...report,gaps:{count:0}}),/Last gap|Overlap/);
 });
+
+test('RTSP comparison distinguishes unaligned input from equal payloads',()=>{
+  assert.match(ctx.inputReport({status:'unaligned'}),/could not be aligned/);
+  assert.match(ctx.inputReport({status:'stopped'}),/priority/);
+  const html=ctx.inputReport({status:'equal',matches:411,idrs:14,rtp_missing:2,camera_only:0,recorder_only:0,seconds:60});
+  assert.match(html,/samples match/);
+  assert.match(html,/411/);
+  assert.match(html,/damaged video/);
+});

@@ -90,6 +90,25 @@ class TapTests(unittest.TestCase):
         self.assertFalse(feed.thread.is_alive())
         self.assertFalse(self.path.exists())
 
+    def test_gap_keeps_live_reader_and_withholds_damaged_join(self):
+        feed = self.launch()
+        live = self.connect()
+        self.wait_for(lambda: len(feed.clients) == 1)
+        os.write(feed.write_fd, IDR)
+        with live.makefile('rb') as reader:
+            self.assertEqual(reader.read(len(IDR)), IDR)
+            feed.discontinuity()
+            new = self.connect()
+            self.wait_for(lambda: len(feed.clients) == 2)
+            os.write(feed.write_fd, IDR + DELTA)
+            self.assertEqual(reader.read(len(IDR + DELTA)), IDR + DELTA)
+            self.assertFalse(feed.gop)
+            self.assertFalse(select.select([new], [], [], .05)[0])
+            self.wait_for(lambda: time.monotonic() >= feed.unsafe_until)
+            os.write(feed.write_fd, DELTA + IDR)
+            with new.makefile('rb') as joined:
+                self.assertEqual(joined.read(len(IDR)), IDR)
+
     def test_join_replays_latest_gop_then_follows_live_without_repeats(self):
         feed = self.launch()
         os.write(feed.write_fd, DELTA + IDR[:-80])

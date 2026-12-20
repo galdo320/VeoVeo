@@ -258,6 +258,7 @@ class Recorder(threading.Thread):
         self.stop_flag = threading.Event()
         self.service_stop = service_stop or threading.Event()
         self.proc = None
+        self.tap = None
         self.gap_id = None
         self.gap_start = self.gap_end = None
         self.state = ''
@@ -446,6 +447,7 @@ class Recorder(threading.Thread):
                                     pass_fds=(tap.write_fd,) if tap else ())
                 if tap:
                     tap.handed_off()
+                    self.tap = tap
                 reason = self.watchdog(recording, blocked)
             except Exception as exc:
                 reason = 'Recording folder unavailable' if not storage_ready() else 'Writer failed (' + type(exc).__name__ + ')'
@@ -455,6 +457,7 @@ class Recorder(threading.Thread):
                 if self.proc:
                     end_process(self.proc)
                 if tap:
+                    self.tap = None
                     tap.close()
                 if self.proc:
                     try:
@@ -613,6 +616,8 @@ class Recorder(threading.Thread):
                 if missing:
                     self.stats['rtp_missing'] = self.stats.get('rtp_missing', 0) + int(missing[1])
                     self.stats['rtp_last_missing_ms'] = C.now_ms()
+                    if self.tap:
+                        self.tap.discontinuity()
                     return
                 if 'Thread message queue blocking' in line:
                     self.stats['input_blocked_ms'] = C.now_ms()

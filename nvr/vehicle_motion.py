@@ -1,4 +1,4 @@
-"""Conservative motion evidence for vehicles in a short series of snapshots."""
+"""Motion evidence for people and vehicles in a short series of snapshots."""
 from collections import Counter
 from functools import lru_cache
 import time
@@ -17,6 +17,52 @@ def _box(detection, shape):
     top, bottom = max(0, round(y*h)), min(h, round((y+dy)*h))
     if min(right-left, bottom-top) >= 3:
         return left, top, right, bottom
+
+
+def supported_people(samples):
+    """Keep confident people at rest. Check uncertain boxes against nearby pixels.
+
+    A static object can trigger the same weak prediction in many frames. Use
+    the existing gray thumbnails, never an extra inference or camera request.
+    Leave the original window intact for the next overlapping classification.
+    """
+    @lru_cache(maxsize=11)  # Adjacent pairs in a 12-frame window.
+    def changes(i):
+        a, b = samples[i][1], samples[i + 1][1]
+        if a is None or b is None or a.shape != b.shape:
+            return None
+        delta = a.astype(np.int16) - b
+        diff = np.abs(delta - np.median(delta)) >= 16
+        baseline = diff.mean()
+        return (diff, baseline) if baseline < .18 else None
+
+    def supported(i, d):
+        if d['label'] != 'person' or d.get('score', 0) >= .65:
+            return True
+        for j in (i - 1, i + 1):
+            if not 0 <= j < len(samples):
+                continue
+            pair = changes(min(i, j))
+            if pair is None:
+                continue
+            diff, baseline = pair
+            box = _box(d, diff.shape)
+            if not box:
+                continue
+            x, y, r, b = box
+            region = diff[y:b, x:r]
+            # A small posture change can support a repeated detection. A
+            # single glimpse needs more change, e.g. a fast crossing.
+            repeated = any(other['label'] == 'person' and
+                           (old := _box(other, diff.shape)) and _same_spot(box, old)
+                           for other in samples[j][0])
+            minimum = max(.05 if repeated else .14, baseline + .04)
+            if np.count_nonzero(region) >= max(6, minimum * region.size):
+                return True
+        return False
+
+    return [([d for d in objects if supported(i, d)], gray)
+            for i, (objects, gray) in enumerate(samples)]
 
 
 def _distance(a, b):

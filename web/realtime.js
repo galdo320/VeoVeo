@@ -52,11 +52,12 @@ function displayedRTCFrames(video){
   return q?.totalVideoFrames>0?Math.max(0,q.totalVideoFrames-(q.droppedVideoFrames||0)):null;
 }
 
-// Keep playing HLS or the segment-based recorder relay while a muted peer
-// proves it can deliver moving video and the requested audio. A working
-// relay is worth replacing only with the shared, unsegmented live feed.
+// Leave the current player in place while a muted peer proves it can deliver
+// moving video and the requested audio. RTC probes may only join the shared
+// feed, never open another connection to the camera.
 function probeRTC(current,adopt){
   const tapOnly=current.delivery==='rtc';
+  const replacingDecoder=tapOnly&&current.ice?.source==='tap';
   const video=document.createElement('video');
   video.muted=true;
   video.playsInline=true;
@@ -108,7 +109,11 @@ function probeRTC(current,adopt){
         }
         // A stale, nonzero decoder counter is not proof of progress.
         // Require two samples from the same source, with audio ready.
+        // During a decoder stall a clock driven by audio is especially
+        // misleading. Prefer actual presentation before replacing the peer.
+        if(replacingDecoder&&video.requestVideoFrameCallback&&!shown)return;
         const displayed=shown?null:displayedRTCFrames(video);
+        if(replacingDecoder&&!shown&&displayed==null&&!p.decodedFrames)return;
         const source=shown?'presented':displayed!=null?'displayed':p.decodedFrames?'decoded':'clock';
         const count=shown||(displayed??(p.decodedFrames||video.currentTime));
         if(!first||first.source!==source){
@@ -255,6 +260,7 @@ function openPeer(p,play,fail){
   async function sample(){
     if(closed||sampling||document.hidden)return;
     sampling=true;
+    const stamp=performance.now();
     try{
       const stats=await pc.getStats();
       if(closed||document.hidden)return;
@@ -290,8 +296,13 @@ function openPeer(p,play,fail){
         }
         if((v.kind||v.mediaType)==='video'){
           if(/^video\/(rtx|red|ulpfec|flexfec)/i.test(stats.get(v.codecId)?.mimeType))return;
-          const stamp=performance.now();
           ice.video=rtcVideoStats(v,ice.video,stamp-lastVideoSample);
+          // Remember the START of the interval. A report spanning the last
+          // displayed frame or a tab suspension cannot establish a stall.
+          if(stamp>lastVideoSample&&ice.video.packetsReceived>p.videoPackets&&
+             (ice.video.framesDecoded!=null&&p.decodedFrames!=null?
+               ice.video.framesDecoded===p.decodedFrames:ice.video.fps===0))
+            p.undecodedSince=lastVideoSample;
           p.decoderIdleAt=ice.video.fps===0?stamp:null;
           lastVideoSample=stamp;
           p.videoPackets=ice.video.packetsReceived;
@@ -429,6 +440,7 @@ function openPeer(p,play,fail){
     // A dead publisher may stop presenting frames without an ICE event.
     // Ask the recorder once per interruption before giving up on the peer.
     p.checkStall=()=>{sample();check();};
+    p.sampleRTC=sample;
     timer=setInterval(check,7000);
   }
   connect().catch(()=>{if(!closed)fail(stage);});

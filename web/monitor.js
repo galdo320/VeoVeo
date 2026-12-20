@@ -232,6 +232,29 @@ function recordingReport(result) {
       'Solo se prueba una muestra del último archivo cerrado. Los huecos se calculan con el índice.'))+'</small>';
 }
 
+function inputReport(result){
+  const messages={
+    busy:t('A comparison is active or just finished. Try again shortly.','Hay una comparación activa o reciente. Inténtalo en un momento.'),
+    stopped:t('Recorder needs priority. Wait for stable recording.','El grabador tiene prioridad. Espera a que se estabilice.'),
+    unaligned:t('The samples could not be aligned. Try again.','No se pudieron alinear las muestras. Reintenta.'),
+    equal:t('The overlapping video samples match.','Las muestras de video coinciden en el tramo común.'),
+    different:t('The overlapping video samples differ.','Las muestras de video difieren en el tramo común.')
+  };
+  const title=messages[result.status]||t('Comparison unavailable. Use the local admin panel with an active H.264 recorder.',
+    'Comparación no disponible. Usa el panel local de administración con una grabación H.264 activa.');
+  if(!Number.isInteger(result.matches))return esc(title);
+  const row=(label,value)=>'<div class="diagLine"><span>'+esc(label)+'</span><strong>'+esc(String(value))+'</strong></div>';
+  return '<b>'+esc(title)+'</b><div class="diagCols"><section>'+
+    row(t('Matching H.264 slices','Partes H.264 idénticas'),result.matches)+
+    row(t('Matching IDR slices','Partes IDR idénticas'),result.idrs)+
+    row(t('Missing input RTP · recorder','RTP faltantes · grabador'),result.rtp_missing)+'</section><section>'+
+    row(t('Only in camera sample','Solo en muestra de cámara'),result.camera_only)+
+    row(t('Only in recorder sample','Solo en muestra del grabador'),result.recorder_only)+
+    row(t('Test duration','Duración de la prueba'),result.seconds+' s')+'</section></div><small>'+
+    esc(t('Two independent connections to the same camera. Matching data can still contain damaged video.',
+      'Dos conexiones distintas a la misma cámara. Ambas pueden recibir el mismo video dañado.'))+'</small>';
+}
+
 function openDiagnostics(id) {
   popup(t('Diagnostics','Diagnóstico'),'<div class="form">'+cameraSelect('diagnosticCam',id,false)+
     '<button type="button" class="btn" hidden id="retryRTC">'+icon('refresh-cw')+
@@ -239,7 +262,11 @@ function openDiagnostics(id) {
     '<button type="button" class="btn" hidden id="retryRecorderRTC">'+icon('refresh-cw')+
     t('Try WebRTC via recorder','Probar WebRTC con el grabador')+'</button>'+
     (demo?'':'<button type="button" id="checkRecording" class="btn">'+icon('hard-drive')+t('Check recording','Comprobar grabación')+
-      '</button><section id="recordReport" aria-live="polite" hidden></section>')+
+      '</button><section id="recordReport" aria-live="polite" hidden></section>'+
+      '<button type="button" id="compareInput" class="btn">'+icon('activity')+t('Compare RTSP','Comparar RTSP')+'</button>'+
+      '<small>'+esc(t('Opens a second camera connection for 60 seconds. Use only if the camera supports another viewer.',
+        'Abre otra conexión a la cámara durante 60 segundos. Úsalo si la cámara admite otro visor.'))+'</small>'+
+      '<section id="inputReport" aria-live="polite" hidden></section>')+
     '<section id="diagnostics"></section></div>',true);
   const retry=viaRecorder=>{
     const current=players.find(p=>p.c.id===$('#diagnosticCam').value);
@@ -251,7 +278,20 @@ function openDiagnostics(id) {
   $('#retryRTC').onclick=()=>retry(false);
   $('#retryRecorderRTC').onclick=()=>retry(true);
   const picker=$('#diagnosticCam'),check=$('#checkRecording'),report=$('#recordReport');
-  let request=0;
+  const compare=$('#compareInput'),input=$('#inputReport');
+  let request=0,comparison=0;
+  if(compare)compare.onclick=async()=>{
+    const current=++comparison;
+    compare.disabled=true;
+    input.hidden=false;
+    input.textContent=t('Comparing camera and recorder…','Comparando cámara y grabador…');
+    try{
+      const result=await api('cameras/'+encodeURIComponent(picker.value)+'/compare',{});
+      if(current===comparison&&input.isConnected)input.innerHTML=inputReport(result);
+    }catch{
+      if(current===comparison&&input.isConnected)input.innerHTML=inputReport({});
+    }finally{compare.disabled=false;}
+  };
   if(check)check.onclick=async()=>{
     const current=++request;
     check.disabled=true;
@@ -266,6 +306,8 @@ function openDiagnostics(id) {
   };
   picker.onchange=()=>{
     request++;
+    comparison++;
+    if(input){input.hidden=true;input.replaceChildren();}
     if(check){check.disabled=false;report.hidden=true;report.replaceChildren();}
     drawDiagnostics($('#diagnostics'));
   };
