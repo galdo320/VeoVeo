@@ -168,67 +168,6 @@ class Continuity(unittest.TestCase):
         record.Indexer().scan()
         self.assertGreater(self.db.execute('SELECT COUNT(*) FROM segments').fetchone()[0], 0)
 
-    def test_slow_media_clock_after_segment_timeout_still_closes_playable_files(self):
-        self.generate()
-        # No camera connection. Pace a local file at half speed so a 4 s
-        # media-clock cut would otherwise take 8 s of wall time.
-        self.enterContext(patch.object(C, 'input_args', side_effect=lambda _:
-            ['-nostdin', '-readrate', '0.5', '-stream_loop', '-1', '-i', str(self.source)]))
-        self.db.execute("UPDATE cameras SET url_main='rtsp://camera.invalid/main'")
-        record_health.publish('north', dict(record_health.empty(), last_error=record.SEGMENT_STALL))
-        self.rec = record.Recorder(self.cam)
-        self.rec.start()
-        self.addCleanup(self.rec.stop)
-        self.wait_for(lambda s: s['valid'] and len(list(self.root.rglob('*.mp4'))) >= 2, timeout=14)
-        self.assertEqual(self.rec.stats['reconnects'], 0)
-        self.rec.stop()
-        indexer = record.Indexer()
-        for file in self.root.rglob('*.mp4'):
-            indexer.index_one(self.cam, file)
-        rows = self.db.execute('SELECT start_ms,dur_ms,path FROM segments ORDER BY start_ms').fetchall()
-        self.assertGreaterEqual(len(rows), 2)
-        self.assertLess(rows[0][1] + rows[1][1], 8000)
-        for previous, current in zip(rows, rows[1:]):
-            self.assertLessEqual(previous[0] + previous[1], current[0])
-        for _, duration, path in rows:
-            self.assertGreater(duration, 0)
-            subprocess.run([C.FFMPEG, '-v', 'error', '-xerror', '-i', path, '-f', 'null', '-'], check=True)
-
-    @unittest.skipUnless(shutil.which(C.FFMPEG) and shutil.which(C.FFPROBE), 'FFmpeg required')
-    def test_fourteen_second_audio_dropout_does_not_restart_advancing_video(self):
-        # Dropping only encoded audio reproduces a frozen aggregate out_time_us
-        # and two layers of interleaving delays despite continuous video.
-        source = self.base / 'audio-loss.mkv'
-        subprocess.run([C.FFMPEG, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
-                        'testsrc2=size=320x180:rate=20', '-f', 'lavfi', '-i', 'sine=sample_rate=8000',
-                        '-t', '26', '-c:v', 'libx264', '-threads', '1', '-g', '40', '-bf', '0',
-                        '-preset', 'ultrafast', '-c:a', 'aac', '-bsf:a', "noise=drop='between(pts*tb,3,17)'",
-                        str(source)], check=True, timeout=15)
-        self.enterContext(patch.object(C, 'SEGMENT_SECONDS', 60))
-        self.enterContext(patch.object(C, 'input_args', side_effect=lambda url: ['-nostdin', '-re', '-i', url]))
-        self.db.execute("UPDATE cameras SET url_main=?,audio=1,audio_codec='aac'", (str(source),))
-        self.rec = record.Recorder(self.cam)
-        self.rec.start()
-        self.addCleanup(self.rec.stop)
-        self.wait_for(lambda s: s['valid'])
-        self.wait_for(lambda s: self.rec.frames >= 380 or s['reconnects'], timeout=24)
-        self.assertEqual(self.rec.stats['reconnects'], 0)
-        self.rec.stop()
-        self.assertEqual(self.db.execute('SELECT count(*) FROM gaps').fetchone()[0], 0)
-        record.Indexer().scan()
-        path, = self.root.rglob('*.mp4')
-        packets = json.loads(subprocess.check_output(
-            [C.FFPROBE, '-v', 'error', '-show_entries', 'packet=stream_index,pts_time',
-             '-of', 'json', str(path)], timeout=10))['packets']
-        video, audio = ([float(p['pts_time']) for p in packets if p['stream_index'] == i] for i in (0, 1))
-        self.assertGreaterEqual(len(video), 380)
-        # The first frame includes the 128 ms AAC encoder priming period.
-        self.assertLess(video[1] - video[0], .21)
-        self.assertLess(max(b-a for a, b in zip(video[1:], video[2:])), .06)
-        self.assertLess(audio[0], 1)
-        self.assertGreater(audio[-1], 17)
-        self.assertGreater(max(b-a for a, b in zip(audio, audio[1:])), 12)
-
     def test_broken_preview_does_not_restart_writer(self):
         dest = Path(C.live_dir('north', 'main'))
         dest.parent.mkdir(parents=True)

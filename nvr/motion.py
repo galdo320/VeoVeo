@@ -113,14 +113,9 @@ class MotionWorker(threading.Thread):
             cam = self.cam()
             if not cam or not cam['enabled']:
                 break
-            # A stale playlist can linger after the main input disconnects.
-            # Only gate new substream sessions. Keep a working motion reader
-            # and allow local fallback without another camera connection.
+            # The recorder always gets the first camera session.
             playlist = self.local_playlist(cam, failed_playlist)
-            ready = playlist
-            if cam['url_sub'] and time.monotonic() >= retry_sub_at:
-                ready = self.main_receiving(cam) or (playlist and not record_health.reserving_input(self.cam_id))
-            if not ready:
+            if not playlist and (time.monotonic() < retry_sub_at or not self.main_receiving(cam)):
                 if not waiting:
                     C.set_worker_state(self.cam_id, self.role, 'waiting')
                     waiting = True

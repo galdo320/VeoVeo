@@ -9,10 +9,7 @@ import stat
 from . import common as C
 
 HOLD_MS = 60 * 86400 * 1000
-PRE_ROLL_MS = 5000
-# Motion runs on an independent preview. The full-resolution recorder can
-# receive the corresponding frames later, especially after a stream delay.
-POST_ROLL_MS = 20000
+PADDING_MS = 5000
 
 # Separate table so an existing database can be upgraded by any worker.
 # Removing an event clears its hold even if SQLite reuses its numeric ID.
@@ -49,8 +46,8 @@ def patch(handler, event_id, data):
             until = C.now_ms() + HOLD_MS
             db.execute('INSERT OR REPLACE INTO event_protection '
                        '(event_id, cam, start_ms, end_ms, until_ms) VALUES (?, ?, ?, ?, ?)',
-                       (event_id, event['cam'], event['start_ms'] - PRE_ROLL_MS,
-                        (event['end_ms'] or event['start_ms']) + POST_ROLL_MS, until))
+                       (event_id, event['cam'], event['start_ms'] - PADDING_MS,
+                        (event['end_ms'] or event['start_ms']) + PADDING_MS, until))
         elif event:
             db.execute('DELETE FROM event_protection WHERE event_id=?', (event_id,))
     if event is None:

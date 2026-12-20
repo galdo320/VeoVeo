@@ -5,20 +5,15 @@ import json
 import os
 from pathlib import Path
 import signal
-import sqlite3
 import sys
 import tempfile
 import threading
 import time
 
 from . import ai, ai_assets, common as C, record_health
-from .vehicle_motion import moving_vehicles
 
 MAX_FRAMES = 12
 MAX_JPEG = 512 * 1024
-# A single caption on a low-power recorder may already take several minutes.
-# Keep at most four queued JPEGs, and do not retain work through a long outage.
-MAX_WAIT = 15 * 60
 
 
 @dataclass
@@ -26,10 +21,8 @@ class Event:
     labels: set = field(default_factory=set)
     votes: Counter = field(default_factory=Counter)
     frames: list = field(default_factory=list)
-    samples: list = field(default_factory=list)
-    start_ms: int = 0
     best: bytes = b''
-    best_has_vehicle: bool = False
+    rank: tuple = ()
     stamp: int = 0
     updated: float = 0
 
@@ -38,8 +31,7 @@ class Event:
             return False
         try:
             info = path.lstat()
-            if (path.is_symlink() or not path.is_file() or info.st_mtime_ns <= self.stamp
-                    or info.st_mtime_ns < self.start_ms * 1_000_000
+            if (path.is_symlink() or not path.is_file() or info.st_mtime_ns == self.stamp
                     or not 0 < info.st_size <= MAX_JPEG or not -1 <= now - info.st_mtime < 5):
                 return False
             self.stamp = info.st_mtime_ns
@@ -47,32 +39,22 @@ class Event:
                 image = f.read(MAX_JPEG + 1)
             if len(image) > MAX_JPEG or image in self.frames:
                 return False
-            objects, gray = detector.sample(image)
-            detected = [v for v in objects if v['label'] in ai.SUPPORTED]
-            if templates and any(v['label'] == 'person' for v in detected):
+            detected = [v for v in detector.detect(image) if v['label'] in ai.SUPPORTED]
+            labels = {v['label'] for v in detected}
+            # One representative frame keeps the visual encoder affordable on
+            # low-power machines. Prefer scenes with people over parked cars.
+            rank = ('person' in labels, len(labels), max((v.get('score',0) for v in detected), default=0))
+            if rank > self.rank:
+                self.rank, self.best = rank, image
+            self.labels.update(labels)
+            if templates and 'person' in labels:
                 self.votes.update({m['id'] for m in detector.recognize(image, templates)})
-            self.samples.append((detected, gray))
             self.frames.append(image)
             return True
         except (ValueError, OSError):
             return False
 
-    def classify(self):
-        """Use the same movement evidence for filters, alerts and caption selection."""
-        rank = ()
-        for image, (objects, _), moving in zip(self.frames, self.samples, moving_vehicles(self.samples)):
-            keep = [d for d in objects if d['label'] not in ai.LABELS['vehicle']] + moving
-            if not keep:
-                continue
-            labels = {d['label'] for d in keep}
-            self.labels.update(labels)
-            score = ('person' in labels, len(labels), max(d.get('score', 0) for d in keep))
-            if score > rank:
-                rank, self.best = score, image
-                self.best_has_vehicle = bool(moving)
-
     def store(self, key):
-        self.classify()
         event_id, cam, start = key
         # More than one distinct frame is required. Never store an unknown face.
         matches = sorted(k for k, count in self.votes.items() if count >= 2)
@@ -115,17 +97,13 @@ class Analysis:
         self.interrupt = threading.Event()
         self.throttle = threading.Event()
         self.count = self.last_ms = 0
-        self.caption_result = dict(caption_state='idle', caption_ms=0, caption_count=0,
-                                   caption_last_ms=0, caption_reason='')
-        self.caption_started = 0
-        self.cancel_reason = self.pause_reason = self.wait_reason = ''
+        self.caption_error = False
         self.next_caption = 0
         self.task = None
         self.cpu_previous = None
         self.cpu = 0
 
     def pressure(self, cameras):
-        """Keep all inference stopped while any camera is struggling."""
         if sys.platform == 'linux':
             with open('/proc/stat') as f:
                 ticks = [int(v) for v in f.readline().split()[1:9]]
@@ -134,155 +112,55 @@ class Analysis:
             if prev and current[0] > prev[0]:
                 self.cpu = 1-(current[1]-prev[1])/(current[0]-prev[0])
         if reserve() < (1 << 30):
-            return 'memory'
+            return True
         for cam in cameras:
             if cam['recording']:
                 sample = record_health.read(cam['id'])
-                if not sample['valid']:
-                    return 'recording'
-                if C.now_ms() - sample['last_write_ms'] > 6000:
-                    return 'write'
-        return 'cpu' if self.cpu > .80 else ''
+                if not sample['valid'] or C.now_ms()-sample['last_write_ms'] > 6000:
+                    return True
+        return False
 
-    def _active(self):
-        return self.task is not None and self.task.is_alive()
-
-    @property
-    def caption_error(self):
-        return not self._active() and self.caption_result['caption_state'] == 'error'
-
-    def progress(self, state):
-        active = self._active()
-        sample = dict(status=state, analyzed=self.count, last_ms=self.last_ms,
-                      caption_pending=len(self.jobs), **self.caption_result)
-        if active:
-            # Round only live updates. Keep the full elapsed time on completion.
-            elapsed = max(0, int(time.monotonic() - self.caption_started)) * 1000
-            if self.interrupt.is_set():
-                phase, reason = 'cancelled', self.cancel_reason or 'other'
-            elif self.throttle.is_set():
-                phase, reason = 'paused', self.pause_reason
-            else:
-                phase, reason = 'running', ''
-            sample.update(caption_state=phase, caption_reason=reason, caption_ms=elapsed)
-        elif self.jobs:
-            sample.update(caption_state='queued', caption_reason=self.pause_reason or self.wait_reason)
-        return sample
-
-    def save_caption(self, key, text):
-        # This is a separate thread-local connection. Yield to recorder writes
-        # and retry a busy database without running inference a second time.
-        for attempt in range(4):
-            if self.interrupt.is_set():
-                return False
-            try:
-                db = C.db()
-                db.execute('PRAGMA busy_timeout=250')
-                return db.execute(
-                    "UPDATE event_ai SET description=? WHERE event_id=? AND description='' AND EXISTS "
-                    '(SELECT 1 FROM events WHERE id=? AND cam=? AND start_ms=?)',
-                    (text[:500], key[0], *key)).rowcount == 1
-            except sqlite3.OperationalError as exc:
-                code = getattr(exc, 'sqlite_errorcode', 0) & 255
-                if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or attempt == 3:
-                    raise
-                self.interrupt.wait(.25 * (attempt + 1))
-
-    def caption(self, key, frames, has_vehicle=False):
+    def caption(self, key, frames):
         from . import ai_gemma
-        started = time.monotonic()
-        state, reason = 'cancelled', 'other'
         try:
             text = ai_gemma.describe(frames, self.gemma_dir, executable=self.executable,
                                      language='es', timeout=300, cancel=self.interrupt.is_set,
-                                     pause=self.throttle.is_set, omit_vehicles=not has_vehicle)
-            if text and self.save_caption(key, text):
-                state, reason = 'completed', ''
-        except sqlite3.Error:
-            state, reason = 'error', 'storage'
-        except Exception as exc:
+                                     pause=self.throttle.is_set)
+            if not self.interrupt.is_set() and text:
+                C.db().execute('UPDATE event_ai SET description=? WHERE event_id=? AND EXISTS '
+                               '(SELECT 1 FROM events WHERE id=? AND cam=? AND start_ms=?)',
+                               (text[:500],key[0],*key))
+                self.caption_error = False
+        except Exception:
             # A failed description cannot invalidate a detector result.
-            state = 'error'
-            if isinstance(exc, ai_gemma.GemmaError) and exc.code in ('timeout','inference','output'):
-                reason = exc.code
+            self.caption_error = not self.interrupt.is_set()
         finally:
-            if state != 'completed' and self.interrupt.is_set():
-                state, reason = 'cancelled', self.cancel_reason or 'other'
-            elapsed = round((time.monotonic() - started) * 1000)
-            previous = self.caption_result
-            # Publish one immutable snapshot. A following job can start immediately.
-            self.caption_result = dict(
-                caption_state=state, caption_reason=reason, caption_ms=elapsed,
-                caption_count=previous['caption_count'] + int(state == 'completed'),
-                caption_last_ms=elapsed if state == 'completed' else previous['caption_last_ms'])
             C.close_db()
 
-    def enqueue(self, now, key, frames, has_vehicle):
-        job = (now, key, frames, has_vehicle)
-        if len(self.jobs) == self.jobs.maxlen:
-            # At capacity, a busy camera can refresh its own slot without
-            # pushing a quieter camera out or jumping in front of it.
-            cameras = [item[1][1] for item in self.jobs]
-            if key[1] in cameras:
-                self.jobs[cameras.index(key[1])] = job
-                return
-            for index, cam in enumerate(cameras):
-                if cam in cameras[index + 1:]:
-                    del self.jobs[index]
-                    break
-        self.jobs.append(job)
-
     def dispatch(self, now):
-        # Refreshed slots can be newer than the slots behind them.
-        for i in reversed(range(len(self.jobs))):
-            if now - self.jobs[i][0] <= MAX_WAIT:
-                continue
-            del self.jobs[i]
-            if not self.jobs and not self._active():
-                self.caption_result = dict(self.caption_result, caption_state='cancelled',
-                                           caption_reason='timeout', caption_ms=0)
-        if self._active() or self.throttle.is_set():
+        if self.task and self.task.is_alive():
             return
-        self.interrupt.clear()
-        self.cancel_reason = self.wait_reason = ''
-        if not self.jobs or now < self.next_caption:
+        if self.interrupt.is_set():
+            self.interrupt.clear()
+        while self.jobs and now-self.jobs[0][0] > 120:
+            self.jobs.popleft()
+        if not self.jobs or now < self.next_caption or reserve() < (6 << 30):
             return
-        if reserve() < (6 << 30):
-            self.wait_reason = 'memory'
-            return
-        # Never spend a model run on a deleted event or a reused event ID.
-        _, *job = self.jobs.popleft()
-        if not C.db().execute(
-                "SELECT 1 FROM events e JOIN event_ai a ON a.event_id=e.id WHERE "
-                "e.id=? AND e.cam=? AND e.start_ms=? AND a.description=''", job[0]).fetchone():
-            return
-        self.task = threading.Thread(target=self.caption,args=job,daemon=True)
+        _, key, frames = self.jobs.popleft()
+        self.task = threading.Thread(target=self.caption,args=(key,frames),daemon=True)
         self.next_caption = now + 15
-        self.caption_started = time.monotonic()
         self.task.start()
 
     def step(self, now):
         cameras = C.db().execute('SELECT id,recording,motion_enabled FROM cameras WHERE enabled=1').fetchall()
-        reason = self.pause_reason = self.pressure(cameras)
-        if reason == 'memory':
+        if self.pressure(cameras):
             self.next_caption = now + 30
-            if not self.interrupt.is_set():
-                self.cancel_reason = reason
             self.interrupt.set()
-            if self.jobs and not self._active():
-                self.caption_result = dict(self.caption_result, caption_state='cancelled',
-                                           caption_reason=reason, caption_ms=0)
             self.jobs.clear()
             self.pending.clear()
             return 'paused'
-        if reason:
-            # Invalid health can mean a transient camera disconnect. Do no
-            # work until recovery, but preserve the suspended caption and queue.
+        if self.cpu > .80:
             self.throttle.set()
-            for key, ev in list(self.pending.items()):
-                if now - ev.updated > MAX_WAIT:
-                    del self.pending[key]
-            self.dispatch(now)
             return 'paused'
         self.throttle.clear()
         observed = set()
@@ -301,7 +179,7 @@ class Analysis:
             if key not in self.pending and len(self.pending) >= 16:
                 continue
             observed.add(key)
-            ev = self.pending.setdefault(key, Event(start_ms=start))
+            ev = self.pending.setdefault(key, Event())
             ev.updated = now
             if ev.sample(folder / 'snapshot.jpg', self.detector, self.templates, now):
                 self.count += 1
@@ -317,7 +195,7 @@ class Analysis:
                 continue
             key = (row[0],cid,start)
             if ev.store(key) and self.gemma_dir and ev.labels:
-                self.enqueue(now, key, ev.keyframes(), ev.best_has_vehicle)
+                self.jobs.append((now,key,ev.keyframes()))
         self.dispatch(now)
         return 'error' if self.caption_error else 'running' if self.count else 'waiting'
 
@@ -329,7 +207,7 @@ class Analysis:
             last = None
             while not stop.is_set():
                 state = self.step(time.time())
-                sample = self.progress(state)
+                sample = dict(status=state, analyzed=self.count, last_ms=self.last_ms)
                 if sample != last:
                     self.notify(sample)
                     last = sample

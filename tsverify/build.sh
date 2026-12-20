@@ -15,4 +15,4 @@ trap 'rm -f "$tmp/tsverify"; rmdir "$tmp"' EXIT
 go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o "$tmp/tsverify" .
 unset GOOS GOARCH
 python3 -IB licenses.py "$tmp/tsverify" "$output/VeoVeo-TSVerify-Notices.txt"
-go run -mod=readonly -trimpath -buildvcs=false ../remote/cmd/pack/main.go "$tmp/tsverify" "$output/VeoVeo-TSVerify-0.9.2-linux-amd64.gz"
+go run -mod=readonly -trimpath -buildvcs=false ../remote/cmd/pack/main.go "$tmp/tsverify" "$output/VeoVeo-TSVerify-0.9.0-linux-amd64.gz"

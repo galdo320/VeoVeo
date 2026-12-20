@@ -1,4 +1,4 @@
-# Local AI in VeoVeo
+# Local AI in VeoVeo 0.9.0
 
 Local AI helps you find a moment to review. **All features start off.** Start with object detection to find people, vehicles and animals. Add descriptions or face matching only if you need them. You can record, watch and play back video with all three off.
 
@@ -23,14 +23,6 @@ Allow room for the downloads on the volume containing the recorder configuration
 4. Let a new motion event finish. Open **Events** and filter by **People**, **Vehicles** or **Animals**. Open a clip to see all its labels. Check the video itself before acting on a result.
 
 The vehicle labels cover cars, trucks, buses, bicycles and motorcycles. Animal labels include cats, dogs, birds, horses, sheep, cows and bears. The detector has no dedicated parcel label. Movement can still appear as **Motion** if the detector found nothing or skipped a sample.
-
-### Moving vehicles in 0.9.2
-
-VeoVeo checks for movement in the vehicle's own area across at least two distinct snapshots of a new event. It compares positions and changes in the image, including arrivals and departures. A pedestrian passing a parked car can still trigger **People**. The filter keeps no long-term parking map and leaves past labels and recordings unchanged.
-
-The check uses up to 12 snapshots. It can miss a distant vehicle, a very slow departure, a short event with only one image, or movement after the last sample. Shadows, reflections and moving cameras can still produce false positives.
-
-The motion preview and the recorded video can arrive at different times. VeoVeo requests up to 20 seconds of available video after the end of motion for playback and export, subject to the 15-minute clip limit. New event protections also cover the extra 20 seconds. This margin cannot restore missing video. If an event just ended, wait for the recorder to finish the segment and reopen the clip.
 
 **Alerts on this device** shows brief notices for recent detections and possible matches while the live dashboard is visible. This preference belongs to the current browser. Closing the dashboard stops these notices. The recorder can keep analyzing events in the background.
 
@@ -58,11 +50,9 @@ The low-priority analysis process reuses snapshots from the motion service, up t
 
 Motion exclusion zones affect what triggers an event. They do not obscure parts of a snapshot. Once motion triggers an event, analysis can see the full image. Earlier recordings are never scanned retroactively.
 
-VeoVeo pauses analysis across cameras when CPU use exceeds 80%, a recording camera goes more than six seconds without a write, or a recording health check fails. Gemma can resume the same job when all recording cameras recover and CPU use allows. If available memory drops below 1 GiB, VeoVeo cancels the running job and clears pending work. These safeguards reduce competition for resources. Check for gaps on each recorder, especially if a camera keeps reconnecting.
+VeoVeo pauses analysis across cameras when CPU use exceeds 80% or available memory falls below 1 GiB. It also pauses if any enabled recording camera lacks a valid health report or last wrote video more than six seconds ago. A brief CPU spike suspends a caption and lets it resume within its time limit. A recording or memory problem cancels it, clears pending work and triggers automatic rechecks. Some events will have no labels. These safeguards reduce competition for resources and cannot guarantee uninterrupted recording on every device.
 
-Gemma processes one event at a time, with at most four waiting. Queued images expire after fifteen minutes. A caption has up to five minutes of processing and up to five additional minutes of pauses. Some events may have no description. The recorder can continue detecting objects while a description is pending.
-
-**Settings → Local AI** shows the current Gemma status, queued jobs, saved descriptions this session and the time spent on the latest attempt. Timing includes pauses after the job starts and excludes time waiting in the queue. Only a saved description counts as a success. A pause or cancellation can reflect the health of another camera.
+Gemma processes one event at a time, with at most four waiting. It skips queued requests older than two minutes and stops a running request after five minutes. The recorder can continue detecting objects while a description is pending.
 
 ## Check a problem
 
@@ -82,6 +72,6 @@ Gemma processes one event at a time, with at most four waiting. Queued images ex
 The recorder downloads only requested components and verifies their sizes and SHA-256 digests. Inference runs locally. The download requests contain no camera frames, names or face templates. Download services receive ordinary network requests, including the source IP address.
 
 - **Vision** uses [YOLOX-Nano, YuNet and SFace](../nvr/ai_vision.py) from GitHub and [OpenCV 4.13.0.92](../nvr/ai_assets.py) from Python's package hosting service. The face models ship with the vision download. Using them requires turning on face matching.
-- **Descriptions** use [Gemma 4 E2B Q4_0 and its Q8_0 vision projector](../nvr/ai_gemma.py) from Hugging Face. VeoVeo fetches the [llama.cpp b9430 runtime](https://github.com/galdo320/VeoVeo/releases/download/v0.9.2/VeoVeo-GemmaRuntime-0.9.2-linux-amd64.gz) from GitHub. [Runtime notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.2/VeoVeo-GemmaRuntime-Notices.txt) list the upstream software.
+- **Descriptions** use [Gemma 4 E2B Q4_0 and its Q8_0 vision projector](../nvr/ai_gemma.py) from Hugging Face. VeoVeo fetches the [llama.cpp b9430 runtime](https://github.com/galdo320/VeoVeo/releases/download/v0.9.0/VeoVeo-GemmaRuntime-0.9.0-linux-amd64.gz) from GitHub. [Runtime notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.0/VeoVeo-GemmaRuntime-Notices.txt) list the upstream software.
 
 The recorder keeps the models and encrypted face registry in its configuration volume under `local-ai`. The event database stores labels, match IDs and descriptions. Deleting an event removes its analysis from the live database. See [application updates and rollback](UPDATES.md#optional-local-ai-components) for what happens to this data when versions change.

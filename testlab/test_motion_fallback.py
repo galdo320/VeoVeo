@@ -36,18 +36,6 @@ class MotionFallbackTests(unittest.TestCase):
         os.utime(self.main, (1, 1))
         self.assertIsNone(self.worker.local_playlist(self.cam))
 
-    def test_reconnecting_main_takes_priority_over_new_substream_despite_recent_playlist(self):
-        self.main.touch()
-        self.cam['url_sub'] = 'unused-sub'
-        self.enterContext(patch.object(self.worker, 'cam', return_value=self.cam))
-        self.enterContext(patch.object(C, 'set_worker_state'))
-        state = dict(active=True, valid=False, state='reconnecting', last_frame_ms=0, started_ms=1)
-        self.enterContext(patch.object(motion.record_health, 'read', return_value=state))
-        self.enterContext(patch.object(self.worker.stop_flag, 'wait', side_effect=lambda _:self.worker.stop_flag.set()))
-        spawn = self.enterContext(patch.object(C, 'spawn'))
-        self.worker.supervise()
-        spawn.assert_not_called()
-
     @unittest.skipUnless(shutil.which(C.FFMPEG), 'FFmpeg required')
     def test_broken_main_retries_local_picture_and_writes_snapshot(self):
         subprocess.run([C.FFMPEG, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',

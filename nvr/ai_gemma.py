@@ -73,50 +73,30 @@ def _run(cmd, fds, deadline, cancel, pause):
     # credentials out of the CLI. No server or model repository is configured.
     env = {'PATH': os.defpath, 'LANG': 'C', 'OMP_NUM_THREADS': '1',
            'VECLIB_MAXIMUM_THREADS': '1', 'HF_HUB_OFFLINE': '1'}
-    # Slow recorders can spend minutes on one image. Suspend the same process
-    # across brief reconnects. Bound both active time and total suspended time.
-    pause_left = min(300., deadline - time.monotonic())
-
-    def wait_ready(process=None):
-        nonlocal deadline, pause_left
-        if cancel and cancel():
-            raise GemmaError('cancelled')
-        start = time.monotonic()
-        if start >= deadline:
-            raise GemmaError('timeout')
-        if pause and pause():
-            if process is not None:
-                process.send_signal(signal.SIGSTOP)
-            while True:
-                time.sleep(min(.2, pause_left))
-                if cancel and cancel():
-                    raise GemmaError('cancelled')
-                now = time.monotonic()
-                elapsed = now - start
-                if elapsed >= pause_left:
-                    raise GemmaError('timeout')
-                if not pause():
-                    break
-            deadline += elapsed
-            pause_left -= elapsed
-            if process is not None:
-                process.send_signal(signal.SIGCONT)
-        return min(.2, max(0, deadline - time.monotonic()))
-
-    # Avoid starting even the launcher if pressure was detected since dispatch.
-    interval = wait_ready()
+    if cancel and cancel():
+        raise GemmaError('cancelled')
     # Attach the child to the worker on Linux. A supervisor restart may kill
     # the worker before it has a chance to cancel the caption. Resolve nvr.child
     # from this exact release even if the caller has a different working directory.
     with C.spawn(cmd, pass_fds=fds, env=env, cwd=Path(__file__).resolve().parents[1],
                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                  stderr=subprocess.DEVNULL) as process:
+        paused = False
         try:
             while True:
+                if cancel and cancel():
+                    raise GemmaError('cancelled')
+                # Brief CPU contention should not throw away minutes of work.
+                # Memory or recorder pressure still cancels the child immediately.
+                if pause and paused != bool(pause()):
+                    paused = not paused
+                    process.send_signal(signal.SIGSTOP if paused else signal.SIGCONT)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise GemmaError('timeout')
                 try:
-                    raw, _ = process.communicate(timeout=interval)
+                    raw, _ = process.communicate(timeout=min(.20, remaining))
                 except subprocess.TimeoutExpired:
-                    interval = wait_ready(process)
                     continue
                 if process.returncode:
                     raise GemmaError('inference')
@@ -137,7 +117,7 @@ def _frame_file():
 
 
 def describe(jpeg, model_dir, *, executable=None, language='es',
-             timeout=300, cancel=None, pause=None, omit_vehicles=False):
+             timeout=300, cancel=None, pause=None):
     """Describe one to three motion JPEGs, oldest first, with verified local assets."""
     from .ai_vision import jpeg_size
 
@@ -177,9 +157,6 @@ def describe(jpeg, model_dir, *, executable=None, language='es',
                 fds.append(f.fileno())
             prefix = '/proc/self/fd/' if sys.platform == 'linux' else '/dev/fd/'
             images = ','.join(prefix + str(fd) for fd in fds)
-            prompt = _PROMPTS[language]
-            if omit_vehicles:
-                prompt += ' Omite los vehículos de fondo.' if language == 'es' else ' Omit background vehicles.'
             cmd = [
                 executable, '--offline', '-m', str(folder / MODEL), '--mmproj', str(folder / PROJECTOR),
                 '--device', 'none', '-ngl', '0', '--no-mmproj-offload', '--fit', 'off',
@@ -187,7 +164,7 @@ def describe(jpeg, model_dir, *, executable=None, language='es',
                 '-t', '1', '-tb', '1', '--poll', '0', '-b', '128', '-ub', '128',
                 '-c', '1024', '-n', '64', '--temp', '0', '-lv', '0',
                 '--image-min-tokens', '1', '--image-max-tokens', '70',
-                '--image', images, '-p', prompt, '-j', _SCHEMA,
+                '--image', images, '-p', _PROMPTS[language], '-j', _SCHEMA,
             ]
             return _run(cmd, fds, deadline, cancel, pause)
     except OSError:

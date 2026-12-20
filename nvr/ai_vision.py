@@ -174,17 +174,8 @@ class Vision:
         return frame
 
     def detect(self, jpeg_bytes):
-        return self._objects(self._image(jpeg_bytes))
-
-    def sample(self, jpeg_bytes):
-        """Reuse the detector decode for a tiny in-memory motion reference."""
+        cv = self.cv
         frame = self._image(jpeg_bytes)
-        cv = self.cv
-        small = cv.resize(frame, (160, 90), interpolation=cv.INTER_AREA)
-        return self._objects(frame), cv.cvtColor(small, cv.COLOR_BGR2GRAY)
-
-    def _objects(self, frame):
-        cv = self.cv
         height, width = frame.shape[:2]
         scale = _SIDE / max(height, width)
         w, h = max(1, int(width * scale)), max(1, int(height * scale))

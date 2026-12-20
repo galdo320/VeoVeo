@@ -123,14 +123,13 @@ function liveTile(hidden){
     setTimeout(fn,delay){pending.set(fn,now+delay);return fn;},
     openPeer(p,play,fail){p.ice={source:p.recovery.recorderOnce?'recorder':'tap'};offers.push({p,play,fail});}
   });
-  const element=()=>({append(){},addEventListener(){},removeAttribute(){},load(){},remove(){},canPlayType:()=>'maybe',
+  const element=()=>({append(){},addEventListener(){},removeAttribute(){},load(){},remove(){},
     style:{removeProperty(){}},setAttribute(){},play:()=>Promise.resolve(),
     requestVideoFrameCallback(fn){this.show=fn;return 1;},buffered:{length:0},seekable:{length:0}});
   Object.assign(ctx.document,{hidden,createElement:element});
-  const tile={dataset:{},classList:{contains:()=>false},
-    querySelector:s=>s==='.viewQuality'?{replaceChildren(){}}:s==='.rec'?{}:null};
+  const tile={dataset:{},querySelector:s=>s==='.viewQuality'?{replaceChildren(){}}:null};
   const media={...element(),isConnected:true,parentNode:tile,querySelector:()=>null,replaceChildren(){}};
-  vm.runInContext("ui.sound='gate';state.webrtc=true;state.settings={allow_fallback:true}",ctx);
+  vm.runInContext("ui.sound='gate';state.webrtc=true",ctx);
   ctx.mountVideo(media,c,'main');
   advance();
   return {ctx,offers,advance,get player(){return vm.runInContext('players[0]',ctx);},
@@ -186,52 +185,6 @@ test('a real failure of the shared feed requests the recorder exactly once',asyn
   assert.equal(view.player.recovery.recorderOnce,true);
   assert.equal(view.player.video.muted,false);
   assert.equal(view.ctx.retryFromRecorder(view.player),false);
-});
-
-test('a failed recorder attempt does not pin later WebRTC offers to a stale playlist',async()=>{
-  const view=liveTile(false);
-  view.offers[0].fail('Video stalled');
-  await flushRetry(view);
-  assert.equal(view.player.ice.source,'recorder');
-  view.offers[1].fail('Recorder unavailable');
-  assert.equal(view.player.engine,'Native HLS');
-  view.advance(1200);
-  view.player.watch();
-  view.advance(10000);
-  view.player.watch();
-  view.advance(1200);
-  assert.equal(view.offers[2].p.ice.source,'tap');
-  assert.equal(view.player.video.muted,false);
-});
-
-async function flushRetry(view){
-  await new Promise(resolve=>setImmediate(resolve));
-  view.advance(80);
-}
-
-test('a new recording session bypasses the WebRTC cooldown once without dropping a working peer',async()=>{
-  const view=liveTile(false),ctx=view.ctx;
-  const start=ms=>{
-    ctx.cameras[0]={...ctx.cameras[0],diagnostics:{started_ms:ms}};
-    ctx.refreshFeeds();
-    view.advance(80);
-  };
-  start(100);
-  view.offers[0].fail('Video stalled');
-  await flushRetry(view);
-  view.offers[1].fail('Recorder unavailable');
-  const hls=view.player;
-  for(let n=0;n<5;n++)ctx.deferRTC(hls);
-  start(100);
-  assert.equal(view.player,hls);
-  start(200);
-  assert.equal(view.player.delivery,'rtc');
-  assert.equal(view.player.video.muted,false);
-  assert.equal(view.player.ice.source,'tap');
-  view.frame(1);
-  start(300);
-  assert.equal(view.offers.length,3);
-  assert.equal(view.player,view.offers[2].p);
 });
 
 test('a short pause keeps the peer, a confirmed decoder stall restores audio and measures the entire gap',async()=>{

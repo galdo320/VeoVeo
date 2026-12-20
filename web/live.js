@@ -293,21 +293,9 @@ function refreshFeeds() {
     if(!c||!tile)continue;
     $('.rec',tile).innerHTML=liveBadge(c);
     const before=p.c.live;
-    const recovered=c.recording&&(!p.c.recording||
-      (c.diagnostics?.started_ms>0&&c.diagnostics.started_ms!==p.c.diagnostics?.started_ms));
     p.c=c;
     const quality=chooseLive(c,tile.classList.contains('large'));
     if(p.lease&&!p.ready&&!p.error)continue;
-    if(recovered&&quality==='main'&&!document.hidden&&!tile.dataset.wallHls&&rtcEligible(p)){
-      // An outage can outlast several retries. A newly verified writer
-      // gets one immediate chance instead of waiting out the old cooldown.
-      rtcBackoff.delete(c.id);
-      p.recovery.rtcTries=p.recovery.tapDelay=p.probeAfter=0;
-      if(p.error||(!p.ready&&p.delivery!=='rtc')){
-        replaceFeed(p,quality,p.recovery);
-        continue;
-      }
-    }
     const mode=liveMode(c),auto=mode==='auto';
     const stable=performance.now()-(p.playedAt||p.started)>45000&&performance.now()>=p.recovery.holdUntil;
     const downshift=auto&&quality==='sub'&&p.quality!=='sub';
@@ -479,9 +467,6 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
         });
         return;
       }
-      // This offer exhausted the one-shot playlist fallback. Future
-      // attempts should try the shared low-latency feed first again.
-      delete recovery.recorderOnce;
       deferRTC(p);
       return replaceFeed(p,quality,recovery);
     }

@@ -38,7 +38,7 @@ When a browser requests a compatible H.264 main stream, a shared FFmpeg publishe
 
 The recorder copies H.264 packets into an isolated, bounded FFmpeg output before HLS segmentation. A worker drains that output independently of the viewer. A new publisher starts on a keyframe over a private Unix socket in the shared live volume. Slow readers get disconnected. The microphone track follows the camera audio setting. The web worker only runs an Opus publisher while viewers need it.
 
-If the socket is missing, a direct RTSP reader may open a second camera connection on a healthy recorder. While the recorder reports a reconnect, WebRTC avoids an extra connection to the camera and gives the writer priority. If a WebRTC publisher fails, a separate publisher can read recent, completed segments from the recorder. This adds delay. The viewer can still recover through HLS. A foreground tab can rejoin WebRTC after the browser suspends its session.
+If the socket is missing, a direct RTSP reader may open a second camera connection. If a WebRTC publisher fails, a separate publisher can read recent, completed segments from the recorder. This adds delay. The viewer can still recover through HLS. A foreground tab can rejoin WebRTC after the browser suspends its session.
 
 The current pool allows up to nine simultaneous camera publishers and 32 viewer sessions across them. These are software limits. Real capacity depends on camera session limits, network throughput, decoding and available memory. A separate HLS path handles fallback and other profiles. Video compatibility depends on the browser and codec. H.264 is the recommended starting point.
 
