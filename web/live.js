@@ -741,6 +741,10 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
         // Compare two video reports during this pause, with one renewal.
         p.sampledFrame=lastFrame;
         p.sampleRTC?.();
+      }else if(p.ice?.source==='tap'&&frameAge>=2750&&p.undecodedSince>lastFrame&&
+               p.recheckedFrame!==lastFrame){
+        p.recheckedFrame=lastFrame;
+        p.sampleRTC?.();
       }
     }
     const playlist=p.c.playlists?.[p.delivery||quality];
@@ -753,7 +757,11 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     const waitingForIDR=p.ready&&p.delivery==='rtc'&&p.ice?.source==='tap'&&
       p.undecodedSince>lastFrame&&['connected','completed'].includes(p.ice.state);
     const idle=p.decoderIdleAt>lastFrame;
-    const rtcGrace=waitingForIDR?3500:!idle?2500:p.ice?.state==='disconnected'?1500:2250;
+    // A second incomplete IDR can hold a two-second GOP for four
+    // seconds. Only extend on fresh video traffic during that second GOP.
+    // Keep the deadline relative to the last presented frame.
+    const secondIDR=p.undecodedThrough>=lastFrame+2750;
+    const rtcGrace=waitingForIDR?(secondIDR?4750:3500):!idle?2500:p.ice?.state==='disconnected'?1500:2250;
     if(waitingForIDR&&frameAge>=1750&&frameAge<=rtcGrace&&!p.cancelProbe&&
         stamp>=(p.probeAfter||0)&&!tile.dataset.wallHls&&wantsRTC(p)){
       p.probeAfter=stamp+4000;

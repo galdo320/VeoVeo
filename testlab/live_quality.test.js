@@ -390,6 +390,40 @@ test('continued packets cannot indefinitely postpone recorder recovery or force 
   assert.equal(view.player.video.muted,false);
 });
 
+test('two damaged keyframes keep the original tap only with fresh video traffic and a fixed deadline',async()=>{
+  for(const recovers of [true,false]){
+    const view=liveTile(false),p=view.player;
+    const candidate=stalledTap(view);
+    let closes=0,checks=0;
+    candidate.p.closePeer=()=>closes++;
+    p.sampleRTC=()=>{
+      checks++;
+      p.undecodedSince=view.ctx.performance.now()-1000;
+      p.undecodedThrough=view.ctx.performance.now();
+    };
+    for(let i=0;i<12;i++){
+      view.advance(250);
+      p.watch();
+      assert.equal(p.error,undefined);
+      if(recovers&&i===9)view.frame(2);
+    }
+    assert.equal(checks,1);
+    view.advance(250);
+    p.watch();
+    await flushRetry(view);
+    assert.equal(closes,1);
+    if(recovers){
+      assert.equal(view.player,p);
+      assert.equal(view.offers.length,2);
+    }else{
+      assert.equal(view.player.ice.source,'recorder');
+      assert.equal(view.offers.length,3);
+    }
+    assert.equal(view.player.quality,'main');
+    assert.equal(view.player.video.muted,false);
+  }
+});
+
 test('resuming the page cancels a pending decoder and ignores the old packet interval',async()=>{
   const view=liveTile(false),p=view.player;
   stalledTap(view);

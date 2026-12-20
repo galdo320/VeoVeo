@@ -43,6 +43,10 @@ To measure delay, point a test camera at a running millisecond clock and photogr
 
 Confirm that the selected profile has an audio track and audio is enabled for the camera. Tap the speaker to allow playback in the browser. Skipping between clips keeps sound on for the same camera. Muting the tile keeps it silent across jumps. If your browser blocks playback after a jump or after the device wakes up, tap **Tap to restore sound** on that tile. Test a saved clip to separate a camera issue from a live playback issue. WebRTC converts supported source audio to Opus. HLS compatibility depends on the track and browser.
 
+## Consecutive damaged keyframes
+
+A viewer may have to wait about four seconds for a usable picture if two successive keyframes are damaged on a stream with two-second spacing. When WebRTC is connected and another sample confirms incoming video without decoding progress, the player allows up to 4.75 seconds from the last displayed frame before falling back. It can resume earlier on the original or the parallel decoder. This limit applies to the wait before fallback. Reconnecting can take additional time. The player cannot restore missing video or repair saved footage.
+
 ## Compare the camera with the recorder
 
 1. On the local network, sign in as the administrator. Check that the main H.264 stream is recording over RTSP/TCP and the camera can accept one extra connection.
@@ -52,7 +56,7 @@ Confirm that the selected profile has an audio track and audio is enabled for th
 
 ## Recording gaps or a full drive
 
-Open **Camera options → Diagnostics → Check recording**. Compare the most recent gap with the last reconnect time. A missing audio track can delay video writes. Version 0.9.5 limits how long the recorder buffers other packets while waiting for audio. Check the camera's own stream and network if video still stops arriving. VeoVeo cannot reconstruct frames lost at the source.
+Open **Camera options → Diagnostics → Check recording**. Compare the most recent gap with the last reconnect time. A missing audio track can delay video writes. Version 0.9.6 limits how long the recorder buffers other packets while waiting for audio. Check the camera's own stream and network if video still stops arriving. VeoVeo cannot reconstruct frames lost at the source.
 
 While a writer is recovering, the viewer can temporarily lose its direct camera option. The recorder gets the available connection first. Under **Settings → Local AI**, check whether Gemma is paused for recording or is waiting for memory. A new description requires a qualifying event and 6 GiB available to the recorder. Use **Events → With description** to see saved results.
 

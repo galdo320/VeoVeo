@@ -1,5 +1,9 @@
 # VeoVeo preview validation
 
+## 0.9.6 Recovery across two keyframes
+
+Run `node --test testlab/*.test.js` and repeat the 0.9.5 checks. Replay a 20 fps source with two consecutive damaged IDRs two seconds apart in both WebKit and Chromium. Measure time between displayed pictures, player replacements and the return of audio. Compare with a single damaged IDR, an intact feed and a complete loss of packets. Only renewed evidence of incoming video without decoder progress can extend the wait into a second interval. A stalled peer must still fall back after the bounded wait.
+
 ## 0.9.5 RTSP comparison, live recovery and people
 
 Run the checks below for 0.9.4 as well as `python3 -B -m unittest testlab.test_live_tap`. During a four-camera run, compare a stable H.264 source with its recorder feed for a minute. Verify matching slices in the shared interval, continuous recording, active audio and no reconnection. Check different sample offsets, a truncated slice, reordered or insufficient data, a busy reader and interruption on writer restart.

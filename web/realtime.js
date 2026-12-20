@@ -301,8 +301,10 @@ function openPeer(p,play,fail){
           // displayed frame or a tab suspension cannot establish a stall.
           if(stamp>lastVideoSample&&ice.video.packetsReceived>p.videoPackets&&
              (ice.video.framesDecoded!=null&&p.decodedFrames!=null?
-               ice.video.framesDecoded===p.decodedFrames:ice.video.fps===0))
+               ice.video.framesDecoded===p.decodedFrames:ice.video.fps===0)){
             p.undecodedSince=lastVideoSample;
+            p.undecodedThrough=stamp;
+          }
           p.decoderIdleAt=ice.video.fps===0?stamp:null;
           lastVideoSample=stamp;
           p.videoPackets=ice.video.packetsReceived;
