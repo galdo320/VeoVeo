@@ -10,7 +10,7 @@ function welcome() {
     ${addCam()}${demo?'':'<a href="?demo" class="link">'+t('Explore the demo','Explorar la demo')+'</a>'}</div>`;
 }
 function eventRow(ev,archive=false) {
-  const [kind,sym]=kinds()[ev.kind],locked=isLocked(ev);
+  const [kind,sym]=aiEventTitle(ev),locked=isLocked(ev);
   const img=thumb(ev), date=recorderLabel(ev.start_ms,{dateStyle:'medium',timeStyle:'medium'});
   if(archive){
     const duration=Math.max(0,Math.round(ev.dur));
@@ -24,6 +24,7 @@ function eventRow(ev,archive=false) {
         <span class="eventKind">${icon(sym,15)}${kind}</span>
         <span class="eventText">
           <strong>${name}</strong>
+          ${aiCaption(ev)}
           <span class="when"><small>${timeOf(ev.start_ms,true)}</small></span>
         </span>
       </button>
@@ -37,6 +38,7 @@ function eventRow(ev,archive=false) {
         ${locked?`<span class="activityLock">${icon('lock',12)}</span>`:''}
       </span>
       <span class="eventText"><strong>${icon(sym,15)}${kind}</strong>
+        ${aiCaption(ev)}
         <small>${camName(cam(ev.cam))}</small></span>
       <span class="when"><time>${timeOf(ev.start_ms)}</time><small>${ago(ev.start_ms)}</small></span>
     </button>
@@ -87,7 +89,7 @@ function renderActivity() {
   const previousTop=$('.eventList',el)?.scrollTop||0;
   const filtered=ui.activityFilter!=='all';
   const signature=JSON.stringify([lang,ui.activityFilter,recorderZone(),timeFormat(),
-    events.map(ev=>[ev.id,ev.cam,ev.kind,ev.start_ms,ev.thumb,isLocked(ev),ago(ev.start_ms)])]);
+    events.map(ev=>[ev.id,ev.cam,ev.kind,ev.ai,ev.start_ms,ev.thumb,isLocked(ev),ago(ev.start_ms)])]);
   if(el.eventSignature===signature)return;
   const {opened,restore}=eventViewState(el);
   const groups=[...eventGroups(events,true)].slice(0,12);
@@ -105,6 +107,9 @@ function renderActivity() {
 function eventsView() {
   const types=[['all',t('All events','Todos los eventos')],['locked',t('Protected','Protegidos')]];
   if(demo)types.push(...Object.entries(kinds()).map(([id,[label]])=>[id,label]));
+  else types.push(['person',t('People','Personas')],['vehicle',t('Vehicles','Vehículos')],
+    ['animal',t('Animals','Animales')],['match',t('Possible matches','Posibles coincidencias')],
+    ['described',t('With description','Con descripción')]);
   const exportLabel=t('Export clip','Exportar clip');
   const layout=pref('archive-layout')==='list'?'list':'grid';
   const choice=pref('archive-grouped');
@@ -187,7 +192,7 @@ function renderEventList() {
   const today=dateOf(now()),grouped=$('.archiveGrouping').getAttribute('aria-pressed')==='true';
   // Keep focus, image loads and scroll position intact on unchanged background polls.
   const signature=JSON.stringify([today,grouped,recorderZone(),state.settings?.time_format,
-    events.map(ev=>[ev.id,ev.cam,ev.kind,ev.start_ms,ev.dur,ev.thumb,isLocked(ev)])]);
+    events.map(ev=>[ev.id,ev.cam,ev.kind,ev.ai,ev.start_ms,ev.dur,ev.thumb,isLocked(ev)])]);
   if(archive.eventSignature===signature)return;
   const {opened,restore}=eventViewState(archive);
   const days=new Map(),groups=new Map();
@@ -227,13 +232,14 @@ function eventDetail(ev) {
   if(!ev)return;
   openedEvent=ev;
   const locked=isLocked(ev), c=cam(ev.cam);
-  const [kind,sym]=kinds()[ev.kind];
+  const [kind,sym]=aiEventTitle(ev);
   const href=clip(c.id,ev.start_ms,Math.min(900000,(ev.dur+5)*1000));
   const expiry=locked?recorderLabel(ev.protected_until_ms):'';
   popup(camName(c),`<div class="row spread detailLine ${ev.kind}"><strong>${icon(sym)}${kind}</strong>
     <span>${dayLabel(ev.start_ms)} · ${timeOf(ev.start_ms,true)} · ${Math.round(ev.dur)} s</span></div>
     <div class="preview">${demo?`<img src="${thumb(ev)}" alt="">`:`<video controls autoplay muted playsinline src="${href}" poster="${thumb(ev)}"></video>`}</div>
     <div class="hint" id="clipHint">${demo?t('Sample image · Simulated event','Imagen de muestra · Evento simulado'):''}</div>
+    ${demo?'':'<div id="aiDetail">'+aiEventDetail(ev)+'</div>'}
     <div class="hint">${locked?t('Protected until ','Protegido hasta ')+expiry:t('Protect available footage against automatic cleanup for 60 days.','Protege el video disponible de la limpieza automática por 60 días.')}</div>
     <div class="actions">
       ${pill('hold',locked?t('Unlock','Desbloquear'):t('Protect 60 days','Proteger 60 días'),locked?'lock-open':'lock')}

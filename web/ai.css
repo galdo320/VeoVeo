@@ -1,0 +1,59 @@
+/* A separate analysis panel keeps model changes out of the recording controls. */
+#localAI { gap: 12px; overflow-wrap: anywhere }
+#localAI p, #localAI small { font-size: 13px; line-height: 1.45 }
+#localAI .updateBanner small { font-variant-numeric: tabular-nums; margin: 4px 0 0 }
+#localAI .updateBanner strong { font-size: 17px }
+#localAI .row { gap: 14px; min-height: 44px }
+#localAI label.row { cursor: pointer; font-size: 14px; font-weight: 570 }
+#localAI label.row small { display: block; font-weight: 410; margin-top: 4px }
+#localAI label.row:has(:disabled) { cursor: default }
+#localAI input:disabled { opacity: .48; cursor: default }
+#localAI .btn, #localAI .link { min-height: 44px; height: auto; white-space: normal; padding-block: 8px }
+#localAI .aiGroup { border: 1px solid var(--line); padding: 15px; border-radius: 15px }
+#localAI .aiAsset { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px; margin-top: 9px; color: var(--low); font-size: 12px }
+#localAI .aiAsset.aiReady { color: var(--green) }
+#localAI .aiAsset span::before { content: ''; display: inline-block; width: 6px; height: 6px;
+  margin: 0 7px 2px 0; border-radius: 100%; background: currentColor }
+#localAI .aiAsset button { color: var(--blue) }
+#localAI .aiFeedback:not(:empty), #aiAccess { padding: 10px 13px; background: var(--soft);
+  border-radius: 12px; font-size: 13px }
+#localAI .aiFeedback.error:not(:empty) { background: color-mix(in srgb,var(--danger) 10%,transparent) }
+#aiPeople .row, #aiEnrollment { border-top: 1px solid var(--line); margin-top: 10px }
+#aiPeople .row+.row { margin-top: 0 }
+#aiPeople .icon { width: 44px; height: 44px; color: var(--danger) }
+#aiEnrollment summary { display: flex; gap: 6px; align-items: center; color: var(--blue); cursor: pointer;
+  font-size: 13px; font-weight: 560; min-height: 44px }
+#aiEnrollment summary::-webkit-details-marker { display: none }
+#aiEnrollment[open] summary svg { transform: rotate(45deg) }
+#aiEnroll { gap: 10px; padding-top: 6px }
+#aiEnroll input[type=file] { padding: 8px; height: auto; white-space: normal }
+#aiEnroll input::file-selector-button { cursor: pointer; color: var(--blue); font: inherit;
+  background: var(--soft); padding: 6px 10px; border: none; border-radius: 7px }
+#aiEnroll .row { font-weight: 450; font-size: 13px }
+
+#aiAlert { pointer-events: none; position: fixed; z-index: 27; top: max(16px,env(safe-area-inset-top));
+  left: 50%; transform: translateX(-50%); padding: 12px 18px; border: 1px solid var(--edge);
+  background: var(--glass); color: var(--text); box-shadow: var(--shadow); max-width: 90vw;
+  width: max-content; border-radius: 14px; font-size: 14px; font-weight: 570; overflow-wrap: anywhere }
+.event .eventText small.aiCaption { display: block; color: var(--blue); text-overflow: ellipsis;
+  white-space: nowrap; overflow: hidden; font-size: 12px; min-width: 0 }
+.archive .eventText { grid-template-columns: minmax(0,1fr) }
+.archive[data-view=list] .eventText .aiCaption { grid-column: 1; grid-row: 2 }
+.archive[data-view=list] .eventText:has(.aiCaption) { row-gap: 2px }
+.archive .eventKind { max-width: calc(100% - 20px) }
+.aiResult { display: grid; gap: 7px; background: var(--field); border-radius: 13px;
+  padding: 13px 15px; margin-top: 12px; overflow-wrap: anywhere }
+.aiResult p { color: var(--text); font-size: 14px }
+.aiResult strong { font-size: 14px }
+.aiResult small { color: var(--low); font-size: 12px }
+.aiTags { display: flex; flex-wrap: wrap; gap: 6px }
+.aiTags:empty { display: none }
+.aiTags span { background: var(--soft); color: var(--blue); font-size: 12px;
+  font-weight: 560; padding: 3px 9px; border-radius: 16px }
+@media(max-width: 600px) {
+  #localAI .aiGroup { padding: 12px }
+  #localAI .row { gap: 9px }
+  #localAI .aiAsset button { width: 100% }
+  .archive .eventText small.aiCaption { font-size: 11px }
+}

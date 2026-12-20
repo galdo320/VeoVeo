@@ -89,7 +89,7 @@ function seedDemo() {
     ({entrance:'person',drive:'vehicle',patio:'pet',side:'motion'})[id],
     start_ms:base-minutes[i]*60000-(9*i%50)*1000,dur:8+(i*13)%35,thumb:true,
     protected_until_ms:i===3?base+59*day:0}));
-  state = {cameras,version:'0.8.20',storage:{
+  state = {cameras,version:'0.9.0',storage:{
     available:true,total:55.8*1024*GiB,free:43.2*1024*GiB,recordings:10.9*1024*GiB,other:1.7*1024*GiB,
     per_day:243*GiB,oldest_ms:base-45*day,root:'/recordings'},
     settings:{retention_mode:'free',retention_days:30,retention_free_gb:500,root:'/recordings',roots:['/recordings']},
@@ -98,7 +98,8 @@ function seedDemo() {
 async function api(path, data, method = data ? 'POST' : 'GET') {
   if (demo) throw Error('Demo');
   const abort=new AbortController();
-  const deadline=setTimeout(()=>abort.abort(),path.startsWith('cameras/')&&!path.endsWith('/preview')||path==='cameras'?100000:15000);
+  const cameraRequest=path.startsWith('cameras/')&&!path.endsWith('/preview')||path==='cameras';
+  const deadline=setTimeout(()=>abort.abort(),cameraRequest?100000:path==='ai'&&data?.action==='enroll'?45000:15000);
   let response,result;
   try {
     response = await fetch('/api/'+path,{method,cache:'no-store',signal:abort.signal,mode:'same-origin',
@@ -108,6 +109,8 @@ async function api(path, data, method = data ? 'POST' : 'GET') {
       authenticated=false;
       state=null;
       events=[];
+      openedEvent=null;
+      clearAIAlert();
       if(modal.open) modal.close();
       if(path==='state'){
         const flags=await response.json().catch(()=>({}));
@@ -280,6 +283,7 @@ async function refresh(full=false) {
   const [start,end]=archive && ui.eventDay ? recorderDay(ui.eventDay) : [0,0];
   const locked=archive && ui.typeFilter==='locked';
   const query=new URLSearchParams({limit:archive?500:60,cam:filter,...(start?{start,end}:{}),...(locked?{protected:1}:{})});
+  if(archive&&!demo&&!['all','locked'].includes(ui.typeFilter))query.set('label',ui.typeFilter);
   const signature=()=>JSON.stringify(cams().map(c=>ui.page==='storage'?[c.id,c.name]:ui.page==='live'?
     [c.id,c.name,c.audio,c.streams,c.motion.zones]:[c.id,c.name,c.status,c.recording,c.audio,c.live]));
   const old=signature();
@@ -303,7 +307,7 @@ async function refresh(full=false) {
       state=fresh;
       recoveryAvailable=fresh.recovery_available===true;
       if(!recoveryAvailable||fresh.recovery_saved)$('#recoveryReminder')?.remove();
-      if(activity)events=activity.map(e=>({...e,kind:'motion'}));
+      if(activity)events=activity.map(classifyEvent);
       else if(!$('#grid'))events=[];
     }
     needsSetup=false;
@@ -338,7 +342,9 @@ async function refresh(full=false) {
           return;
         }
         if(request!==requestId||!authenticated||ui.page!=='live')return;
-        events=activity.map(e=>({...e,kind:'motion'}));
+        const previous=events;
+        events=activity.map(classifyEvent);
+        if(!rebuild&&ui.seek===null&&!modal.open)showAIAlert(previous);
       }
       renderActivity();
       const latest=events[0];
@@ -350,6 +356,7 @@ async function refresh(full=false) {
         }
       }
     }
+    if(!demo&&modal.open&&$('#aiDetail'))refreshAIDetail();
   } catch(err) {
     if(request!==requestId)return;
     if(!authenticated) {
@@ -375,6 +382,7 @@ function render() {
   ({live:liveView,events:eventsView,cameras:camerasView,storage:storageView})[ui.page]();
 }
 function navigate(page) {
+  clearAIAlert();
   if(modal.open) modal.close();
   ui.page=page;
   ui.playing=false;

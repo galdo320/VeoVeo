@@ -28,6 +28,8 @@ class ReleaseGate(unittest.TestCase):
         self.scan = self.replace('check_assets')
         self.execute = self.replace('_run')
         self.execute.side_effect = self.simulate
+        self.runtime = next(name for name in self.names if 'GemmaRuntime-' in name and name.endswith('.gz'))
+        self.replace('GEMMA_RUNTIME', ('',len(self.runtime),sha256(self.runtime.encode()).hexdigest()))
         self.replace('PIN', sha256(self.pem.encode()).hexdigest())
         self.head = self.target = b'c' * 40
         self.oid = self.remote = b'd' * 40
@@ -85,7 +87,7 @@ class ReleaseGate(unittest.TestCase):
         release.review(self.assets, self.notes)
         self.history.assert_called_once_with('HEAD')
         self.assertEqual(self.github, [])
-        self.assertEqual(len(self.names), 18)
+        self.assertEqual(len(self.names), 20)
         self.assertEqual(self.verifications, [self.app, self.spk])
         scanned = self.scan.call_args.args[0]
         self.assertEqual([p.name for p in scanned], [release.NOTES, *self.names])
@@ -105,6 +107,12 @@ class ReleaseGate(unittest.TestCase):
             with self.assertRaises(release.Blocked):
                 release.review(self.assets, self.notes, publish=True)
         self.assertFalse(any(cmd[1] == 'release' for cmd in self.github))
+
+    def test_mismatched_optional_runner_even_with_consistent_checksums(self):
+        (self.assets/self.runtime).write_bytes(b'X'*len(self.runtime))
+        self.update_checksums()
+        with self.assertRaisesRegex(release.Blocked,'Gemma'):
+            release.review(self.assets,self.notes)
 
     def test_extra_missing_and_linked_inputs(self):
         extra = self.assets / '.extra'

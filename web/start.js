@@ -10,7 +10,7 @@ function settings() {
     ${demo?timeFormatPicker():transportSetting()}
     <label class="row spread">${t('Show exclusion zones','Mostrar zonas de exclusión')}<input type="checkbox" id="zones" ${ui.zones?'checked':''}></label>
     ${demo?`<label class="row spread">${t('Show sample detections','Mostrar detecciones de ejemplo')}<input type="checkbox" id="boxes" ${ui.boxes?'checked':''}></label>
-    <p>${t('Demo uses still images and simulated times, activity and system data. Language and appearance stay on this device. Demo data resets on reload. The recorder detects motion only.','La demo usa fotos, horas, actividad y datos del sistema simulados. El idioma y el aspecto se guardan en este dispositivo. Los datos de muestra se reinician al recargar. El grabador solo detecta movimiento.')}</p>
+    <p>${t('Demo images, detections, times and system data are simulated. Language and appearance stay on this device. Demo data resets on reload.','Las imágenes, detecciones, horas y datos del sistema de la demo son simulados. El idioma y el aspecto se guardan en este dispositivo. Los datos de muestra se reinician al recargar.')}</p>
     ${pill('reset',t('Reset demo','Reiniciar demo'),'refresh-cw')}
     ${location.protocol==='file:'?'':pill('exit',t('Exit demo','Salir de la demo'),'log-out')}`:
     `<div class="row spread">VeoVeo ${esc(state.version)} · ${cams().filter(c=>c.recording).length}/${cams().length} ${t('recording','grabando')}</div>
@@ -96,6 +96,7 @@ async function dispatch(el) {
     }
     case 'settings':case 'demo':return settings();
     case 'preferences':return openPreferences();
+    case 'localAI':return openLocalAI();
     case 'remoteAccess':return openRemoteAccess();
     case 'recoveryFile':return openRecoveryDownload();
     case 'skipRecovery':return skipRecovery();

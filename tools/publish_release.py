@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
+from nvr.ai_assets import _RUNNER as GEMMA_RUNTIME
 from nvr.release_feed import asset_names
 from tools import release, synology_spk
 from tools.privacy_archives import MAX_CONTAINER
@@ -43,7 +44,7 @@ def inventory():
     ]
     for platform in ('Mac', 'Windows', 'Synology'):
         files.append(f'VeoVeo-{platform}-{version}.zip')
-    for component in ('TSVerify', 'Tailscale'):
+    for component in ('TSVerify', 'Tailscale', 'GemmaRuntime'):
         files.extend([f'VeoVeo-{component}-{version}-linux-amd64.gz', f'VeoVeo-{component}-Notices.txt'])
     return sorted(files), app, spk, pem
 
@@ -85,6 +86,9 @@ def _integrity(stage, hashes, app, spk, pem):
         raise Blocked('Release checksums do not match.')
     if hashes[pem] != PIN:
         raise Blocked('Unexpected public signing key.')
+    runtime = f'VeoVeo-GemmaRuntime-{release.VERSION}-linux-amd64.gz'
+    if hashes.get(runtime) != GEMMA_RUNTIME[2] or (stage/runtime).stat().st_size != GEMMA_RUNTIME[1]:
+        raise Blocked('Gemma runtime does not match the verified downloader.')
     for payload in (app, spk):
         if (stage / (payload + '.sig')).stat().st_size != 384:
             raise Blocked('Invalid signature size.')
@@ -149,7 +153,7 @@ class _Parser(argparse.ArgumentParser):
 
 def main(argv=None):
     cli = _Parser(prog='publish_release.py', description=__doc__, allow_abbrev=False)
-    cli.add_argument('--assets', type=Path, required=True, help='Folder containing only the 18 final assets')
+    cli.add_argument('--assets', type=Path, required=True, help='Folder containing only the 20 final assets')
     cli.add_argument('--notes', type=Path, required=True, help='Public release notes outside the assets folder')
     cli.add_argument('--publish', action='store_true', help='Create a prerelease for the matching pushed tag')
     try:

@@ -1,0 +1,77 @@
+# Local AI in VeoVeo 0.9.0
+
+Local AI helps you find a moment to review. **All features start off.** Start with object detection to find people, vehicles and animals. Add descriptions or face matching only if you need them. You can record, watch and play back video with all three off.
+
+## Check the recorder first
+
+The models run on the recorder's CPU. Your phone or browser only displays results. Hardware requirements apply to the Linux environment running VeoVeo, including the resources available to Docker. The [Synology SPK](SYNOLOGY-PACKAGE.md) supports x86-64 only.
+
+| Feature | Recorder requirements | Approximate download |
+| --- | --- | --- |
+| Object detection and optional face matching | Linux x86-64 or ARM64. Analysis pauses below 1 GiB of available memory. | 103 MB on x86-64 or 78 MB on ARM64 |
+| Event descriptions | Linux x86-64 with SSE4.2. A new caption needs at least 6 GiB of available memory. | 3.91 GB extra |
+
+**Available memory** is what remains after the operating system, containers and other services take their share. A recorder with 6 GiB installed may never have enough free for a caption. The captioning program uses a single CPU thread and needs no GPU. Older CPUs can take minutes to describe an event.
+
+Allow room for the downloads on the volume containing the recorder configuration. VeoVeo checks for an additional 2 GiB of free space before each file and respects the configured recording reserve when it applies to that same volume. Keep extra space for incoming video.
+
+## Turn on detection
+
+1. Confirm that recording works. In **Live view**, use each camera's **… → Diagnostics → Check recording**. Play a recent minute and listen for audio if enabled.
+2. Under **… → Camera settings**, enable **Motion detection** for the cameras you want analyzed. The AI settings apply to all enabled cameras with motion detection.
+3. Sign in as the administrator on the recorder's local network. Open **Settings → Local AI → Download vision models**. Wait for **Ready**, then turn on **Object detection**. The recorder needs internet access to download the files. No terminal, separate AI server or restart is required.
+4. Let a new motion event finish. Open **Events** and filter by **People**, **Vehicles** or **Animals**. Open a clip to see all its labels. Check the video itself before acting on a result.
+
+The vehicle labels cover cars, trucks, buses, bicycles and motorcycles. Animal labels include cats, dogs, birds, horses, sheep, cows and bears. The detector has no dedicated parcel label. Movement can still appear as **Motion** if the detector found nothing or skipped a sample.
+
+**Alerts on this device** shows brief notices for recent detections and possible matches while the live dashboard is visible. This preference belongs to the current browser. Closing the dashboard stops these notices. The recorder can keep analyzing events in the background.
+
+## Add descriptions
+
+Choose **Settings → Local AI → Download Gemma**. Wait for **Ready** and turn on **Event descriptions**. Keep object detection enabled. Use the **With description** filter in **Events**.
+
+Gemma 4 E2B receives one image from a labeled event, prioritizing people, and produces a short Spanish caption. A caption may suggest a delivery. It cannot confirm that a package arrived or establish someone's occupation or intentions. It may miss details or invent them. Labels can appear before the caption.
+
+## Register or remove a person
+
+Face matching works independently of Gemma. **Get the person's consent before registering them.** Anyone who can see the relevant events may see their name. Use a short display name that the person is comfortable sharing.
+
+1. Keep **Object detection** on. Enable **Face matching** and select **Register a person**.
+2. Enter a name of up to 40 characters and choose a clear, well-lit, front-facing photo of that person alone. Use JPEG, PNG or WebP up to 12 MB.
+3. Confirm consent for that person and photo. Select **Save person**. You can register up to 32 people.
+4. Filter **Events** by **Possible matches**. VeoVeo compares faces in person detections against the registered list and requires a match in at least two distinct snapshots. Poor lighting, distance and similar faces can cause missed or incorrect matches. Review the clip to check the result.
+5. To withdraw a registration, select the trash icon next to the name and confirm. This removes the template and related matches from the current event index. Recordings, motion thumbnails, descriptions and existing backups remain.
+
+The browser resizes and re-encodes the photo before sending it to the local recorder. VeoVeo saves the name and a numerical face template in an encrypted registry. It does not keep the enrollment photo or create entries for unknown faces. Treat that registry, the recorder's key, event history and backups as private. Switching matching off keeps existing registrations.
+
+## What happens during recording
+
+The low-priority analysis process reuses snapshots from the motion service, up to 12 different images per event. These are typically 640 pixels wide at one image per second. Analysis opens no additional camera stream and leaves the selected video resolution and audio settings unchanged. A 1520p recording can contain much more detail than the snapshot the model sees.
+
+Motion exclusion zones affect what triggers an event. They do not obscure parts of a snapshot. Once motion triggers an event, analysis can see the full image. Earlier recordings are never scanned retroactively.
+
+VeoVeo pauses analysis across cameras when CPU use exceeds 80% or available memory falls below 1 GiB. It also pauses if any enabled recording camera lacks a valid health report or last wrote video more than six seconds ago. A brief CPU spike suspends a caption and lets it resume within its time limit. A recording or memory problem cancels it, clears pending work and triggers automatic rechecks. Some events will have no labels. These safeguards reduce competition for resources and cannot guarantee uninterrupted recording on every device.
+
+Gemma processes one event at a time, with at most four waiting. It skips queued requests older than two minutes and stops a running request after five minutes. The recorder can continue detecting objects while a description is pending.
+
+## Check a problem
+
+| What you see | What to check |
+| --- | --- |
+| **Waiting for activity** | Check motion detection, the minimum motion duration, cooldown and exclusion zones. Trigger new motion after turning AI on. |
+| **Paused to prioritize recording** | Check each recording camera in **Diagnostics**, then check processor load and available memory. The analysis process retries automatically. |
+| **Download or verification failed** | Check free space and outbound HTTPS to the download services below. Retry from **Local AI**. |
+| **Unavailable on this recorder** | Check the operating system and processor architecture of the recorder container. |
+| Labels appear but descriptions are missing | Check **Event descriptions** and the available memory. Busy recorders can skip or time out a caption. |
+| Recording or viewing slows down | Turn off **Event descriptions** first. If needed, turn off **Object detection** to stop all AI analysis. Check recent recordings from each camera again. |
+
+**Images analyzed** counts snapshots during the current analysis session. It can reset when you change settings. For a four-camera check, verify the resolution and incoming audio for each feed, then play back the same interval on all four cameras. A detection count alone cannot verify recording continuity.
+
+## Download sources and storage
+
+The recorder downloads only requested components and verifies their sizes and SHA-256 digests. Inference runs locally. The download requests contain no camera frames, names or face templates. Download services receive ordinary network requests, including the source IP address.
+
+- **Vision** uses [YOLOX-Nano, YuNet and SFace](../nvr/ai_vision.py) from GitHub and [OpenCV 4.13.0.92](../nvr/ai_assets.py) from Python's package hosting service. The face models ship with the vision download. Using them requires turning on face matching.
+- **Descriptions** use [Gemma 4 E2B Q4_0 and its Q8_0 vision projector](../nvr/ai_gemma.py) from Hugging Face. VeoVeo fetches the [llama.cpp b9430 runtime](https://github.com/galdo320/VeoVeo/releases/download/v0.9.0/VeoVeo-GemmaRuntime-0.9.0-linux-amd64.gz) from GitHub. [Runtime notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.0/VeoVeo-GemmaRuntime-Notices.txt) list the upstream software.
+
+The recorder keeps the models and encrypted face registry in its configuration volume under `local-ai`. The event database stores labels, match IDs and descriptions. Deleting an event removes its analysis from the live database. See [application updates and rollback](UPDATES.md#optional-local-ai-components) for what happens to this data when versions change.

@@ -1,0 +1,211 @@
+"""Offline AI panel and timeline. All API calls intercepted, synthetic pixels only."""
+from base64 import b64decode
+from io import BytesIO
+import os
+from pathlib import Path
+from time import time
+from urllib.parse import parse_qs, urlsplit
+
+from PIL import Image
+from playwright.sync_api import expect, sync_playwright
+
+WEB = Path(__file__).resolve().parents[1] / 'web'
+ORIGIN = 'http://ai.invalid'
+
+
+def main():
+    touch = os.getenv('VEOVEO_TEST_WEBKIT') == '1'
+    with sync_playwright() as pw:
+        browser = pw.webkit.launch() if touch else pw.chromium.launch()
+        page = browser.new_page(is_mobile=touch, has_touch=touch, viewport=dict(width=390, height=844))
+        page.set_default_timeout(8000)
+        errors, actions, labels = [], [], []
+        page.on('pageerror', lambda err: errors.append(str(err)))
+        page.on('dialog', lambda dialog: dialog.accept())
+        now = int(time()*1000)
+        me = dict(user='fixture', admin=True)
+        cam = dict(id='cam', name='Camera', status='offline', recording=False, live={}, motion=dict(zones=[]))
+        state = dict(now=now, version='0.9.0', cameras=[cam], health=dict(ok=True, system={}),
+                     storage=dict(available=False), settings=dict(timezone='UTC'))
+        data = dict(enabled=False, faces=False, gemma=False, local=True, status='off', people=[],
+                    analyzed=0, last_ms=0, vision_status='missing', gemma_status='missing')
+        events = [dict(id=1, cam='cam', start_ms=now-25_000, dur=12, thumb=False)]
+        alias = 'Fixture <i>person</i>'
+
+        def route(r):
+            req = r.request
+            url = urlsplit(req.url)
+            if url.scheme == 'blob' and url.path.startswith(ORIGIN+'/'):
+                return r.continue_()
+            if url.netloc != 'ai.invalid':
+                errors.append('unexpected origin')
+                return r.abort()
+            if req.method != 'GET':
+                assert req.method == 'POST' and url.path == '/api/ai' and data['local']
+                body = req.post_data_json
+                action = body.pop('action')
+                actions.append(action)
+                if action == 'download':
+                    data[body['component']+'_status'] = 'downloading'
+                elif action == 'settings':
+                    assert set(body) == {'enabled', 'gemma', 'faces'} and all(type(v) is bool for v in body.values())
+                    data.update(body, status='running' if body['enabled'] else 'off')
+                elif action == 'enroll':
+                    assert set(body) == {'image', 'name', 'consent'} and body['consent'] is True
+                    payload = b64decode(body['image'], validate=True)
+                    assert len(payload) <= 640*1024 and b'fixture-tag' not in payload
+                    with Image.open(BytesIO(payload)) as picture:
+                        assert picture.format == 'JPEG' and max(picture.size) == 1024
+                    if actions.count('enroll') == 1:
+                        return r.fulfill(status=400, json=dict(code='many_faces', error='fixture'))
+                    assert alias == body['name']
+                    data['people'] = [dict(id='p1', name=alias)]
+                elif action == 'forget':
+                    assert body == dict(id='p1')
+                    data['people'].clear()
+                    events[0]['ai']['people'].clear()
+                else:
+                    errors.append('unexpected action')
+                return r.fulfill(json=data)
+            if url.path == '/api/ai':
+                return r.fulfill(json=data)
+            if url.path == '/api/state':
+                return r.fulfill(json=state)
+            if url.path == '/api/events':
+                labels.append(parse_qs(url.query).get('label', [''])[0])
+                return r.fulfill(json=events)
+            if url.path == '/api/timeline':
+                return r.fulfill(json=dict(segments=[], events=[]))
+            if url.path == '/api/clip.mp4':
+                return r.fulfill(status=404)
+            if url.path == '/api/me':
+                return r.fulfill(json=me)
+            path = WEB / (url.path.lstrip('/') or 'index.html')
+            if path.is_file():
+                return r.fulfill(path=path)
+            errors.append('unexpected path '+url.path)
+            return r.abort()
+
+        page.route('**/*', route)
+
+        def tap(selector):
+            button = page.locator(selector)
+            button.tap() if touch else button.click()
+
+        def fits(selector):
+            for width in (320, 390, 768, 1440):
+                page.set_viewport_size(dict(width=width, height=800))
+                assert page.locator(selector).evaluate('el=>el.scrollWidth <= el.clientWidth+2'), (selector, width)
+            page.set_viewport_size(dict(width=390, height=844))
+
+        def settings():
+            tap('header [data-do=settings]')
+            tap('[data-do=localAI]')
+            expect(page.locator('#localAI .updateBanner small')).not_to_be_empty()
+
+        close = '#modal [data-do=close]'
+        vision = '[data-part=vision] button'
+        enabled = page.locator('[name=enabled]')
+        page.goto(ORIGIN)
+        expect(page.locator('#activity')).to_contain_text('Motion')
+        settings()
+        fits('#modal')
+        expect(enabled).to_be_disabled()
+        assert not actions
+        tap(vision)
+        expect(page.locator('[data-part=vision]')).to_contain_text('Downloading')
+        data.update(vision_status='ready')
+        expect(enabled).to_be_enabled()
+        assert not enabled.is_checked()
+        tap('[name=enabled]')
+        expect(page.locator('[name=faces]')).to_be_enabled()
+        tap('[data-part=gemma] button')
+        expect(page.locator('[data-part=gemma]')).to_contain_text('Downloading')
+        data.update(gemma_status='ready', analyzed=7, last_ms=now)
+        expect(page.locator('[name=gemma]')).to_be_enabled()
+        expect(page.locator('.updateBanner')).to_contain_text('7')
+        tap('[name=gemma]')
+        expect(page.locator('[name=faces]')).to_be_enabled()
+        tap('[name=faces]')
+        tap('#aiEnrollment summary')
+        page.fill('[name=alias]', alias)
+        file = BytesIO()
+        image = Image.new('RGB', (1280, 640))
+        exif = Image.Exif()
+        exif[270] = 'fixture-tag'
+        image.save(file, format='JPEG', exif=exif)
+        photo = dict(name='fixture.jpg', mimeType='image/jpeg', buffer=file.getvalue())
+        assert b'fixture-tag' in photo['buffer']
+        page.set_input_files('[name=photo]', photo)
+        tap('[name=consent]')
+        page.fill('[name=alias]', 'New fixture')
+        expect(page.locator('[name=consent]')).not_to_be_checked()
+        page.fill('[name=alias]', alias)
+        tap('[name=consent]')
+        page.set_input_files('[name=photo]', dict(photo, name='fresh.jpg'))
+        expect(page.locator('[name=consent]')).not_to_be_checked()
+        tap('#aiEnroll button')
+        assert 'enroll' not in actions
+        tap('[name=consent]')
+        tap('#aiEnroll button')
+        expect(page.locator('.aiFeedback')).to_contain_text('one person')
+        expect(page.locator('[name=alias]')).to_have_value(alias)
+        tap('#aiEnroll button')
+        expect(page.locator('#aiPeople')).to_contain_text(alias)
+        assert not page.locator('#aiPeople i').count()
+        assert alias not in page.evaluate('JSON.stringify(localStorage)')
+        tap('[name=alerts]')
+        tap(close)
+        # A late event annotation should update even if the clip id has not changed.
+        events[0]['ai'] = dict(labels=['person','truck','invalid'], people=[alias])
+        page.evaluate('refresh()')
+        expect(page.locator('#aiAlert')).to_contain_text('Possible match')
+        expect(page.locator('#activity')).to_contain_text(alias)
+        tap('#activity [data-do="event:1"]')
+        expect(page.locator('#aiDetail')).to_contain_text('Truck')
+        assert 'invalid' not in page.locator('#aiDetail').inner_text()
+        video = page.locator('#modal video').element_handle()
+        events[0]['ai']['description'] = 'Fixture <b>example</b>'
+        page.evaluate('refresh()')
+        expect(page.locator('#aiDetail')).to_contain_text('<b>example</b>')
+        assert video.evaluate('el=>el.isConnected')
+        tap(close)
+        tap('.viewAll')
+        expect(page.locator('.archive')).to_contain_text(alias)
+        for label in ['person','vehicle','animal','match','described']:
+            with page.expect_response(lambda res: 'label='+label in res.url):
+                page.select_option('#typeFilter', label)
+            assert label in labels
+        for view in ['list', 'grid']:
+            tap('[data-archive-mode='+view+']')
+            fits('.archive')
+        tap('header [data-do=settings]')
+        page.select_option('#lang','es')
+        tap('[data-do=localAI]')
+        tap('#aiEnrollment summary')
+        fits('#modal')
+        expect(page.locator('#localAI')).to_contain_text('Reconocimiento facial')
+        tap('[data-forget]')
+        expect(page.locator('#aiPeople')).to_be_empty()
+        expect(page.locator('.archive')).not_to_contain_text(alias)
+        tap('[name=enabled]')
+        expect(enabled).not_to_be_checked()
+        tap(close)
+        data.update(local=False, gemma_status='unsupported')
+        settings()
+        expect(enabled).to_be_disabled()
+        expect(page.locator('#aiAccess')).to_contain_text('red local')
+        expect(page.locator('[data-part=gemma]')).to_contain_text('No disponible')
+        tap(close)
+        me.update(admin=False)
+        tap('header [data-do=settings]')
+        expect(page.locator('[data-do=localAI]')).to_have_count(0)
+        assert actions == ['download','settings','download','settings','settings','enroll','enroll','forget','settings']
+        assert not data['faces'] and not data['gemma'] and not errors, errors
+        print('PASS · optional models, consent, resize, metadata, local-only edits, activity, filters, clip, '
+              'deletion, EN/ES, 320–1440 px ·', 'WebKit touch' if touch else 'Chromium')
+        browser.close()
+
+
+if __name__ == '__main__':
+    main()

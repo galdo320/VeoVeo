@@ -2,7 +2,7 @@
 
 ## Update the VeoVeo application
 
-These steps apply to compatible 0.8 installations, including the [Synology SPK](SYNOLOGY-PACKAGE.md). Leave the installed DSM package in place. The dashboard updates the application separately from the DSM package build number.
+These steps apply to compatible 0.8 and 0.9 installations, including the [Synology SPK](SYNOLOGY-PACKAGE.md). Leave the installed DSM package in place. The dashboard updates the application separately from the DSM package build number.
 
 1. Sign in as the administrator. Open **Settings → Updates → Check for updates**. The preview kits are already linked to the official publisher.
 2. Review the version. Allow a brief pause in recording while services restart. Choose **Install** and confirm **Install now** when you are ready.
@@ -10,7 +10,17 @@ These steps apply to compatible 0.8 installations, including the [Synology SPK](
 
 The panel never asks for a DSM or GitHub password. Compatible updates require outbound HTTPS from the updater to GitHub. They require neither an SSH session nor a manual package upload. The administrator confirms each application update. The [optional Tailscale component](#optional-tailscale-component) has its own automatic updates.
 
-The 0.8 preview uses runtime **2**. Application updates cover the dashboard and compatible worker code. The base image, updater, supervisor, Docker configuration and media services belong to the installation kit. A new runtime requires a new kit. See [the 0.7 migration procedure](MIGRATION.md).
+The 0.8 and 0.9 previews use runtime **2**. Application updates cover the dashboard and compatible worker code. The base image, updater, supervisor, Docker configuration and media services belong to the installation kit. A new runtime requires a new kit. See [the 0.7 migration procedure](MIGRATION.md).
+
+## Optional local AI components
+
+Updating to **0.9.0** leaves local AI off. The application update restarts the services once. You can then download models and change AI settings without restarting the recorder. First confirm that your cameras are recording as expected.
+
+On the local network, use **Settings → Local AI → Download vision models**. When the files are ready, switch on **Object detection**. Face matching and Gemma descriptions each need a separate opt-in. See [Local AI](LOCAL-AI.md) for memory, disk space, consent and compatibility.
+
+The signed app pins specific versions, sizes and SHA-256 digests. The recorder verifies requested downloads before use. AI components follow those pins and have no independent automatic update channel. If a later application changes the required files, check **Local AI** for download status.
+
+Turning off detection stops new analysis. It keeps downloaded files, registered people and existing event results. To remove a person, use the delete button in **Local AI**. A rollback to 0.8 hides the AI controls and leaves that data on disk. The updater's database snapshots can include event results and match IDs. Keep the separate encrypted face registry and any backups private.
 
 ## Update notices
 
@@ -65,18 +75,25 @@ The second command is for a publisher with an external RSA signing key. A fork m
 
 | File | Purpose |
 | --- | --- |
-| `VeoVeo-App-0.8.20.zip` | Application code for the dashboard updater |
-| `VeoVeo-App-0.8.20.zip.sig` | Detached signature over the exact ZIP bytes |
-| `VeoVeo-App-0.8.20.pub.pem` | Public verification key |
+| `VeoVeo-App-0.9.0.zip` | Application code for the dashboard updater |
+| `VeoVeo-App-0.9.0.zip.sig` | Detached signature over the exact ZIP bytes |
+| `VeoVeo-App-0.9.0.pub.pem` | Public verification key |
 
 The separate platform ZIPs are first-install kits. The app signature covers the app ZIP only. Compare the kit's SHA-256 digest with the release checksums to catch damaged or incomplete downloads.
 
-For remote access, include `VeoVeo-Tailscale-0.8.20-linux-amd64.gz`, `VeoVeo-Tailscale-Notices.txt`, `VeoVeo-TSVerify-0.8.20-linux-amd64.gz` and `VeoVeo-TSVerify-Notices.txt` with the application release. The [build script](../remote/build.sh) produces the compressed Linux component. Confirm that the archive, executable and verifier SHA-256 digests match the values pinned by the app before signing the app ZIP. Users do not need to install these files manually.
+For remote access, include `VeoVeo-Tailscale-0.9.0-linux-amd64.gz`, `VeoVeo-Tailscale-Notices.txt`, `VeoVeo-TSVerify-0.9.0-linux-amd64.gz` and `VeoVeo-TSVerify-Notices.txt` with the application release. The [build script](../remote/build.sh) produces the compressed Linux component. Confirm that the archive, executable and verifier SHA-256 digests match the values pinned by the app before signing the app ZIP. Users do not need to install these files manually.
+
+Include both optional captioning assets in the 0.9.0 release. Verify the compressed and extracted executable digests against [the app pins](../nvr/ai_assets.py). The model weights download separately from upstream sources.
+
+| File | Purpose |
+| --- | --- |
+| `VeoVeo-GemmaRuntime-0.9.0-linux-amd64.gz` | CPU-only Linux x86-64 captioning executable |
+| `VeoVeo-GemmaRuntime-Notices.txt` | Runtime sources, dependencies and license notices |
 
 ## Privacy and publication
 
 1. [Install both Git hooks](../CONTRIBUTING.md#before-your-first-commit) in each full clone. Run the tests. Build from the same commit that will be tagged. The kit, app and DSM builders inspect their output before handing it off. The application ZIP is checked before signing.
-2. Put only the [18 expected assets](../tools/publish_release.py) in `outputs/assets`. Include the detached app and SPK signatures, public key, installers, demo, setup and verification pages, source bundle, remote components, notices and both checksum files. Use lowercase SHA-256, two spaces, the filename and a newline per entry. Sort `SHA256SUMS.txt` by filename and exclude the file itself. Put release notes separately in `outputs/notes.md`.
+2. Put only the [20 expected assets](../tools/publish_release.py) in `outputs/assets`. Include the detached app and SPK signatures, public key, installers, demo, setup and verification pages, source bundle, remote components, captioning runtime, notices and both checksum files. Use lowercase SHA-256, two spaces, the filename and a newline per entry. Sort `SHA256SUMS.txt` by filename and exclude the file itself. Put release notes separately in `outputs/notes.md`.
 3. Run the first command below for an offline review. It checks the commit history, copies the final files into a private temporary directory, verifies the exact inventory, checksums, trusted key and signatures, and inspects the notes and package contents.
 4. Push the matching numeric version tag through the hook. Wait for **Verify VeoVeo** to pass. From the same clean checkout, run the second command with an authenticated GitHub CLI. It repeats the review, verifies the local and remote tag objects and requires a successful GitHub privacy job for this commit. It publishes only the checked copies as a new preview.
 

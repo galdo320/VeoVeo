@@ -1,0 +1,194 @@
+"""Isolated recorder DB, anonymous templates and simulated overloads."""
+from collections import Counter
+import gzip
+import hashlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from nvr import ai, ai_assets as assets, ai_worker as worker, api, common as C
+from testlab import test_api
+
+
+class LocalAnalysis(unittest.TestCase):
+    def setUp(self):
+        test_api.APIContract.setUp(self)
+        self.handler.headers = {'Host':'localhost', 'Origin':'http://localhost',
+                                'Content-Type':'application/json'}
+        self.db = C.db()
+        self.db.execute("INSERT INTO cameras(id,name) VALUES('cam','Camera')")
+        self.service = ai.Service()
+        for p in (patch.object(api.first_run,'administrator',return_value='admin'),
+                  patch.object(assets,'status',return_value='ready'),
+                  patch.object(ai,'service',self.service)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(self.service.stop)
+
+    def event(self, start=100):
+        return self.db.execute("INSERT INTO events(cam,start_ms,end_ms) VALUES('cam',?,?)",
+                               (start,start+1000)).lastrowid, 'cam', start
+
+    def events(self, label=''):
+        return self.handler.api_get('/api/events', {'label':[label]})[1]
+
+    def test_opt_in_and_request_boundaries(self):
+        self.assertFalse(any(ai.settings().values()))
+        change = dict(action='settings', enabled=True, faces=True, gemma=False)
+        with patch.object(self.service,'start') as start:
+            self.assertEqual(self.handler.local_ai({**change,'enabled':1})[0],400)
+            with patch.object(assets,'status',return_value='missing'):
+                self.assertEqual(self.handler.local_ai(change)[0],400)
+            for headers in ({'X-VeoVeo-Remote':'1'}, {'Origin':'https://else.invalid'},
+                            {'Sec-Fetch-Site':'cross-site'}, {'Content-Type':'text/plain'}):
+                with patch.dict(self.handler.headers,headers):
+                    self.assertEqual(self.handler.local_ai(change)[0],403)
+            start.assert_not_called()
+            self.assertEqual(self.handler.local_ai(change)[0],200)
+            start.assert_called_once()
+            self.assertEqual(ai.settings(),dict(enabled=True,faces=True,gemma=False))
+            self.handler.session = lambda: {'user':'viewer'}
+            self.assertEqual(self.handler.local_ai()[0],403)
+
+    def test_launch_owner_outlives_request(self):
+        C.set_setting('ai_enabled',1)
+        running = threading.Event()
+        launched = []
+        proc = Mock()
+        proc.stdout = io.BytesIO(b'')
+        proc.wait.side_effect = lambda: running.wait(2)
+        proc.poll.return_value = 0
+        def start(*args, **kwargs):
+            launched.append(threading.current_thread())
+            return proc
+        with patch.object(ai,'launch',side_effect=start):
+            def launch():
+                try:
+                    self.service.start()
+                finally:
+                    C.close_db()
+            request = threading.Thread(target=launch)
+            request.start()
+            request.join(2)
+            self.assertFalse(request.is_alive())
+            self.assertTrue(launched[0].is_alive())
+            running.set()
+            launched[0].join(2)
+            self.assertEqual(self.service.progress['status'],'error')
+
+    def test_reference_consent_encryption_and_forgetting(self):
+        data = dict(action='enroll',name='Sample',image='unused')
+        C.set_setting('ai_faces',1)
+        with patch.object(ai,'enroll_image',return_value=[1.]+127*[0.]) as model:
+            self.assertEqual(self.handler.local_ai(data)[1]['code'],'consent')
+            model.assert_not_called()
+            result = self.handler.local_ai({**data,'consent':True})[1]
+            self.assertNotIn('vector',json.dumps(result))
+            key = result['people'][0]['id']
+            self.assertNotIn(b'Sample',(assets.root()/'people.bin').read_bytes())
+            self.assertFalse(self.service.status(False)['people'])
+            self.assertEqual(self.handler.local_ai({**data,'name':'Another','consent':True})[1]['code'],'duplicate')
+        worker.Event(labels={'person'},votes=Counter({key:1})).store(self.event())
+        self.assertFalse(self.events('match'))
+        worker.Event(labels={'person','dog'},votes=Counter({key:2})).store(self.event(200))
+        self.assertEqual(len(self.events('person')),2)
+        self.assertEqual(self.events('match')[0]['ai']['people'],['Sample'])
+        self.assertEqual(len(self.events('animal')),1)
+        self.assertEqual(self.handler.local_ai(dict(action='forget',id=key))[0],200)
+        self.assertEqual(ai.people(),{})
+        self.assertFalse(self.events('match'))
+        self.assertEqual(len(self.events()),2)
+        self.db.execute('DELETE FROM events')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM event_ai').fetchone()[0],0)
+
+    def test_single_event_two_distinct_frames_and_overload(self):
+        detector = Mock()
+        detector.detect.return_value=[{'label':'person'},{'label':'bus'},{'label':'unknown'}]
+        detector.recognize.return_value=[{'id':'a'},{'id':'a'}]
+        obj = worker.Analysis(detector)
+        obj.since, obj.templates = 1, {'a':[1.]}
+        path = Path(C.LIVE_DIR)/'live'/'cam'
+        path.mkdir(parents=True)
+        marker = path/'ai-motion'
+        snapshot = path/'snapshot.jpg'
+        marker.write_text('100')
+        snapshot.write_bytes(b'frame1')
+        with patch.object(worker.record_health,'read',return_value={'valid':True,'last_write_ms':C.now_ms()}) as health:
+            self.assertEqual(obj.step(time.time()),'running')
+            obj.step(time.time())
+            self.assertEqual(obj.pending['cam',100].votes,{'a':1})
+            snapshot.write_bytes(b'frame2')
+            obj.step(time.time())
+            self.assertEqual(obj.pending['cam',100].keyframes(), [b'frame1'])
+            self.event()
+            marker.unlink()
+            obj.step(time.time())
+            self.assertEqual(self.events('vehicle')[0]['ai']['labels'],['bus','person'])
+            self.assertEqual(len(self.events('match')),1)
+            obj.jobs.append((time.time(),(1,'cam',100),[b'x']))
+            health.return_value={'valid':False}
+            self.assertEqual(obj.step(time.time()),'paused')
+            self.assertTrue(obj.interrupt.is_set())
+            self.assertFalse(obj.jobs)
+            health.return_value={'valid':True,'last_write_ms':C.now_ms()}
+            health.return_value['last_write_ms'] -= 7000
+            self.assertEqual(obj.step(time.time()),'paused')
+            health.return_value['last_write_ms'] = C.now_ms()
+            with patch.object(worker,'reserve',return_value=1024):
+                self.assertEqual(obj.step(time.time()),'paused')
+            obj.step(time.time())
+            self.assertFalse(obj.interrupt.is_set())
+            self.assertEqual(detector.detect.call_count,2)
+
+    def test_caption_budget_stale_events_and_errors(self):
+        obj = worker.Analysis(Mock(),'models','runner')
+        key = self.event()
+        worker.Event(labels={'car'}).store(key)
+        obj.jobs.append((1,key,[b'x']))
+        with patch.object(worker,'reserve',return_value=5<<30):
+            obj.dispatch(5)
+            self.assertIsNone(obj.task)
+        obj.dispatch(500)
+        self.assertFalse(obj.jobs)
+        with patch('nvr.ai_gemma.describe',side_effect=RuntimeError()):
+            task = threading.Thread(target=obj.caption,args=(key,[b"x"]))
+            task.start()
+            task.join(2)
+        self.assertTrue(obj.caption_error)
+        self.assertEqual(len(self.events('vehicle')),1)
+        self.db.execute('DELETE FROM events')
+        self.assertEqual(self.event(500)[0],key[0])
+        worker.Event(labels={'bus'}).store((key[0],'cam',500))
+        with patch('nvr.ai_gemma.describe',return_value='old'):
+            task = threading.Thread(target=obj.caption,args=(key,[b"x"]))
+            task.start()
+            task.join(2)
+        self.assertFalse(self.events('described'))
+
+    def test_only_pinned_downloads(self):
+        d = Path(C.DATA_DIR)
+        data = gzip.compress(b'test')
+        spec = ('https://github.com/sample',len(data),hashlib.sha256(data).hexdigest())
+        file = d/'runtime.gz'
+        file.write_bytes(data)
+        self.assertTrue(assets.valid(file,spec,full=True))
+        file.write_bytes(b'X'*len(data))
+        self.assertFalse(assets.valid(file,spec,full=True))
+        with self.assertRaises(ValueError):
+            assets.fetch(file,('http://github.com/file',*spec[1:]))
+        for url in ('https://else.invalid','http://github.com/file','https://github.com.else.invalid'):
+            with self.assertRaises(ValueError):
+                assets._Redirect().redirect_request(None,None,302,'',{},url)
+        with patch.object(assets,'files',return_value={'runtime.gz':spec}),patch.object(assets,'root',return_value=d):
+            with tempfile.TemporaryDirectory() as work:
+                with self.assertRaises(ValueError):
+                    assets.prepare('gemma',work)
+                file.write_bytes(data)
+                with self.assertRaisesRegex(ValueError,'invalid binary'):
+                    assets.prepare('gemma',work)
+                self.assertFalse((Path(work)/'llama-mtmd-cli').stat().st_mode & 0o111)

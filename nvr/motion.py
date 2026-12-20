@@ -175,6 +175,7 @@ class MotionWorker(threading.Thread):
         return buf if len(buf) == n else None
 
     def detect_loop(self, retry_sub_at=0):
+        self.analysis_marker()
         size = W * H
         bg = None
         mask, mask_key = None, None
@@ -243,6 +244,7 @@ class MotionWorker(threading.Thread):
                     in_event = True
                     event_start = int((cand_since) * 1000)
                     self.save_thumb(event_start)
+                    self.analysis_marker(event_start)
             else:
                 cand_since = None if not in_event else cand_since
                 if in_event and now - last_motion > END_GAP:
@@ -269,12 +271,26 @@ class MotionWorker(threading.Thread):
         except OSError:
             self.pending_thumb = None
 
+    def analysis_marker(self, start_ms=None):
+        # A tiny signal in the live volume. Never wait for inference or copy video.
+        path = os.path.join(C.LIVE_DIR, 'live', self.cam_id, 'ai-motion')
+        try:
+            if start_ms is None:
+                os.unlink(path)
+            else:
+                with open(path, 'w') as f:
+                    f.write(str(start_ms))
+        except OSError:
+            pass
+
     def close_event(self, cam, start_ms, end_ms, peak):
         if end_ms - start_ms < 500:
+            self.analysis_marker()
             return
         thumb = getattr(self, 'pending_thumb', None)
         C.db().execute('INSERT INTO events(cam, start_ms, end_ms, peak, thumb) VALUES (?,?,?,?,?)',
                        (self.cam_id, start_ms, end_ms, round(peak, 4), thumb))
+        self.analysis_marker()
         C.log(cam['name'], 'Motion · %.1f s' % ((end_ms - start_ms) / 1000),
               'changed area %.1f%%' % (peak * 100))
 

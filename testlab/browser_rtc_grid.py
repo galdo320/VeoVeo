@@ -54,7 +54,7 @@ def bridge(stack, root):
     return pub
 
 
-def lab(stack):
+def lab(stack, *, backdrop=None):
     root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='veoveo-grid-')))
     storage = root / 'recordings'
     storage.mkdir()
@@ -72,10 +72,21 @@ def lab(stack):
     sources = []
     for number, (cid, tone) in enumerate(TONES.items()):
         url = f'rtsp://{HOST}:{pub}/veo_{number:024x}'
+        video = ['-vf', 'pad=2688:1520:0:0']
+        if backdrop is not None:
+            # The AI lab adds a fixed public fixture and a moving region
+            # which starts and stops without interrupting the camera feed.
+            video = ['-protocol_whitelist', 'file', '-i', str(backdrop),
+                     '-filter_complex_threads', '1', '-filter_complex',
+                     '[0:v]pad=2688:1520:0:0[base];[2:v]scale=1520:1520[pic];'
+                     '[base][pic]overlay=x=(main_w-overlay_w)/2:y=0,'
+                     "drawbox=x=0:y=400:w=520:h=800:c=white:t=fill:"
+                     "enable='between(t,14,24)*lt(mod(t,1),0.5)'[scene]",
+                     '-map', '[scene]', '-map', '1:a']
         source = subprocess.Popen([C.FFMPEG, '-nostdin', '-v', 'error', '-re',
             '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=20',
             '-f', 'lavfi', '-i', f'sine=frequency={tone}:sample_rate=48000',
-            '-vf', 'pad=2688:1520:0:0', '-threads', '2', '-c:v', 'libx264',
+            *video, '-threads', '2', '-c:v', 'libx264',
             '-preset', 'ultrafast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p',
             '-g', '40', '-c:a', 'aac', '-b:a', '64k', '-muxdelay', '0.01',
             '-rtsp_transport', 'tcp', '-f', 'rtsp', url], start_new_session=True)

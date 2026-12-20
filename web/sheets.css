@@ -177,21 +177,21 @@
 .layoutEditor .link { white-space: normal; text-align: left }
 
 /* Release status and recorder diagnostics. Data rows remain legible at low contrast. */
-:is(#updates, #remoteAccess) .updateBanner {
+:is(#updates, #remoteAccess, #localAI) .updateBanner {
   --tone: var(--blue);
   background: color-mix(in srgb,var(--tone) 10%,transparent);
   border-radius: 16px;
   box-shadow: none;
 }
-:is(#updates, #remoteAccess) .updateBanner.success { --tone: var(--green) }
-:is(#updates, #remoteAccess) .updateBanner.problem { --tone: var(--danger) }
-:is(#updates, #remoteAccess) .updateBanner>span {
+:is(#updates, #remoteAccess, #localAI) .updateBanner.success { --tone: var(--green) }
+:is(#updates, #remoteAccess, #localAI) .updateBanner.problem { --tone: var(--danger) }
+:is(#updates, #remoteAccess, #localAI) .updateBanner>span {
   color: var(--tone);
   background: var(--panel);
   border-radius: 13px;
   box-shadow: 0 1px 4px #0001;
 }
-:is(#updates, #remoteAccess) .updateBanner small, #updates p { color: var(--low) }
+:is(#updates, #remoteAccess, #localAI) .updateBanner small, #updates p { color: var(--low) }
 #updates details, #updates .btn:not(.primary) { border-color: var(--line) }
 #updates summary { color: var(--text) }
 #updates .updateTrack { background: var(--field); font-size: 13px }

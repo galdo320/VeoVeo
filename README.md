@@ -10,7 +10,7 @@ Watch live, rewind to a motion event and save the clip you need. Your recordings
 
 ## Installation
 
-**[Download VeoVeo for Synology · 0.8.20 preview](https://github.com/galdo320/VeoVeo/releases/download/v0.8.20/VeoVeo-0.8.20-0023-x86_64.spk)**
+**[Download VeoVeo for Synology · 0.9.0 preview](https://github.com/galdo320/VeoVeo/releases/download/v0.9.0/VeoVeo-0.9.0-0024-x86_64.spk)**
 One `.spk` file for a new installation on an Intel or AMD **x86-64** NAS. Keep the file intact.
 
 **Already running VeoVeo 0.8?** Use **Settings → Updates → Check for updates → Install → Install now**. Keep your existing installation in place. Recording pauses briefly while the services restart. [Update and rollback guide](docs/UPDATES.md) · [Moving from 0.7](docs/MIGRATION.md)
@@ -19,8 +19,8 @@ One `.spk` file for a new installation on an Intel or AMD **x86-64** NAS. Keep t
 
 You need DSM **7.2.1-69057** or later, **Container Manager 20.10.23-1432** or later, space for recordings and a trusted private LAN. Reserve TCP 8099 and UDP 8189 on the NAS. This SPK supports x86-64 only.
 
-1. **Get ready.** Sign in to DSM as a local administrator. In **Package Center**, install or start **Container Manager**. To check the downloaded package, open the [offline verifier](https://github.com/galdo320/VeoVeo/releases/download/v0.8.20/Verify-VeoVeo.html) on your computer and select the SPK. Look for **Signature verified**.
-2. **Install one file.** In **Package Center → Manual Install**, select `VeoVeo-0.8.20-0023-x86_64.spk`. Review the third-party notice and choose a volume with space for your video.
+1. **Get ready.** Sign in to DSM as a local administrator. In **Package Center**, install or start **Container Manager**. To check the downloaded package, open the [offline verifier](https://github.com/galdo320/VeoVeo/releases/download/v0.9.0/Verify-VeoVeo.html) on your computer and select the SPK. Look for **Signature verified**.
+2. **Install one file.** In **Package Center → Manual Install**, select `VeoVeo-0.9.0-0024-x86_64.spk`. Review the third-party notice and choose a volume with space for your video.
 3. **Create your VeoVeo account.** Enter a username and a separate password of at least 12 characters. Confirm it. Leave **NAS IPv4 address** blank on a single private LAN. Keep **Run after installation** enabled and finish.
 4. **Open VeoVeo** from Package Center and sign in. Save your recovery file in **Settings**, then [add your first camera](#add-a-camera-and-verify-recording). Other devices on the same subnet can use the NAS address with port 8099.
 
@@ -45,8 +45,8 @@ Once connected, leave **Automatic updates** on under **Settings → Remote acces
 
 | Recorder | Download | Install first |
 | --- | --- | --- |
-| Mac | [VeoVeo-Mac-0.8.20.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.8.20/VeoVeo-Mac-0.8.20.zip) | [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) |
-| Windows | [VeoVeo-Windows-0.8.20.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.8.20/VeoVeo-Windows-0.8.20.zip) | [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/) |
+| Mac | [VeoVeo-Mac-0.9.0.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.9.0/VeoVeo-Mac-0.9.0.zip) | [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) |
+| Windows | [VeoVeo-Windows-0.9.0.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.9.0/VeoVeo-Windows-0.9.0.zip) | [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/) |
 
 The first desktop build needs internet access and can take several minutes. Only the computer that records your cameras needs the ZIP.
 
@@ -68,17 +68,34 @@ The first start of a new ZIP installation creates **setup/VeoVeo-Setup.txt** ins
 3. In **Live view**, check the resolution on the camera tile. Tap its speaker to listen. For automatic WebRTC recovery, keep **Settings → Live video on this device → Automatic · WebRTC first** selected.
 4. Once a recording file closes, open that camera's **… → Diagnostics → Check recording**. Play a recent minute with sound. Check the recorder clock and adjust the free-space reserve under **Storage**.
 
+### Find people, vehicles and animals with local AI
+
+**Optional and off by default.** Install VeoVeo as usual. You can start with object detection alone. The recorder runs the models locally and needs internet access to download them.
+
+1. On the local network, sign in as the VeoVeo administrator. In **Live view → … → Camera settings**, check **Motion detection** on each camera you want to use.
+2. Go to **Settings → Local AI → Download vision models**. Wait for **Ready**, then turn on **Object detection**. This uses up to 103 MB of downloads. Changing AI settings requires no recorder restart.
+3. After new motion ends, open **Events** and choose **People**, **Vehicles** or **Animals**. Open a clip to check the result. Existing recordings stay as they are.
+
+For optional Spanish descriptions, **Download Gemma** adds about 3.91 GB and requires a compatible x86-64 CPU and 6 GiB of available memory. **Face matching** is separate and requires consent from each person you register. [Setup, privacy, hardware requirements and limits](docs/LOCAL-AI.md)
+
 <details>
 <summary>Which other files are on the release page?</summary>
 
 - **VeoVeo-App** files are for the built-in updater. **SHA256SUMS.txt** lists checksums. The SPK signature and public key are also available for independent checks.
-- **VeoVeo-Tailscale** and **VeoVeo-TSVerify** files include the optional remote component, its update verifier and their dependency notices. VeoVeo downloads what it needs automatically. The separate `tsnet-stable-1` prerelease supplies updates to the recorder. For a first installation, download the SPK above. [Component notices](https://github.com/galdo320/VeoVeo/releases/download/v0.8.20/VeoVeo-Tailscale-Notices.txt) · [Verifier notices](https://github.com/galdo320/VeoVeo/releases/download/v0.8.20/VeoVeo-TSVerify-Notices.txt)
-- **VeoVeo-Synology-Setup.html** belongs to the optional manual [Synology ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.8.20/VeoVeo-Synology-0.8.20.zip).
-- The [Synology Sources archive](https://github.com/galdo320/VeoVeo/releases/download/v0.8.20/VeoVeo-Synology-Sources-0.8.20.tar) contains third-party sources and notices. GitHub's **Source code** links contain the VeoVeo project. These are optional developer downloads.
+- **VeoVeo-GemmaRuntime** is the optional program that generates descriptions. The dashboard handles downloads. The [runtime notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.0/VeoVeo-GemmaRuntime-Notices.txt) list its dependencies.
+- **VeoVeo-Tailscale** and **VeoVeo-TSVerify** files include the optional remote component, its update verifier and their dependency notices. VeoVeo downloads what it needs automatically. The separate `tsnet-stable-1` prerelease supplies updates to the recorder. For a first installation, download the SPK above. [Component notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.0/VeoVeo-Tailscale-Notices.txt) · [Verifier notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.0/VeoVeo-TSVerify-Notices.txt)
+- **VeoVeo-Synology-Setup.html** belongs to the optional manual [Synology ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.9.0/VeoVeo-Synology-0.9.0.zip).
+- The [Synology Sources archive](https://github.com/galdo320/VeoVeo/releases/download/v0.9.0/VeoVeo-Synology-Sources-0.9.0.tar) contains third-party sources and notices. GitHub's **Source code** links contain the VeoVeo project. These are optional developer downloads.
 
 </details>
 
-## What's new in 0.8.20
+## What's new in 0.9.0
+
+- **Local labels.** YOLOX-Nano checks a few snapshots from new motion events. Find detections in **Recent activity** and filter **Events** by category. The recorder keeps your chosen video resolution and audio settings.
+- **Optional descriptions and face matching.** Gemma 4 E2B can describe a scene in Spanish. With consent, you can register people and see possible matches. A description can suggest a delivery. Check the video before relying on a label, name or description.
+- **Recording takes priority.** The analysis process can pause or skip events when the recorder is busy. Turn on **Alerts on this device** for brief notices while **Live view** is open. [Local AI guide](docs/LOCAL-AI.md)
+
+### From 0.8.20
 
 - **Live recovery.** VeoVeo watches for stalled video frames and audio packets. It reconnects the affected camera and keeps your selected stream and audio focus. If it needs the recorder relay, it checks for moving video and a live audio track when configured before returning to the shared feed.
 - **Recording.** A camera clock reset or delayed disk check is less likely to cause an unnecessary restart. After a verified recording stops, the recorder retries promptly and backs off if the camera stays offline.
@@ -124,7 +141,7 @@ The first start of a new ZIP installation creates **setup/VeoVeo-Setup.txt** ins
 - **Synology installer.** One SPK includes the runtime, detects a single private LAN automatically and creates your account in the DSM wizard.
 - **Full screen.** Move the pointer or tap to reveal **Fit** and **Fill**. The selected option stays highlighted. **Fit** shows the entire frame and puts shared margins outside the grid. **Fill** covers the display and keeps the top-left timestamp visible, cropping the right or bottom edge when needed. Switching views preserves the live connections and leaves recordings unchanged. Press **Esc** or choose **Exit** to return.
 
-[Release notes](https://github.com/galdo320/VeoVeo/releases/tag/v0.8.20) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Roadmap](ROADMAP.md)
+[Release notes](https://github.com/galdo320/VeoVeo/releases/tag/v0.9.0) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Roadmap](ROADMAP.md)
 
 ## Explore VeoVeo
 
@@ -133,7 +150,7 @@ The first start of a new ZIP installation creates **setup/VeoVeo-Setup.txt** ins
   <img alt="VeoVeo live view with four sample cameras, recent activity and a recording timeline" src="docs/screenshots/live.jpg" width="100%">
 </picture>
 
-**Try it without cameras.** [Download the demo HTML file](https://github.com/galdo320/VeoVeo/releases/download/v0.8.20/VeoVeo-Demo.html) and open it in a browser. Switch layouts, scrub the timeline and change themes offline. The screenshots use sample pictures and simulated activity. The recorder detects motion today. Person, vehicle and pet labels in the demo illustrate [planned local detection](ROADMAP.md).
+**Try it without cameras.** [Download the demo HTML file](https://github.com/galdo320/VeoVeo/releases/download/v0.9.0/VeoVeo-Demo.html) and open it in a browser. Switch layouts, scrub the timeline and change themes offline. The screenshots and demo use sample pictures and simulated detections. Only an installed recorder can run [local AI](docs/LOCAL-AI.md).
 
 - **Reorder cameras** in **Live view** or **Cameras**. Drag a camera or use the arrows and select **Save order**. The grid, timeline, camera list and shortcuts follow your order in this browser.
 - **Review events** grouped by camera and hour. Expand a group to play or protect individual clips.

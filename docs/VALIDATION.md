@@ -1,5 +1,13 @@
 # VeoVeo preview validation
 
+## 0.9.0 Local AI and recorder continuity
+
+Run `python3 -B -m unittest testlab.test_ai testlab.test_ai_vision testlab.test_ai_gemma`. These tests use temporary databases and check permissions, registration, forgetting, duplicate frames, recording pressure, cancellation and file verification. Run `python3 -B -m testlab.browser_ai` to exercise the panel with simulated responses.
+
+For the [four-camera lab](../testlab/browser_ai_grid.py), use only the public fixture named there. Point `VEO_TEST_AI_VISION` and `VEO_TEST_AI_GEMMA` at the verified model directories and `VEO_TEST_MEDIAMTX` at MediaMTX. Put the local llama-mtmd-cli on PATH. Run `python3 -B -m testlab.browser_ai_grid` in Chromium, then repeat with `VEOVEO_TEST_WEBKIT=1`. The lab checks four simultaneous synthetic 2688 × 1520 H.264 feeds, separate audio tones, closed recording segments, motion, matches and descriptions. It does not measure accuracy on household cameras.
+
+On the recorder, check live audio packets, video dimensions, reconnect counts and recent indexed H.264 and AAC samples before and after enabling analysis. Allow time for a full new segment. Disable descriptions if recording progress slows. Check multi-camera playback independently. Keep footage, names, profiles, recordings and logs out of releases.
+
 ## 0.8.20 Recording and live recovery
 
 Use test cameras and a temporary recorder. Run `python3 -B -m unittest testlab.test_recorder_recovery testlab.test_realtime` and `node --test testlab/live_quality.test.js testlab/rtc_tracks.test.js`. These cover timestamp resets, slow disk checks, retry timing, loss of incoming audio packets and video stalls while WebRTC is still connected.

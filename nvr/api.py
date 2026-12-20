@@ -10,10 +10,10 @@ from contextlib import ExitStack
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
-from . import common as C, first_run, tailnet
+from . import common as C, first_run, tailnet, ai
 from . import protection, storage, onboarding, update_client, monitor, bookmarks, record_health, preview, realtime
 
-VERSION = '0.8.20'
+VERSION = '0.9.0'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
 _account_lock = threading.RLock()
@@ -652,6 +652,26 @@ class Handler(BaseHTTPRequestHandler):
 
     do_HEAD = do_GET
 
+    def local_ai(self, data=None):
+        if (self.session() or {}).get('user') != first_run.administrator():
+            return self.send_error_json(403, 'Administrator access required.')
+        local = not self.headers.get('X-VeoVeo-Remote')
+        host = self.headers.get('Host', '').lower()
+        try:
+            if data is None:
+                return self.send_json(ai.service.status(local))
+            if (not local or not host or self.headers.get('Origin', '').lower() not in
+                    ('http://' + host, 'https://' + host)
+                    or self.headers.get('Content-Type','').split(';')[0].strip().lower() != 'application/json'
+                    or self.headers.get('Sec-Fetch-Site', 'same-origin') not in ('same-origin','none')):
+                return self.send_json({'code':'local','error':'Use the local panel.'},403)
+            return self.send_json(ai.service.change(data))
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            code = str(exc)
+            if code not in ('no_face','many_faces','quality','duplicate','consent','busy','unavailable','invalid'):
+                code = 'unavailable' if isinstance(exc,(OSError,sqlite3.Error)) else 'invalid'
+            return self.send_json({'code':code,'error':'Cannot complete this local AI request.'},400)
+
     def remote_access(self, data=None):
         if (self.session() or {}).get('user') != first_run.administrator():
             return self.send_error_json(403, 'Administrator access required.')
@@ -760,6 +780,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(state)
         if path == '/api/tailscale':
             return self.remote_access()
+        if path == '/api/ai':
+            return self.local_ai()
         if path == '/api/updates':
             return self.updates()
         if path == '/api/me':
@@ -804,8 +826,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/events':
             cam, limit = one('cam'), min(500, int(one('limit', 100)))
             start, end = int(one('start', 0)), int(one('end', C.now_ms()))
-            sql = ('SELECT e.*, c.name, COALESCE(p.until_ms, 0) AS protected_until_ms '
+            sql = ('SELECT e.*, c.name, a.labels,a.matches,a.description, COALESCE(p.until_ms, 0) AS protected_until_ms '
                    'FROM events e JOIN cameras c ON c.id = e.cam '
+                   'LEFT JOIN event_ai a ON a.event_id=e.id '
                    'LEFT JOIN event_protection p ON p.event_id = e.id AND p.until_ms > ? '
                    'WHERE e.start_ms >= ? AND e.start_ms < ?')
             args = [C.now_ms(), start, end]
@@ -814,12 +837,10 @@ class Handler(BaseHTTPRequestHandler):
             if cam and cam != 'all':
                 sql += ' AND e.cam=?'
                 args.append(cam)
-            sql += ' ORDER BY e.start_ms DESC LIMIT ?'
+            sql += ai.label_filter(one('label','')) + ' ORDER BY e.start_ms DESC LIMIT ?'
             args.append(limit)
             rows = C.db().execute(sql, args).fetchall()
-            return self.send_json([{'id': r['id'], 'cam': r['cam'], 'camera': r['name'], 'start_ms': r['start_ms'],
-                                    'dur': round(max(0, (r['end_ms'] or r['start_ms']) - r['start_ms']) / 1000, 1),
-                                    'thumb': bool(r['thumb']), 'protected_until_ms': r['protected_until_ms']} for r in rows])
+            return self.send_json(ai.include_results(rows))
         if path == '/api/log':
             rows = C.db().execute('SELECT * FROM log ORDER BY id DESC LIMIT 120').fetchall()
             entries = []
@@ -1025,6 +1046,11 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch('[0-9]{1,4}', length) or not 0 < int(length) <= 256:
                 self.close_connection = True
                 return self.send_error_json(413, 'Invalid remote access request size.')
+        if path == '/api/ai':
+            length = self.headers.get('Content-Length', '')
+            if not re.fullmatch('[0-9]{1,6}', length) or not 0 < int(length) <= 900000:
+                self.close_connection = True
+                return self.send_error_json(413, 'Invalid local AI request size.')
         if path.endswith('/webrtc') and int(self.headers.get('Content-Length') or 0) > 65536:
             self.close_connection = True
             return self.send_error_json(413, 'Offer too large.')
@@ -1036,6 +1062,8 @@ class Handler(BaseHTTPRequestHandler):
     def _post(self, path, data):
         if path == '/api/tailscale':
             return self.remote_access(data)
+        if path == '/api/ai':
+            return self.local_ai(data)
         if path == '/api/updates':
             return self.updates(data)
         rtc = re.fullmatch(r'/api/cameras/([a-z0-9_-]{1,32})/webrtc', path)
@@ -1234,8 +1262,10 @@ def main():
     try:
         update_client.notices.start(VERSION)
         tailnet.node.resume()
+        ai.service.start()
         srv.serve_forever()
     finally:
+        ai.service.stop()
         update_client.notices.stop()
         tailnet.node.shutdown()
         realtime.shutdown()

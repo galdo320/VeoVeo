@@ -91,7 +91,7 @@ def close_db():
 
 
 def init_db():
-    from . import protection, storage
+    from . import ai, protection, storage
     if os.getenv('VEO_MIGRATE_COPY') == '1':
         from . import upgrade_data
         upgrade_data.migrate_copy(DATA_DIR)
@@ -99,6 +99,7 @@ def init_db():
     c.executescript(SCHEMA)
     c.executescript(protection.SCHEMA)
     c.executescript(storage.SCHEMA)
+    c.executescript(ai.SCHEMA)
     for k, v in DEFAULTS.items():
         c.execute('INSERT OR IGNORE INTO settings(k, v) VALUES (?, ?)', (k, v))
     return c
