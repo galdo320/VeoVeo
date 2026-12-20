@@ -1,5 +1,11 @@
 # VeoVeo preview validation
 
+## 0.9.7 Live timing and input comparison
+
+Run `python3 -B -m unittest testlab.test_realtime testlab.test_record_check` and `node --test testlab/monitor.test.js`. Feed the shared live publisher a sequence of unevenly timed H.264 frames with AAC, including a real interruption. Check frame count, packet spacing and audio drift. Repeat with the camera clock, a silent camera and the segmented relay. Only the arrival-clock tap should select the timing correction.
+
+Compare two H.264 streams with missing data inside one IDR slice and then at its end. Swap sides and repeat with unrelated or ambiguous slices. Confirm the test requests only video on the temporary session, reports the two RTP counters separately and closes both diagnostic readers when the recorder needs priority. Repeat the four-camera load, audio, local AI and recovery exercises below.
+
 ## 0.9.6 Recovery across two keyframes
 
 Run `node --test testlab/*.test.js` and repeat the 0.9.5 checks. Replay a 20 fps source with two consecutive damaged IDRs two seconds apart in both WebKit and Chromium. Measure time between displayed pictures, player replacements and the return of audio. Compare with a single damaged IDR, an intact feed and a complete loss of packets. Only renewed evidence of incoming video without decoder progress can extend the wait into a second interval. A stalled peer must still fall back after the bounded wait.

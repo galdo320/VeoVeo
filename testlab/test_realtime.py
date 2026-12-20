@@ -1,6 +1,8 @@
 """Media relay contract with no network access."""
 from concurrent.futures import ThreadPoolExecutor
+import json
 import select
+import shutil
 import subprocess
 import sys
 import threading
@@ -100,6 +102,64 @@ class RealtimeTests(unittest.TestCase):
                 self.assertEqual(c['source'],'recorder')
                 self.assertEqual(rt._pool['lab'].origin,'tap')
                 self.assertEqual(self.post(self.path,dict(viewer=a['viewer'],action='renew'))[0],200)
+
+    def test_only_live_arrival_clock_tap_corrects_av_jitter(self):
+        row = self.db.execute('SELECT * FROM cameras').fetchone()
+        with patch.object(rt, '_tap_input', return_value=['-i','unix:/local/feed.sock']):
+            normal = rt.Source(row, 'lab').command
+            record_health.publish('lab', {'active': True, 'arrival_clock': True})
+            live = rt.Source(row, 'lab').command
+            preview = rt.Source(row, 'lab', ['-i', 'index.m3u8']).command
+            self.db.execute('UPDATE cameras SET audio=0')
+            silent = rt.Source(self.db.execute('SELECT * FROM cameras').fetchone(), 'lab').command
+        for cmd in (normal, preview):
+            self.assertNotIn('setts', cmd[cmd.index('-bsf:v')+1])
+            self.assertNotIn('-af', cmd)
+        for cmd in (live, silent):
+            self.assertIn('setts', cmd[cmd.index('-bsf:v')+1])
+            self.assertEqual(cmd[cmd.index('-c:v')+1], 'copy')
+            self.assertNotIn('-re', cmd)
+        self.assertIn('libopus', live)
+        self.assertIn('-af', live)
+        self.assertIn('-an', silent)
+        self.assertNotIn('-af', silent)
+
+    @unittest.skipUnless(shutil.which(C.FFMPEG) and shutil.which(C.FFPROBE), 'FFmpeg required')
+    def test_tap_smooths_bursts_preserves_frames_and_real_gap(self):
+        def ts(args, data=None):
+            return subprocess.check_output([C.FFMPEG, '-nostdin', '-v', 'error', *args,
+                '-f', 'mpegts', '-pes_payload_size', '0', 'pipe:1'], input=data, timeout=15)
+
+        def packets(data, track):
+            raw = subprocess.check_output([C.FFPROBE, '-v', 'error', '-select_streams', track,
+                '-show_packets', '-show_entries', 'packet=pts_time', '-of', 'json', 'pipe:0'],
+                input=data, timeout=15)
+            return [float(p['pts_time']) for p in json.loads(raw)['packets']]
+
+        original = ts(['-f', 'lavfi', '-i', 'testsrc2=size=128x72:rate=20:duration=4',
+                       '-f', 'lavfi', '-i', 'sine=sample_rate=16000:duration=4',
+                       '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '20', '-c:a', 'aac'])
+        # Alternate nearly simultaneous packets with a long wait, then
+        # interrupt both clocks for half a second in the middle.
+        args = ['-i', 'pipe:0']
+        jitter = "setts=ts='TS+(mod(N,2)*0.049+gte(TS*TB,2)*0.5)/TB'"
+        source = ts(args + ['-c', 'copy', '-bsf:v', jitter, '-bsf:a', jitter], original)
+        cmd = rt._publish(args, 'lab', True, arrival_clock=True)
+        # Substitute a local TS muxer for the publisher's RTSP sink.
+        out = ts(cmd[cmd.index('-i'):cmd.index('-f')], source)
+
+        def deltas(times):
+            return [b - a for a, b in zip(times, times[1:])]
+
+        raw = packets(source, 'v')
+        video, audio = packets(out, 'v'), packets(out, 'a')
+        self.assertLess(min(deltas(raw)), .002)
+        self.assertEqual(len(video), len(raw))
+        self.assertEqual(sum(d > .45 for d in deltas(video)), 1)
+        self.assertTrue(all(.043 < d < .057 or d > .45 for d in deltas(video)))
+        self.assertGreater(len(audio), 190)
+        self.assertTrue(all(abs(d - .020) < .001 for d in deltas(audio)))
+        self.assertLess(abs(audio[-1] - video[-1]), .2)
 
     def writer(self, state, started_ago=0):
         now = C.now_ms()

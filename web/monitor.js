@@ -244,13 +244,22 @@ function inputReport(result){
     'Comparación no disponible. Usa el panel local de administración con una grabación H.264 activa.');
   if(!Number.isInteger(result.matches))return esc(title);
   const row=(label,value)=>'<div class="diagLine"><span>'+esc(label)+'</span><strong>'+esc(String(value))+'</strong></div>';
+  const extra=Number.isInteger(result.video_rtp_missing);
+  const detail=extra?
+    row(t('Missing RTP · video probe','RTP faltantes · prueba de video'),result.video_rtp_missing)+
+    row(t('Shorter IDR slices · probe','Partes IDR más cortas · prueba'),result.camera_shorter)+
+    row(t('Shorter IDR slices · recorder','Partes IDR más cortas · grabador'),result.recorder_shorter)+
+    row(t('Of these, matching both ends','De ellas, con ambos extremos iguales'),result.same_ends)+
+    row(t('Inconclusive IDR intervals','Intervalos IDR sin conclusión'),result.unpaired):'';
   return '<b>'+esc(title)+'</b><div class="diagCols"><section>'+
     row(t('Matching H.264 slices','Partes H.264 idénticas'),result.matches)+
     row(t('Matching IDR slices','Partes IDR idénticas'),result.idrs)+
     row(t('Missing input RTP · recorder','RTP faltantes · grabador'),result.rtp_missing)+'</section><section>'+
     row(t('Only in camera sample','Solo en muestra de cámara'),result.camera_only)+
     row(t('Only in recorder sample','Solo en muestra del grabador'),result.recorder_only)+
-    row(t('Test duration','Duración de la prueba'),result.seconds+' s')+'</section></div><small>'+
+    row(t('Test duration','Duración de la prueba'),result.seconds+' s')+'</section></div>'+detail+'<small>'+
+    (extra?esc(t('The probe requests video only. The recorder also counts audio gaps. Shorter slices share a start. Matching ends suggest missing data in the middle. ',
+      'La prueba solicita solo video. El grabador también cuenta saltos de audio. Las partes más cortas comparten el inicio. Si coincide el final, podrían faltar datos en el medio. ')):'')+
     esc(t('Two independent connections to the same camera. Matching data can still contain damaged video.',
       'Dos conexiones distintas a la misma cámara. Ambas pueden recibir el mismo video dañado.'))+'</small>';
 }

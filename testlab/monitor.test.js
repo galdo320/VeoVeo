@@ -36,3 +36,12 @@ test('RTSP comparison distinguishes unaligned input from equal payloads',()=>{
   assert.match(html,/411/);
   assert.match(html,/damaged video/);
 });
+
+test('comparison separates video input gaps from recorder gaps and shorter IDRs',()=>{
+  const html=ctx.inputReport({status:'different',matches:100,idrs:4,rtp_missing:5,video_rtp_missing:0,
+    camera_only:1,recorder_only:1,seconds:60,camera_shorter:0,recorder_shorter:1,same_ends:1,unpaired:0});
+  assert.match(html,/Missing RTP · video probe<\/span><strong>0</);
+  assert.match(html,/Shorter IDR slices · recorder<\/span><strong>1</);
+  assert.match(html,/matching both ends<\/span><strong>1</);
+  assert.doesNotMatch(html,/undefined/);
+});

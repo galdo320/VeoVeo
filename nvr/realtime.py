@@ -93,12 +93,31 @@ def _preview_input(cid):
             '-probesize', '4096000', '-live_start_index', '-1', '-re', '-f', 'hls', '-i', path]
 
 
-def _publish(args, path, audio):
+# With the recorder's arrival clock, a burst of packets can look like a
+# series of near-zero frame intervals followed by a long hold. The tap's
+# MPEG-TS demuxer recovers nominal frame durations from the H.264 stream.
+# Predict one frame ahead, then follow 1/16 of the error to track slow
+# drift. Re-anchor on real gaps or absent timing. Keep distinct PTS/DTS
+# intact for reordered pictures. This affects only the WebRTC publisher.
+_TAP_CLOCK = (
+    "if(gt(N,0)*eq(PTS,DTS)*gt(PREV_OUTDURATION,0)*"
+    "lte(abs(DTS-PREV_OUTDTS-PREV_OUTDURATION),min(0.15/TB,8*PREV_OUTDURATION)),"
+    "TS+15*(PREV_OUTDTS+PREV_OUTDURATION-DTS)/16,TS)"
+)
+
+
+def _publish(args, path, audio, *, arrival_clock=False):
     cmd = [C.FFMPEG, '-hide_banner', '-loglevel', 'error'] + args
-    cmd += ['-map','0:v:0','-c:v','copy','-bsf:v','h264_mp4toannexb,dump_extra=freq=keyframe']
+    filters = 'h264_mp4toannexb,dump_extra=freq=keyframe'
+    if arrival_clock:
+        filters += f",setts=pts='{_TAP_CLOCK}':dts='{_TAP_CLOCK}'"
+    cmd += ['-map','0:v:0','-c:v','copy','-bsf:v',filters]
     if audio:
         cmd += ['-map','0:a:0?', '-c:a','libopus','-ar','48000','-ac','2','-b:a','64k',
                 '-application','lowdelay','-frame_duration','20']
+        if arrival_clock:
+            # Keep Opus on its sample clock through short AAC arrival bursts.
+            cmd += ['-af', 'aresample=48000:async=1000:min_hard_comp=0.25']
     else:
         cmd += ['-an']
     return cmd + ['-f','rtsp','-rtsp_transport','tcp','-muxdelay','0.05',
@@ -132,7 +151,11 @@ class Source(threading.Thread):
         self.error = 'publisher_unavailable'
         self.proc = None
         args = preview or tap
-        self.command = _publish(args, self.path, self.audio) if args else _command(row, self.path)
+        if args:
+            arrival = bool(tap and record_health.read(self.cid).get('arrival_clock'))
+            self.command = _publish(args, self.path, self.audio, arrival_clock=arrival)
+        else:
+            self.command = _command(row, self.path)
 
     def retire(self):
         # Under _lock. Preserve the remaining viewers, WHEP path and process

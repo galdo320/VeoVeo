@@ -201,6 +201,7 @@ class _Slices:
     def __init__(self):
         self.pending = bytearray()
         self.items = []
+        self.edges = {}
         self.total = 0
         self.started = False
 
@@ -218,7 +219,14 @@ class _Slices:
                 if kind in (1, 5):
                     if len(self.items) >= 20000:
                         raise ValueError('limit')
-                    self.items.append((kind, hashlib.sha256(data[start:end].rstrip(b'\0')).digest()))
+                    unit = data[start:end].rstrip(b'\0')
+                    if kind == 5:
+                        # Include small slices in the ambiguity check, but
+                        # compare only non-overlapping ends. Never retain video.
+                        self.edges[len(self.items)] = (
+                            (len(unit), hashlib.sha256(unit[:256]).digest(), hashlib.sha256(unit[-256:]).digest())
+                            if len(unit) >= 512 else None)
+                    self.items.append((kind, hashlib.sha256(unit).digest()))
             self.started = True
             start = search = end + 3
         del data[:start]
@@ -226,7 +234,28 @@ class _Slices:
             raise ValueError('limit')
 
 
-def _overlap(camera, recorder):
+def _idr_differences(anchors, camera, recorder):
+    """Count shorter IDR slices between matching neighbors, even across missing P slices."""
+    result = dict(camera_shorter=0, recorder_shorter=0, same_ends=0, unpaired=0)
+    for (a, b), (x, y) in zip(anchors, anchors[1:]):
+        left = [camera[i] for i in range(a + 1, x) if i in camera]
+        right = [recorder[i] for i in range(b + 1, y) if i in recorder]
+        if not left and not right:
+            continue
+        # Multiple IDRs in either interval would make pairing ambiguous.
+        if len(left) != 1 or len(right) != 1 or not left[0] or not right[0]:
+            result['unpaired'] += 1
+            continue
+        (size, start, end), (other, head, tail) = left[0], right[0]
+        if size == other or start != head:
+            result['unpaired'] += 1
+            continue
+        result['camera_shorter' if size < other else 'recorder_shorter'] += 1
+        result['same_ends'] += int(end == tail)
+    return result
+
+
+def _overlap(camera, recorder, *, edges=None):
     """Trim different start/end times using unambiguous, ordered anchors."""
     def unique(seq):
         index = {}
@@ -246,9 +275,28 @@ def _overlap(camera, recorder):
     # in order even if both samples contain the same set of payloads.
     common = Counter(a) & Counter(b)
     matches = sum(common.values())
-    return dict(status='equal' if a == b else 'different', matches=matches,
-                idrs=sum(n for (kind, _), n in common.items() if kind == 5),
-                camera_only=len(a)-matches, recorder_only=len(b)-matches)
+    result = dict(status='equal' if a == b else 'different', matches=matches,
+                  idrs=sum(n for (kind, _), n in common.items() if kind == 5),
+                  camera_only=len(a)-matches, recorder_only=len(b)-matches)
+    if edges is not None:
+        result.update(_idr_differences(anchors, *edges))
+    return result
+
+
+class _VideoGaps:
+    """Drain the video-only probe's warning pipe. Never log FFmpeg text."""
+    def __init__(self):
+        self.partial = b''
+        self.missing = 0
+
+    def feed(self, data):
+        from .record import RTP_MISSED
+        lines = (self.partial + data).split(b'\n')
+        self.partial = lines.pop()[-128:]
+        for line in lines:
+            gap = RTP_MISSED.search(line[-128:].decode('ascii', 'replace').strip())
+            if gap:
+                self.missing += int(gap[1])
 
 
 def _sample_inputs(cid, source, tap, baseline, seconds=60):
@@ -259,16 +307,21 @@ def _sample_inputs(cid, source, tap, baseline, seconds=60):
     checked = first
     last = [first, first]
     health = baseline
-    direct = ['-reorder_queue_size', '2', *C.input_args(source)]
+    # Request only the video track on the temporary session. The production
+    # reader keeps both tracks and its missing counter can include audio.
+    direct = ['-allowed_media_types', 'video', '-reorder_queue_size', '2', *C.input_args(source)]
+    gaps = _VideoGaps()
     try:
         with selectors.DefaultSelector() as poll:
             for i, args in enumerate((direct, tap)):
-                proc = C.spawn([C.FFMPEG, '-hide_banner', '-loglevel', 'error', *args,
+                proc = C.spawn([C.FFMPEG, '-hide_banner', '-loglevel', 'error' if i else 'repeat+warning', *args,
                                 '-map', '0:v:0', '-an', '-c:v', 'copy', '-f', 'h264',
                                 '-flush_packets', '1', 'pipe:1'], stdin=subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL if i else subprocess.PIPE, bufsize=0)
                 procs.append(proc)
                 poll.register(proc.stdout, selectors.EVENT_READ, i)
+                if i == 0:
+                    poll.register(proc.stderr, selectors.EVENT_READ, 'gaps')
             while True:
                 now = time.monotonic()
                 if now - checked >= .75 or now - first >= seconds:
@@ -282,6 +335,12 @@ def _sample_inputs(cid, source, tap, baseline, seconds=60):
                     break
                 for key, _ in poll.select(.25):
                     data = os.read(key.fd, 65536)
+                    if key.data == 'gaps':
+                        if data:
+                            gaps.feed(data)
+                        else:
+                            poll.unregister(key.fd)
+                        continue
                     if not data:
                         return {'status': 'unavailable'}
                     streams[key.data].feed(data)
@@ -289,8 +348,11 @@ def _sample_inputs(cid, source, tap, baseline, seconds=60):
     finally:
         for proc in procs:
             proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
             record.end_process(proc)
-    result = _overlap(*(s.items for s in streams))
+    result = _overlap(*(s.items for s in streams), edges=[s.edges for s in streams])
+    result['video_rtp_missing'] = gaps.missing
     result['rtp_missing'] = max(0, health.get('rtp_missing', 0) - baseline.get('rtp_missing', 0))
     result['seconds'] = round(now - first)
     return result

@@ -209,6 +209,41 @@ class CompareInputs(unittest.TestCase):
         for other in (stream[::-1], stream[:10], [stream[0]]*100):
             self.assertEqual(check._overlap(stream, other), {'status':'unaligned'})
 
+    def test_compare_shorter_idr_slices_at_anchored_positions(self):
+        prefix, tail = b'\x65' + b'x'*300, b'z'*300
+        full = prefix + b'm'*1400 + tail
+        def sample(*slices):
+            s = check._Slices()
+            units = [b'\x41frame%d' % n for n in range(80)]
+            units[32:33] = slices
+            s.feed(b'\x00\x00\x01' + b'\x00\x00\x01'.join(units))
+            return s
+        def compare(a, b):
+            return check._overlap(a.items, b.items, edges=(a.edges, b.edges))
+        direct = sample(full)
+        report = compare(direct, sample(prefix + tail))
+        self.assertEqual(report['recorder_shorter'], 1)
+        self.assertEqual(report['same_ends'], 1)
+        self.assertEqual(report['camera_shorter'], 0)
+        self.assertNotIn('xxxx', json.dumps(report))
+        report = compare(sample(full[:-500]), direct)
+        self.assertEqual(report['camera_shorter'], 1)
+        self.assertEqual(report['same_ends'], 0)
+        for other in (sample(), sample(full[0:1] + b'k'*700), sample(prefix+tail, prefix),
+                      sample(prefix+tail, prefix+tail), sample(prefix + b'k'*1400 + tail)):
+            report = compare(direct, other)
+            self.assertEqual(report['unpaired'], 1)
+            self.assertEqual(report['recorder_shorter'] + report['camera_shorter'], 0)
+        self.assertEqual(compare(direct, direct)['same_ends'], 0)
+
+    def test_probe_counts_only_complete_rtp_messages(self):
+        warnings = check._VideoGaps()
+        warnings.feed(b'ignored'*3000 + b'\n[rtsp] RTP: mis')
+        self.assertEqual(warnings.missing, 0)
+        warnings.feed(b'sed 12 packets\r\nRTP: missed 1 packet\nRTP: missed 18 packets extra\n')
+        self.assertEqual(warnings.missing, 13)
+        self.assertEqual(warnings.partial, b'')
+
     def test_comparison_only_while_writer_is_healthy_and_single_reader(self):
         from nvr import record_health
         with check._compare_slot, patch.object(C, 'spawn') as spawn:
@@ -229,13 +264,21 @@ class CompareInputs(unittest.TestCase):
             read, write = os.pipe()
             pipes.append(write)
             self.addCleanup(os.close, write)
-            return SimpleNamespace(stdout=os.fdopen(read,'rb'))
+            stderr = None
+            if kwargs['stderr'] == subprocess.PIPE:
+                err, writer = os.pipe()
+                self.addCleanup(os.close, writer)
+                stderr = os.fdopen(err, 'rb')
+                self.assertIn('-allowed_media_types', args[0])
+                self.assertEqual(args[0][args[0].index('-allowed_media_types')+1], 'video')
+            return SimpleNamespace(stdout=os.fdopen(read,'rb'), stderr=stderr)
         with patch.object(C, 'spawn', side_effect=open_pipe), patch.object(record, 'end_process') as stop, \
                 patch.object(record_health, 'read', return_value={'valid': True,'started_ms': 2}):
             self.assertEqual(check._sample_inputs('gate', '', [], {'started_ms':1}, seconds=0),
                              {'status':'stopped'})
             self.assertEqual(stop.call_count, 2)
             self.assertTrue(all(call.args[0].stdout.closed for call in stop.call_args_list))
+            self.assertTrue(stop.call_args_list[0].args[0].stderr.closed)
 
 
 if __name__ == '__main__':
