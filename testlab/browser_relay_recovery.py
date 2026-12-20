@@ -55,3 +55,21 @@ def check_frozen_peer(page, writer, check_tone, origin='camera'):
     assert writer.proc.pid == pid and writer.proc.poll() is None
     assert not hls and offers == ['recorder'], (offers, hls)
     print('PASS stalled frames → recorder WebRTC at 1520p with Opus, no HLS, same recording process')
+    if origin == 'tap':
+        gap = page.evaluate("""() => {
+            window.relayVideo=players[0].video;
+            return players[0].rtcRecoveryMs;
+        }""")
+        assert gap and gap > 2000, gap
+        page.wait_for_function("""() => {
+            const p=players[0];
+            return p?.ready && p.delivery==='rtc' && p.ice?.source==='tap' &&
+                p.video!==relayVideo && !p.video.muted && !relayVideo.isConnected &&
+                p.video.videoHeight===1520 && p.video.videoWidth===2688 &&
+                p.video.srcObject?.getAudioTracks().some(t=>t.readyState==='live'&&!t.muted);
+        }""", timeout=22000)
+        check_tone(page, 'shared live recovery')
+        assert page.evaluate('players[0].rtcRecoveryMs') == gap
+        assert not hls and offers == ['recorder','tap'], (offers,hls)
+        assert writer.proc.pid == pid and writer.proc.poll() is None
+        print('PASS foreground WebRTC gap (ms)',gap,'→ shared 1520p with Opus and audio focus')

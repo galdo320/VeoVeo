@@ -31,6 +31,24 @@ _writers = set()
 _writers_lock = threading.Lock()
 
 
+def input_failure(line):
+    """Return only fixed diagnostic labels. FFmpeg errors can contain the camera URL."""
+    message = line.lower()
+    if '401 unauthorized' in message or '403 forbidden' in message:
+        return 'Camera rejected access'
+    if 'connection timed out' in message:
+        return 'Camera connection timed out'
+    if 'connection reset by peer' in message:
+        return 'Camera connection reset'
+    if 'connection refused' in message:
+        return 'Camera connection refused'
+    if 'network is unreachable' in message or 'no route to host' in message:
+        return 'Camera network unreachable'
+    if 'error opening input' in message or 'error during demuxing' in message:
+        return 'Camera input failed'
+    return ''
+
+
 def segment_start_ms(path):
     path = os.fspath(path)
     m = CLOSED.fullmatch(os.path.basename(path))
@@ -230,6 +248,7 @@ class Recorder(threading.Thread):
         self.state = ''
         self.stats = health.read(self.cam_id)
         self.stats.update(active=bool(cam['recording']), valid=False)
+        self.recovering_since = None
         self.prefix = None
         self.pending = None
 
@@ -312,6 +331,9 @@ class Recorder(threading.Thread):
     def publish(self, state, detail=''):
         if detail:
             self.stats['last_error'] = detail
+        if state == 'recording' and self.recovering_since is not None:
+            self.stats['last_recovery_ms'] = max(1, round((time.monotonic() - self.recovering_since) * 1000))
+            self.recovering_since = None
         self.stats.update(valid=state == 'recording', state=state)
         try:
             self.flush_gap()
@@ -351,7 +373,10 @@ class Recorder(threading.Thread):
             if not recording or blocked:
                 self.open_gap()
             self.prefix = self.pending = self.proc = None
+            self.buffers = {}
             self.frames = 0
+            self.input_issue = ''
+            self.verified = False
             started = time.monotonic()
             reason = 'Video connection ended'
             tap = None
@@ -373,20 +398,17 @@ class Recorder(threading.Thread):
             except Exception as exc:
                 reason = 'Recording folder unavailable' if not storage_ready() else 'Writer failed (' + type(exc).__name__ + ')'
             finally:
+                ended = time.monotonic()
+                ended_ms = C.now_ms()
                 if self.proc:
                     end_process(self.proc)
                 if tap:
                     tap.close()
-                    # An unsupported FFmpeg option or unavailable descriptor
-                    # must not leave this recorder in an endless startup loop.
-                    if not self.frames:
-                        tap_enabled = False
                 if self.proc:
-                    if self.pending:
-                        try:
-                            self.drain_reports()
-                        except (OSError, ValueError):
-                            pass  # The independent orphan scan will retry.
+                    try:
+                        self.drain_reports()
+                    except (OSError, ValueError):
+                        pass  # The independent orphan scan will retry.
                     self.proc.stdout.close()
                     self.proc.stderr.close()
                 with _writers_lock:
@@ -397,12 +419,24 @@ class Recorder(threading.Thread):
                     pass
             if self.stop_flag.is_set() or self.service_stop.is_set():
                 break
+            if reason == 'Video connection ended' and self.input_issue and ended - self.issue_at < 5:
+                reason = self.input_issue
+            # Fall back on startup failure with an unsupported optional output.
+            # A transient input outage must not permanently disable the shared
+            # live feed or send later viewers directly to the camera.
+            startup_error = not self.proc or (reason == 'Video connection ended' and self.proc.returncode)
+            tap_enabled = not (tap and not self.frames and startup_error and not self.input_issue)
             if recording:
                 self.open_gap(self.stats['last_write_ms'] or C.now_ms())
+                if self.recovering_since is None:
+                    self.recovering_since = ended
             self.stats['reconnects'] += 1
+            self.stats.update(last_reconnect_ms=ended_ms, last_recovery_ms=0)
             self.publish('blocked' if recording and not storage_ready() else 'reconnecting', reason)
             C.log(cam['name'], 'Restarting camera writer', reason, 'warn')
-            if time.monotonic() - started > 30:
+            if self.verified:
+                backoff = .25
+            elif ended - started > 30:
                 backoff = 1
             self.stop_flag.wait(backoff)
             backoff = min(backoff * 2, 30)
@@ -456,6 +490,12 @@ class Recorder(threading.Thread):
             self.frames = int(value)
         if key == 'out_time_us' and value.strip().isdigit():
             timestamp = int(value)
+            # A timestamp jump must not force a healthy writer to catch up
+            # to an old high-water mark. Require a subsequent increase in
+            # both frame count and media time before refreshing liveness.
+            if timestamp < self.last_pts and self.frames > self.last_frames:
+                self.last_frames, self.last_pts = self.frames, timestamp
+                return
             if timestamp > self.last_pts and self.frames > self.last_frames:
                 now = time.monotonic()
                 if not self.epoch:
@@ -468,10 +508,17 @@ class Recorder(threading.Thread):
                 self.last_progress = now
                 self.stats['last_frame_ms'] = C.now_ms()
                 self.last_frames, self.last_pts = self.frames, timestamp
+        elif not key.isidentifier():
+            issue = input_failure(line)
+            if issue:
+                self.input_issue = issue
+                self.issue_at = time.monotonic()
 
     def drain_reports(self):
         """Drain only fixed FFmpeg reports. Never wait for a line or a live viewer."""
         for pipe, consume in ((self.proc.stderr, self.progress), (self.proc.stdout, self.complete)):
+            if pipe not in self.buffers:
+                continue  # Startup failed before this descriptor became nonblocking.
             raw = pipe.read(65536)
             if raw:
                 lines = (self.buffers[pipe] + raw).split(b'\n')
@@ -485,23 +532,21 @@ class Recorder(threading.Thread):
         self.last_pts = self.last_frames = -1
         self.frames = self.fragment = self.byte_count = self.epoch = self.last_start = 0
         self.verified, self.next_verify = False, 0
-        self.buffers = {self.proc.stderr: b'', self.proc.stdout: b''}
-        for p in self.buffers:
+        self.buffers = {}
+        for p in (self.proc.stderr, self.proc.stdout):
             os.set_blocking(p.fileno(), False)
+            self.buffers[p] = b''
         heartbeat = 0
         announced = False
         while self.proc.poll() is None and not self.stop_flag.wait(.4):
+            was_verified = self.verified
             self.drain_reports()
             now = time.monotonic()
             if blocked and storage_ready():
                 return 'Recording storage recovered'
-            if now - self.last_progress > 15:
-                return 'Camera timestamps or video frames stopped advancing'
             if self.pending:
                 if now - self.last_close > C.SEGMENT_SECONDS + 30:
                     return 'Recording segment did not close'
-                if now - self.last_write > 24:
-                    return 'Recording file stopped advancing'
                 try:
                     size = self.pending.stat().st_size
                     if size > self.stats['pending_bytes']:
@@ -512,9 +557,13 @@ class Recorder(threading.Thread):
                 except FileNotFoundError:
                     if not self.pending.parent.is_dir():
                         return 'Recording storage disappeared'
+                # Recheck the file before acting on a delayed watchdog poll.
+                if now - self.last_write > 24:
+                    return 'Recording file stopped advancing'
             # Let the low-cost substream start once the recording input
             # owns a session, without waiting for a complete HLS segment.
-            if now - heartbeat >= 2 or (self.frames and not announced):
+            # Report the first verified fragment without another heartbeat delay.
+            if now - heartbeat >= 2 or (self.frames and not announced) or (self.verified and not was_verified):
                 announced = self.frames > 0
                 if self.pending and not storage_ready():
                     return 'Recording storage unavailable'
@@ -540,6 +589,10 @@ class Recorder(threading.Thread):
                 else:
                     self.publish(self.state)
                 heartbeat = now
+            # Allow initial probing. Once verified, restart a silent input
+            # when the same frame-age limit used by the health check expires.
+            if now - self.last_progress > (health.FRAME_MS / 1000 if self.verified else 15):
+                return 'Camera timestamps or video frames stopped advancing'
         return 'Video connection ended'
 
     def stop(self, timeout=8):

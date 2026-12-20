@@ -12,7 +12,8 @@ WRITE_MS = 18000
 
 def empty():
     return dict(heartbeat_ms=0, last_write_ms=0, last_frame_ms=0, reconnects=0,
-                last_error='', started_ms=0, valid=False, active=False,
+                last_error='', started_ms=0, last_reconnect_ms=0, last_recovery_ms=0,
+                valid=False, active=False,
                 last_validated_ms=0, fps=0, bitrate_bps=0, state='starting',
                 pending_bytes=0)
 

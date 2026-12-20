@@ -127,6 +127,39 @@ class RealtimeTests(unittest.TestCase):
         self.assertEqual(self.post(self.path,dict(viewer=new['viewer'],action='close'))[0],200)
         self.assertEqual(rt._pool['lab'].origin,'recorder')
 
+    def test_probe_preserves_relay_when_feed_missing_or_pool_full(self):
+        probe = dict(self.request, source='tap')
+        with patch.object(rt, 'fresh_playlist', return_value=True):
+            old = self.post(self.path, dict(self.request, source='recorder'))[1]
+        with patch.object(rt, '_tap_input', return_value=None), patch.object(C, 'cam_urls', side_effect=AssertionError):
+            self.assertEqual(self.post(self.path, probe)[0], 503)
+        with patch.object(rt, '_tap_input', return_value=['-i', 'unix:/local/feed.sock']), patch.object(rt, 'MAX_CAMERAS', 1):
+            self.assertEqual(self.post(self.path, probe)[0], 503)
+        self.assertEqual(rt._pool['lab'].origin, 'recorder')
+        self.assertEqual(self.post(self.path, dict(viewer=old['viewer'], action='renew'))[0], 200)
+        self.spawn.assert_called_once()
+
+    def test_background_handoff_reuses_publisher_and_keeps_audio(self):
+        probe = dict(self.request, source='tap')
+        with patch.object(rt, 'fresh_playlist', return_value=True):
+            old = self.post(self.path, dict(self.request, source='recorder'))[1]
+        with patch.object(rt, '_tap_input', return_value=['-i', 'unix:/local/feed.sock']), patch.object(C, 'cam_urls', side_effect=AssertionError):
+            first = self.post(self.path, probe)[1]
+            second = self.post(self.path, probe)[1]
+        self.assertEqual([first['source'], second['source']], ['tap', 'tap'])
+        self.assertEqual(self.spawn.call_count, 2)
+        self.assertIn('libopus', self.spawn.call_args.args[0])
+        self.assertEqual(self.post(self.path, dict(viewer=old['viewer'], action='close'))[0], 200)
+        self.assertEqual(self.post(self.path, dict(viewer=first['viewer'], action='renew'))[0], 200)
+        self.assertEqual(rt._pool['lab'].origin, 'tap')
+
+    def test_failed_probe_cannot_start_a_second_relay(self):
+        self.spawn.return_value.poll.return_value = 1
+        with patch.object(rt, '_tap_input', return_value=['-i', 'unix:/local/feed.sock']), patch.object(rt, 'fresh_playlist', return_value=True):
+            self.assertEqual(self.post(self.path, dict(self.request, source='tap'))[0], 503)
+        self.spawn.assert_called_once()
+        self.assertNotIn('lab', rt._pool)
+
     def test_failed_tap_recovers_once_without_opening_camera(self):
         owners = []
         def launch(*args, **kwargs):

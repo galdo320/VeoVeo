@@ -130,10 +130,11 @@ test('incoming audio reports the negotiated codec and interval energy, including
   assert.equal(s.p.audioPackets,123);
   assert.equal(s.p.audioCodec,'Opus');
   assert.equal(s.p.signalDb,-20);
-  rx.totalSamplesDuration=7;
-  await s.advance(4000);
+  rx.totalSamplesDuration=5;
+  rx.packetsReceived+=100;
+  await s.advance(2000);
   assert.equal(s.p.signalDb,-Infinity);
-  await s.advance(7000);
+  await s.advance(2000);
   assert.equal(s.p.signalDb,null);
 });
 
@@ -161,15 +162,36 @@ test('silence with fresh packets stays connected, a stalled audio feed recovers'
   const s=await connect(t);
   const track={type:'inbound-rtp',kind:'audio',packetsReceived:5,totalAudioEnergy:0,totalSamplesDuration:1};
   s.report=new Map([['rx',track]]);
-  for(let i=0;i<4;i++){
-    track.packetsReceived+=50;
-    track.totalSamplesDuration+=7;
-    await s.advance(7000);
+  await s.advance(3000);
+  for(let i=0;i<14;i++){
+    track.packetsReceived+=100;
+    track.totalSamplesDuration+=2;
+    await s.advance(2000);
   }
   assert.equal(s.p.signalDb,-Infinity);
   assert.deepEqual(s.failures,[]);
-  await s.advance(21000);
+  assert.equal(s.renewals,4);
+  await s.advance(5999);
+  assert.deepEqual(s.failures,[]);
+  await s.advance(1);
   assert.deepEqual(s.failures,['Audio stalled']);
+  await s.advance(10000);
+  assert.deepEqual(s.failures,['Audio stalled']);
+});
+
+test('a background interval never counts as an audio outage',async t=>{
+  const s=await connect(t);
+  const rx={type:'inbound-rtp',kind:'audio',packetsReceived:5};
+  s.report=new Map([['rx',rx]]);
+  await s.advance(3000);
+  s.document.hidden=true;
+  await s.advance(11000);
+  s.document.hidden=false;
+  s.p.resumedAt=14000;
+  await s.advance(2000);
+  rx.packetsReceived+=100;
+  await s.advance(4000);
+  assert.deepEqual(s.failures,[]);
 });
 
 test('a transient lease failure retries without replacing either track',async t=>{

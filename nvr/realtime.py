@@ -108,7 +108,7 @@ def _publish(args, path, audio):
 
 class Source(threading.Thread):
     """Share a publisher and allow one startup recovery from the live preview."""
-    def __init__(self, row, slot, preview=None):
+    def __init__(self, row, slot, preview=None, *, tap_only=None):
         super().__init__(daemon=True)
         self.cid = row['id']
         self.slot = slot
@@ -117,7 +117,8 @@ class Source(threading.Thread):
         self.audio = bool(row['audio'] and row['audio_codec'])
         # All viewers share the recorder input when available, including
         # across container boundaries. Older workers still support RTSP.
-        tap = None if preview else _tap_input(self.cid)
+        self.tap_only = tap_only is not None
+        tap = None if preview else tap_only or _tap_input(self.cid)
         self.origin = 'recorder' if preview else 'tap' if tap else 'camera'
         self.established = False
         self.done = threading.Event()
@@ -157,7 +158,7 @@ class Source(threading.Thread):
                 return False
             if self.proc.poll() is None:
                 return True
-            if self.established or self.origin == 'recorder' or (self.cid, 'recorder') in _pool:
+            if self.established or self.tap_only or self.origin == 'recorder' or (self.cid, 'recorder') in _pool:
                 return False
             args = _preview_input(self.cid)
             if not args:
@@ -261,13 +262,19 @@ def request(cid, session, data):
         if sum(len(s.viewers) for s in _pool.values()) >= MAX_VIEWERS:
             return 503, 'busy'
         recorder = data.get('source') == 'recorder'
+        probing = data.get('source') == 'tap'
         slot = cid
         src = _pool.get(cid)
         if src and src.done.is_set():
             src.retire()
             src = _pool.get(cid)
+        # A background handoff must never open another RTSP connection to a
+        # camera or start a second copy of the same segmented fallback.
+        tap = _tap_input(cid) if probing else None
+        if probing and (not tap or (src and src.origin == 'camera')):
+            return 503, 'media_unavailable'
         if (not recorder and src and src.origin == 'recorder' and
-                _tap_input(cid) and (not src.viewers or len(_pool) < MAX_CAMERAS)):
+                (tap or _tap_input(cid)) and (not src.viewers or len(_pool) < MAX_CAMERAS)):
             # A reconnect or a new tab should rejoin the live feed even if
             # another viewer still needs the slower segment-based fallback.
             if src.viewers:
@@ -276,6 +283,8 @@ def request(cid, session, data):
             else:
                 src.retire()
             src = None
+        if probing and src and src.origin != 'tap':
+            return 503, 'busy'
         if recorder and not src:
             src = _pool.get((cid, 'recorder'))
         if recorder and src and src.origin != 'recorder':
@@ -295,7 +304,7 @@ def request(cid, session, data):
                     preview = _preview_input(cid)
                     if not preview:
                         return 503, 'media_unavailable'
-                src = Source(row, slot, preview)
+                src = Source(row, slot, preview, tap_only=tap)
             except (OSError, ValueError, subprocess.SubprocessError):
                 return 503, 'source_unavailable'
             _pool[slot] = src
@@ -307,8 +316,10 @@ def request(cid, session, data):
         src.viewers[key] = (session, time.monotonic()+LEASE, None)
     try:
         result = src.connect(key, offer)
-        if isinstance(result, dict):
+        if isinstance(result, dict) and (not probing or result['source'] == 'tap'):
             return 200, result
+        if isinstance(result, dict):
+            result = 'media_unavailable'
     except (OSError, ValueError, HTTPException):
         result = 'bridge_unavailable'
     _renew(cid, key, session, True)

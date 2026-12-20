@@ -306,7 +306,10 @@ function drawDiagnostics(panel) {
     ${row(t('Last complete fragment','Último fragmento completo'),age(health.last_validated_ms))}
     ${row(t('Last indexed video','Último video indexado'),age(c.last_recording_ms))}
     ${row(t('Connected for','Tiempo conectado'),age(health.started_ms))}
-    ${row(t('Reconnects','Reconexiones'),health.reconnects??'—')}
+    ${row(t('Reconnects · total','Reconexiones · total'),health.reconnects??'—')}
+    ${health.last_reconnect_ms?row(t('Last reconnect attempt','Último intento de reconexión'),
+      dayLabel(health.last_reconnect_ms)+' · '+timeOf(health.last_reconnect_ms,true)):''}
+    ${health.last_recovery_ms?row(t('Time to resume recording','Tiempo para volver a grabar'),unit(health.last_recovery_ms,'ms')):''}
     ${row(t('Last recorder error','Último error del grabador'),health.last_error||c.detail||'—')}
     </section><section><h3>${t('Live view · This device','En vivo · Este dispositivo')}</h3>
     ${row(t('Stream','Flujo'),chosen?describeStream(chosen):'—')}
@@ -327,6 +330,7 @@ function drawDiagnostics(panel) {
     ${row(t('Buffered ahead','Video en búfer'),Number.isFinite(lag)?Math.max(0,lag).toFixed(2)+' s':'—')}
     `}
     ${row(t('First frame','Primer cuadro'),unit(surface?.firstMs,'ms'))}
+    ${surface?.rtcRecoveryMs?row(t('Last WebRTC recovery','Última recuperación WebRTC'),unit(surface.rtcRecoveryMs,'ms')):''}
     ${row(t('Last displayed frame','Último cuadro mostrado'),when?Math.max(0,(performance.now()-when)/1000).toFixed(1)+' s':'—')}
     ${row(t('Retries','Reintentos'),surface?.attempt??'—')}
     ${row(t('Recovery','Recuperación'),active?.error||health.state==='reconnecting'?t('Retrying','Reintentando'):t('Automatic','Automática'))}

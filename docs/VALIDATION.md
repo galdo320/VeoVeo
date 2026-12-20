@@ -1,5 +1,16 @@
 # VeoVeo preview validation
 
+## 0.8.20 Recording and live recovery
+
+Use test cameras and a temporary recorder. Run `python3 -B -m unittest testlab.test_recorder_recovery testlab.test_realtime` and `node --test testlab/live_quality.test.js testlab/rtc_tracks.test.js`. These cover timestamp resets, slow disk checks, retry timing, loss of incoming audio packets and video stalls while WebRTC is still connected.
+
+Set `VEO_TEST_MEDIAMTX` to a local MediaMTX executable. For WebKit set `VEOVEO_TEST_WEBKIT=1`.
+
+- Run `python3 -B -m testlab.browser_rtc_grid`. It interrupts one publisher and then all four together. It checks 2688 × 1520 video, decodes a different tone on each Opus track and checks that the original recorder processes survive. The simultaneous timer stops when each replacement shows video and has a live audio track. The tone checks follow separately.
+- Run `VEO_TEST_TAP=1 VEO_TEST_GOP=40 VEO_TEST_FROZEN_PEER=1 python3 -B -m testlab.browser_realtime` to simulate a frozen picture while audio and the connection continue. The player must recover through the recorder relay and then return to the shared feed with audio.
+
+In **Camera options → Diagnostics**, compare the recorder's cumulative reconnect count before and after a test. An interruption of the viewer alone should leave that count unchanged. Recorder recovery measures time from detecting a writer exit until recording resumes. WebRTC recovery measures the foreground gap between the last displayed frame and the first replacement WebRTC frame, including any time on HLS. A manual viewer restart has its own **First frame** measurement. These times depend on the camera, keyframe interval, browser and network.
+
 ## 0.8.19 Update notices
 
 Run `python3 -B -m unittest testlab.test_update_notices` to check scheduling, retries and administrator visibility. With a local test recorder, `VEO_CHANNEL=preview python3 -B -m testlab.update_lab` checks for a release notice before any manual check or installation. It uses a simulated release feed and a temporary signing key. Repeat with `--fail-worker` to test automatic recovery.

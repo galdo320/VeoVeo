@@ -216,6 +216,36 @@ def exercise(page, signaling):
           (time.monotonic()-resumed), flush=True)
 
 
+def simultaneous_outage(page):
+    """Drop all four publishers, keeping the recorder inputs and the browser up."""
+    page.wait_for_function("""() => players.length===4 && players.every(p=>
+        p.ready && p.ice?.source==='tap' && p.audioPackets>0 && p.frameAt)""", timeout=24000)
+    page.evaluate("""() => {
+        window.beforeCut=new Map(players.map(p=>[p.c.id,p.video]));
+        window.cutAt=performance.now();
+        window.recovered={};
+    }""")
+    for cid in TONES:
+        realtime.stop_camera(cid)
+    page.wait_for_function("""() => {
+        for(const p of players){
+            const v=p.video;
+            if(p.ready && p.delivery==='rtc' && v!==beforeCut.get(p.c.id) &&
+                p.frameAt>cutAt && performance.now()-p.frameAt<500 &&
+                v.videoHeight===1520 && v.videoWidth===2688 && !v.paused &&
+                v.srcObject?.getAudioTracks().some(t=>t.readyState==='live'&&!t.muted))
+                recovered[p.c.id]??=Math.round(performance.now()-cutAt);
+        }
+        return Object.keys(recovered).length===4;
+    }""", timeout=20000)
+    print('Four simultaneous losses to moving video + live audio track (ms)', page.evaluate('recovered'), flush=True)
+    page.wait_for_function("""() => players.length===4 && players.every(p=>
+        p.ready && p.delivery==='rtc' && p.ice?.source==='tap' && p.rtcRecoveryMs>0)""", timeout=30000)
+    check_feeds(page, 'All four decoded tones after recovery (Hz)', 15000)
+    assert page.evaluate("""() => ui.sound==='gate' && players.every(p=>
+        p.video.muted===(p.c.id!=='gate') && p.ice.source==='tap')""")
+
+
 def main():
     with ExitStack() as stack:
         url, password, writers = lab(stack)
@@ -248,6 +278,7 @@ def main():
         page.click('#login .primary')
         try:
             exercise(page, signaling)
+            simultaneous_outage(page)
         except Exception:
             print('Players', page.evaluate("""players.map(p=>[p.c.id,p.delivery,p.ready,p.quality,
                 p.video.videoHeight,p.video.muted,p.decodedFrames,p.audioPackets,p.audioCodec,

@@ -119,18 +119,25 @@ function liveTile(hidden){
   }
   Object.assign(ctx,{
     performance:{now:()=>now},RTCPeerConnection:class {},
-    clearInterval(){},setInterval(){},clearTimeout:id=>pending.delete(id),
+    clearInterval(){},setInterval:fn=>fn,clearTimeout:id=>pending.delete(id),
     setTimeout(fn,delay){pending.set(fn,now+delay);return fn;},
-    openPeer(p,play,fail){p.ice={source:'tap'};offers.push({p,fail});}
+    openPeer(p,play,fail){p.ice={source:p.recovery.recorderOnce?'recorder':'tap'};offers.push({p,play,fail});}
   });
-  const element=()=>({append(){},addEventListener(){},removeAttribute(){},load(){}});
+  const element=()=>({append(){},addEventListener(){},removeAttribute(){},load(){},remove(){},
+    style:{removeProperty(){}},setAttribute(){},play:()=>Promise.resolve(),
+    requestVideoFrameCallback(fn){this.show=fn;return 1;},buffered:{length:0},seekable:{length:0}});
   Object.assign(ctx.document,{hidden,createElement:element});
-  const tile={dataset:{},querySelector:s=>s==='.viewQuality'?{}:null};
+  const tile={dataset:{},querySelector:s=>s==='.viewQuality'?{replaceChildren(){}}:null};
   const media={...element(),isConnected:true,parentNode:tile,querySelector:()=>null,replaceChildren(){}};
   vm.runInContext("ui.sound='gate';state.webrtc=true",ctx);
   ctx.mountVideo(media,c,'main');
   advance();
-  return {ctx,offers,advance,get player(){return vm.runInContext('players[0]',ctx);}};
+  return {ctx,offers,advance,get player(){return vm.runInContext('players[0]',ctx);},
+    frame(index){
+      const v=this.player.video;
+      Object.assign(v,{videoHeight:1520,videoWidth:2688,readyState:4,paused:false,currentTime:0});
+      v.show(now,{mediaTime:0,presentedFrames:index});
+    }};
 }
 
 test('a hidden tile waits for visibility and restores a suspended peer with audio only once',()=>{
@@ -178,6 +185,118 @@ test('a real failure of the shared feed requests the recorder exactly once',asyn
   assert.equal(view.player.recovery.recorderOnce,true);
   assert.equal(view.player.video.muted,false);
   assert.equal(view.ctx.retryFromRecorder(view.player),false);
+});
+
+test('a short pause keeps the peer, a confirmed decoder stall restores audio and measures the entire gap',async()=>{
+  const view=liveTile(false);
+  const p=view.player;
+  let checks=0;
+  p.checkStall=()=>{checks++;p.decoderIdleAt=view.ctx.performance.now();};
+  view.frame(1);
+  view.advance(1000);
+  p.watch();
+  assert.equal(checks,1);
+  view.frame(2);
+  view.advance(1000);
+  p.watch();
+  assert.equal(checks,2);
+  assert.equal(view.offers.length,1);
+  view.advance(600);
+  p.watch();
+  await new Promise(resolve=>setImmediate(resolve));
+  view.advance(400);
+  assert.equal(view.offers.length,2);
+  assert.equal(view.player.ice.source,'recorder');
+  assert.equal(view.player.rtcRecoveryMs,undefined);
+  view.frame(1);
+  assert.equal(view.player.rtcRecoveryMs,2000);
+  assert.equal(view.player.firstMs,400);
+  assert.equal(view.player.video.muted,false);
+  assert.equal(view.player.quality,'main');
+});
+
+test('the relay retries only the shared feed without dropping working audio or resetting the global backoff',()=>{
+  const view=liveTile(false);
+  const p=view.player;
+  p.ice.source='recorder';
+  view.frame(1);
+  view.advance(3900);
+  view.frame(2);
+  p.watch();
+  assert.equal(view.offers.length,1);
+  view.advance(100);
+  p.watch();
+  view.advance();
+  assert.equal(view.offers.length,2);
+  assert.equal(view.offers[1].p.tapOnly,true);
+  assert.equal(view.offers[1].p.video.muted,true);
+  view.offers[1].fail('Unavailable');
+  view.advance(2900);
+  view.frame(3);
+  p.watch();
+  view.advance();
+  assert.equal(view.offers.length,2);
+  assert.equal(view.ctx.wantsRTC(p),true);
+  assert.equal(view.player,p);
+  assert.equal(p.video.muted,false);
+  view.advance(120);
+  p.watch();
+  view.advance();
+  assert.equal(view.offers.length,3);
+  const pending=p.cancelProbe;
+  view.offers[1].fail('Late failure');
+  assert.equal(p.cancelProbe,pending);
+  assert.equal(p.video.muted,false);
+});
+
+test('a relay stays until the shared peer proves both motion and live audio, then backs off a flaky return',async()=>{
+  const view=liveTile(false);
+  const relay=view.player;
+  relay.ice.source='recorder';
+  view.frame(1);
+  view.advance(4000);
+  view.frame(2);
+  relay.watch();
+  view.advance();
+  const candidate=view.offers[1];
+  const audio={muted:true,readyState:'live'};
+  Object.assign(candidate.p.video,{readyState:4,videoWidth:2688,videoHeight:1520,currentTime:0,
+    srcObject:{getAudioTracks:()=>[audio]}});
+  let sample;
+  view.ctx.setInterval=(fn,ms)=>{if(ms===200)sample=fn;return fn;};
+  candidate.play();
+  candidate.p.decodedFrames=50;
+  sample();
+  candidate.p.decodedFrames+=5;
+  sample();
+  assert.equal(view.player,relay);
+  audio.muted=false;
+  sample();
+  sample();
+  assert.equal(view.player,relay);
+  candidate.p.decodedFrames++;
+  sample();
+  assert.equal(view.player,candidate.p);
+  assert.equal(view.player.video.muted,false);
+  assert.equal(relay.dead,true);
+  view.frame(1);
+  view.advance(1000);
+  candidate.p.failPeer('Another stall');
+  await new Promise(resolve=>setImmediate(resolve));
+  view.advance(100);
+  assert.equal(view.player.ice.source,'recorder');
+  view.frame(1);
+  view.advance(5000);
+  view.frame(2);
+  view.player.watch();
+  view.advance();
+  assert.equal(view.offers.length,3);
+  view.advance(3000);
+  view.frame(3);
+  view.player.watch();
+  view.advance();
+  assert.equal(view.offers.length,4);
+  assert.equal(view.offers[3].p.tapOnly,true);
 });
 
 test('the first four offers start within a quarter second even if no camera answers',()=>{

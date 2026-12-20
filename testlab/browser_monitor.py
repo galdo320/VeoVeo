@@ -131,7 +131,7 @@ def main():
         values = page.locator('.diagLine').evaluate_all(
             'rows=>Object.fromEntries(rows.map(r=>[r.firstChild.textContent,r.lastChild.textContent]))')
         for key in ('Configured stream', 'Last frame', 'Last write', 'Last complete fragment', 'Last indexed video',
-                    'Stream', 'First frame', 'Last displayed frame', 'Reconnects', 'Player', 'Last playback error'):
+                    'Stream', 'First frame', 'Last displayed frame', 'Reconnects · total', 'Player', 'Last playback error'):
             assert values[key] != '—', (key, values)
         assert 'Media error' in values['Last playback error'], values
         assert 'Playback recovered' in page.inner_text('#diagnostics .advice')

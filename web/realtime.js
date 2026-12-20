@@ -45,20 +45,22 @@ function deferRTC(p){
   if(rtcBackoff.size>128)rtcBackoff.delete(rtcBackoff.keys().next().value);
 }
 
-// Keep playing full-resolution HLS while a muted peer proves it can
-// deliver moving video and the requested audio. Never probe a user-selected
-// HLS stream, a secondary profile, a historical clip or an overflow tile.
+// Keep playing HLS or the segment-based recorder relay while a muted peer
+// proves it can deliver moving video and the requested audio. A working
+// relay is worth replacing only with the shared, unsegmented live feed.
 function probeRTC(current,adopt){
+  const tapOnly=current.delivery==='rtc';
   const video=document.createElement('video');
   video.muted=true;
   video.playsInline=true;
   video.style.opacity='0';
   video.style.pointerEvents='none';
   video.setAttribute('aria-hidden','true');
-  const p={video,c:current.c,recovery:{},started:performance.now(),ready:false};
+  const p={video,c:current.c,recovery:{},started:performance.now(),ready:false,tapOnly};
   const available=()=>!document.hidden&&!current.dead&&!current.error&&
     current.media.isConnected&&ui.seek===null&&rtcEligible(current);
   const cancel=()=>{
+    if(current.cancelProbe!==cancel)return;
     p.releaseStart();
     current.cancelProbe=null;
     clearInterval(poll);
@@ -68,7 +70,13 @@ function probeRTC(current,adopt){
   let poll;
   current.cancelProbe=cancel;
   p.failPeer=()=>{
-    deferRTC(current);
+    if(current.cancelProbe!==cancel)return;
+    // A failed upgrade from the relay must not defer a real outage or a
+    // subsequent login. Keep its cooldown local to this working player.
+    if(tapOnly){
+      current.probeDelay=Math.min(60000,(current.probeDelay||1500)*2);
+      current.probeAfter=performance.now()+current.probeDelay;
+    }else deferRTC(current);
     cancel();
   };
   queueRTC(p,()=>{
@@ -83,11 +91,12 @@ function probeRTC(current,adopt){
         if(video.paused||video.readyState<2||!video.videoWidth)return;
         const audio=video.srcObject?.getAudioTracks()[0];
         if(p.c.audio&&p.c.audio_codec&&(!audio||audio.muted||audio.readyState!=='live'))return;
-        // WebKit's MediaStream clock can stay at zero. Use actual video
-        // presentations when available and media time on older engines.
-        const count=video.getVideoPlaybackQuality?.().totalVideoFrames||video.currentTime;
-        if(first===undefined){first=count;return;}
-        if(count===first&&!(p.decodedFrames>1))return;
+        // A stale, nonzero decoder counter is not proof of progress.
+        // WebKit can keep currentTime at zero for a live MediaStream.
+        const frames=video.getVideoPlaybackQuality?.().totalVideoFrames;
+        const count=frames||p.decodedFrames||0;
+        if(!first){first={count,time:video.currentTime};return;}
+        if(!(count>first.count||(!count&&video.currentTime>first.time)))return;
         clearInterval(poll);
         p.releaseStart();
         current.cancelProbe=null;
@@ -192,7 +201,7 @@ function openPeer(p,play,fail){
   let closed=false, timer, viewer, disconnected, checking=false, started=false, statsTimer;
   // Match the server's 25 s lease. Wall time keeps advancing while mobile
   // browsers suspend their timers and performance clock.
-  let renewedAt, lastVideoSample, renewRetry, lastAudioAt;
+  let renewedAt, lastVideoSample, renewRetry, lastAudioAt, sampling=false;
   p.leaseExpired=()=>viewer&&Date.now()-renewedAt>=25000;
   let stage=t('Could not create the WebRTC offer','No se pudo crear la oferta WebRTC');
   const closeViewer=key=>fetch('/api/'+path,{method:'POST',keepalive:true,
@@ -212,9 +221,11 @@ function openPeer(p,play,fail){
   iceState();
   // An optional stats report must not block the next lease renewal.
   async function sample(){
+    if(closed||sampling||document.hidden)return;
+    sampling=true;
     try{
       const stats=await pc.getStats();
-      if(closed)return;
+      if(closed||document.hidden)return;
       iceState();
       let local=0,remote=0,pairs=0,requests=null,responses=null,selected=false;
       stats.forEach(v=>{
@@ -249,6 +260,7 @@ function openPeer(p,play,fail){
           if(/^video\/(rtx|red|ulpfec|flexfec)/i.test(stats.get(v.codecId)?.mimeType))return;
           const stamp=performance.now();
           ice.video=rtcVideoStats(v,ice.video,stamp-lastVideoSample);
+          p.decoderIdleAt=ice.video.fps===0?stamp:null;
           lastVideoSample=stamp;
           p.videoPackets=ice.video.packetsReceived;
           p.decodedFrames=ice.video.framesDecoded;
@@ -259,10 +271,11 @@ function openPeer(p,play,fail){
       if(local)ice.local=Math.max(ice.local||0,local);
       if(remote)ice.remote=Math.max(ice.remote||0,remote);
       if(pairs||selected)Object.assign(ice,{pairs,requests,responses,selected});
-      if(audio&&p.ready&&!document.hidden&&lastAudioAt!=null&&
-         performance.now()-Math.max(lastAudioAt,p.resumedAt||0)>15000)
+      if(audio&&p.ready&&lastAudioAt!=null&&
+         performance.now()-Math.max(lastAudioAt,p.resumedAt||0)>=6000)
         fail(t('Audio stalled','Audio detenido'));
     }catch{/* Playback can continue even when statistics are unavailable. */}
+    finally{sampling=false;}
   }
   // A delayed offer may leave less than three seconds for the first stats poll.
   const lateSample=setTimeout(()=>{if(!closed&&viewer&&!p.ready)sample();},8000);
@@ -324,7 +337,8 @@ function openPeer(p,play,fail){
     if(closed)return;
     stage=t('Bridge unavailable','Puente no disponible');
     const response=await fetch('/api/'+path,{method:'POST',cache:'no-store',signal:abort.signal,
-      headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'offer',offer:pc.localDescription.sdp,source:p.recovery?.recorderOnce?'recorder':undefined})});
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'offer',offer:pc.localDescription.sdp,
+        source:p.tapOnly?'tap':p.recovery?.recorderOnce?'recorder':undefined})});
     const result=await response.json();
     if(!response.ok){
       switch(result?.code){
@@ -345,6 +359,7 @@ function openPeer(p,play,fail){
     renewedAt=Date.now();
     if(closed){closeViewer(viewer);return;}
     if(['camera','tap','recorder'].includes(result.source))ice.source=result.source;
+    if(p.tapOnly&&ice.source!=='tap')return fail(t('Shared feed unavailable','Señal compartida no disponible'));
     stage=t('Browser rejected the media format','El navegador rechazó el formato multimedia');
     const tailIP=response.headers?.get?.('X-VeoVeo-Tailnet-IPv4');
     const sdp=tailnetAnswer(result.answer,tailIP);
@@ -353,7 +368,14 @@ function openPeer(p,play,fail){
     if(closed)return;
     ice.remote=(sdp.match(/^a=candidate:/gm)||[]).length;
     iceState();
-    statsTimer=setTimeout(()=>{if(!closed)sample();},3000);
+    // Local stats can detect a dead audio stream before the next HTTP
+    // lease renewal. Silence still delivers packets and is not an outage.
+    function pollStats(){
+      if(closed)return;
+      sample();
+      statsTimer=setTimeout(pollStats,2000);
+    }
+    statsTimer=setTimeout(pollStats,3000);
     const check=async(retry=false)=>{
       if(closed||checking||document.hidden)return;
       clearTimeout(renewRetry);
@@ -361,7 +383,6 @@ function openPeer(p,play,fail){
       try{
         await api(path,{action:'renew',viewer});
         renewedAt=Date.now();
-        if(!closed)sample();
       }catch(err){
         if(closed)return;
         // One missed HTTP response doesn't mean a live publisher is gone.
@@ -375,7 +396,7 @@ function openPeer(p,play,fail){
     p.resumeLease=()=>{if(Date.now()-renewedAt>=7000)check();};
     // A dead publisher may stop presenting frames without an ICE event.
     // Ask the recorder once per interruption before giving up on the peer.
-    p.checkStall=check;
+    p.checkStall=()=>{sample();check();};
     timer=setInterval(check,7000);
   }
   connect().catch(()=>{if(!closed)fail(stage);});

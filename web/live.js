@@ -322,7 +322,8 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   const video=peer?.video||continuation?.next||document.createElement('video'), tile=media.parentNode;
   const attempt=recovery.tries;
   const p=Object.assign(peer||{},{media,video,c,quality,base:continuation?.at??ui.seek,
-    dead:false,ready:false,started:peer?.started??performance.now(),attempt,recovery});
+    dead:false,ready:false,started:peer?.started??performance.now(),attempt,recovery,
+    rtcRecoveryMs:recovery.rtcRecoveryMs});
   players.push(p);
   tile.dataset.quality=quality;
   delete tile.dataset.transport;
@@ -439,6 +440,8 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     if(p.engine==='WebRTC'){
       if(document.hidden)return parkPeer();
       recovery.afterRTC=true;
+      if(p.ready&&p.frameAt!=null&&p.frameAt>=(p.resumedAt||0))recovery.lostAt=p.frameAt;
+      if(p.playedAt&&progress-p.playedAt>=30000)recovery.tapDelay=0;
       const failure={reason,engine:p.engine,quality,stamp:now()};
       liveFailures.set(c.id,failure);
       rtcFailures.set(c.id,failure);
@@ -456,7 +459,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
           if(document.hidden){p.retryNow=rejoin;return;}
           replaceFeed(p,quality,recovery);
         };
-        p.retry=setTimeout(retry,1500);
+        p.retry=setTimeout(retry,650);
         Promise.resolve(p.closePeer?.()).then(()=>{
           if(p.dead)return;
           clearTimeout(p.retry);
@@ -525,6 +528,12 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   function measuredFrame(stamp) {
     if(!active())return;
     if(p.firstMs==null)p.firstMs=Math.max(0,Math.round(stamp-p.started));
+    if(p.delivery==='rtc'&&recovery.lostAt!=null){
+      // Include detection, retries and any intervening HLS. A later
+      // seamless return from the recorder relay keeps the measured gap.
+      if(!document.hidden)p.rtcRecoveryMs=recovery.rtcRecoveryMs=Math.max(0,Math.round(stamp-recovery.lostAt));
+      delete recovery.lostAt;
+    }
     p.frameAt=stamp;
     if(!p.lastSample||stamp-p.lastSample>500){
       p.lastSample=stamp;
@@ -534,7 +543,8 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       const nativeStart=!edge&&video.getStartDate?.();
       const edgeMs=edge?+edge:(+nativeStart+video.currentTime*1000);
       const latency=edgeMs>0&&Number.isFinite(edgeMs)?Math.max(0,now()-edgeMs):null;
-      recentFeed.set(c.id,{quality,delivery:p.delivery,engine:p.engine,firstMs:p.firstMs,stamp,buffer,latency,attempt});
+      recentFeed.set(c.id,{quality,delivery:p.delivery,engine:p.engine,firstMs:p.firstMs,
+        rtcRecoveryMs:p.rtcRecoveryMs,stamp,buffer,latency,attempt});
       if(recentFeed.size>128)recentFeed.delete(recentFeed.keys().next().value);
     }
   }
@@ -654,8 +664,22 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   };
   video.addEventListener('timeupdate',moving);
   function recoverRTC(){
-    if(p.ready&&p.delivery!=='rtc'&&!p.cancelProbe&&!tile.dataset.wallHls&&wantsRTC(p))
-      probeRTC(p,next=>replaceFeed(p,quality,undefined,next));
+    if(!p.ready||p.cancelProbe||tile.dataset.wallHls)return;
+    // An RTC connection to the rolling recorder playlist is a fallback
+    // too. Rejoin the shared feed without waiting for this peer to die.
+    if(p.delivery==='rtc'){
+      if(p.ice?.source!=='recorder')return;
+      const stamp=performance.now();
+      if(stamp<p.probeAfter)return;
+      // A tap that repeatedly starts then dies must not cause the tile
+      // to alternate every few seconds while its recorder relay is good.
+      if(stamp-p.playedAt<recovery.tapDelay)return;
+      if(stamp-p.playedAt<4000&&stamp-Math.max(p.frameAt,p.resumedAt||0)<750)return;
+    }
+    if(!wantsRTC(p))return;
+    probeRTC(p,next=>replaceFeed(p,quality,{passes:{},tries:0,holdUntil:0,
+      tapDelay:next.tapOnly?Math.min(60000,(recovery.tapDelay||4000)*2):0,
+      rtcRecoveryMs:recovery.rtcRecoveryMs,lostAt:recovery.lostAt},next));
   }
   p.resumeLive=(online=false)=>{
     if(document.hidden)return;
@@ -676,6 +700,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       recoverRTC();
     }
   };
+  const startRTC=peer||(!tile.dataset.wallHls&&wantsRTC(p));
   p.watch=setInterval(()=>{
     if(document.hidden||blocked||p.queued)return;
     moving();
@@ -683,7 +708,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     recoverRTC();
     const stamp=performance.now(),elapsed=stamp-progress;
     const frameAge=stamp-Math.max(p.frameAt||p.started,p.resumedAt||0);
-    if(p.ready&&p.delivery==='rtc'&&frameAge>1000&&p.checkedFrame!==p.frameAt){
+    if(p.ready&&p.delivery==='rtc'&&frameAge>750&&p.checkedFrame!==p.frameAt){
       p.checkedFrame=p.frameAt;
       p.checkStall?.();
     }
@@ -691,7 +716,10 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     const period=Math.max(p.targetSeconds||0,playlist?.target_s||0,playlist?.segment_s||0);
     // RTC has no playlist to refill. Once decoding has started, detect a
     // silent video stall without waiting through an HLS segment timeout.
-    const grace=p.ready&&p.delivery==='rtc'?3500:
+    // A fresh zero-fps measurement corroborates a visible frame stall.
+    // Keep a longer grace if decoding continues or reports are missing.
+    const idle=p.decoderIdleAt>Math.max(p.frameAt,p.resumedAt||0);
+    const grace=p.ready&&p.delivery==='rtc'?(idle?1500:2500):
       Math.min(18000,Math.max(p.ready?8500:10000,period*1500+2000));
     // After sleep or a network break the playhead can fall outside the rolling
     // playlist. Rejoin the live window once before discarding a working decoder.
@@ -711,8 +739,8 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       replaceFeed(p,'sub',recovery);
     }
     else if(video.paused&&p.ready)playLive();
-  },1000);
-  if(peer||(!tile.dataset.wallHls&&wantsRTC(p))){
+  },startRTC?500:1000);
+  if(startRTC){
     p.engine='WebRTC';p.delivery='rtc';
     p.failPeer=fallback;
     if(peer){
