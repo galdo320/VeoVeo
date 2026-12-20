@@ -1,5 +1,13 @@
 # VeoVeo preview validation
 
+## 0.9.4 Damaged keyframes and parked vehicles
+
+Use four loopback streams with distinct audio, 20 fps and two-second keyframe spacing. Compare a clean run with a damaged IDR in an established stream. Check the time between presented frames in WebKit and Chromium. An advancing audio clock alone cannot prove that pictures resumed. Verify that one bad IDR can recover on the same peer and that a sustained stall still triggers recovery. Run the four-camera AI checks below as well.
+
+For an H.264 input over RTSP/TCP, compare elementary payloads from the publisher and MP4. Test a source that supplies an incomplete keyframe with consecutive packet numbers and a source that skips packet numbers. Both can damage video. Only the latter should increment the input gap counter. Repeat with an audio gap and confirm that the recorder continues writing video.
+
+Run `python3 -B -m unittest testlab.test_vehicle_motion testlab.test_ai testlab.test_ai_vision testlab.test_ai_gemma testlab.test_recorder_recovery testlab.test_record_check` and `node --test testlab/*.test.js`. Check repeated parking, obstruction, changes in lighting, a pedestrian near a parked car and displacement after a long stop. Confirm that only the selected subject is cropped for a caption and that rejected captions leave labels intact.
+
 ## 0.9.3 Recovery during local analysis
 
 The 0.9.1 and 0.9.2 previews were withdrawn after recording interruptions. Exercise an RTSP disconnect after a working session and a delayed file close while frames continue. Check that a true stall is still detected, the other cameras keep recording, and no reconnection occurs for the delayed close alone. Compare the embedded frame sequence and audio counts with each source. Test both a stable clock and one with a long sample followed by compressed timestamps. An overlap must never be deducted from a gap in the diagnostic report.

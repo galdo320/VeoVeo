@@ -1,9 +1,10 @@
 """Synthetic, in-memory traffic scenes. No models or camera files required."""
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
-from nvr.vehicle_motion import moving_vehicles
+from nvr.vehicle_motion import Parking, moving_vehicles
 
 
 def car(x, y=38, label='car', score=.85, width=28, height=14):
@@ -108,3 +109,53 @@ class VehicleMotionTests(unittest.TestCase):
         first[1].flags.writeable = last[1].flags.writeable = False
         self.assertEqual(moving_vehicles([first,([],None),last]), [[a],[],[b]])
         self.assertEqual(first[0], [car(10)])
+
+    def test_stationary_box_shrinks_at_one_end_with_occlusion(self):
+        a, b = car(28), car(45, width=11)
+        samples = [frame(a), frame(b), frame(a)]
+        self.assertEqual(moving_vehicles(samples), [[],[],[]])
+
+    def test_reappearance_after_detection_gap_is_not_a_departure(self):
+        a = car(34)
+        samples = [frame(a), frame(a), frame(), frame(), frame(), frame(a), frame(a)]
+        self.assertEqual(moving_vehicles(samples), [[]]*len(samples))
+
+    def test_crossing_vehicle_does_not_inherit_occluded_truck_label(self):
+        truck = car(60, label='truck', score=.95)
+        passing = [car(52), car(68)]
+        samples = ([frame(truck)]*4 +
+                   [frame(d, visible=[truck,d]) for d in passing] + [frame(truck)]*2)
+        self.assertEqual(moving_vehicles(samples), [[]]*4 + [[d] for d in passing] + [[]]*2)
+
+    def test_camera_shift_moves_textured_background_too(self):
+        a, b = car(30, width=10), car(34, width=10)
+        first, second = frame(a), frame(b)
+        first[1][:30, ::8] = 230
+        first[1][:30, 1::8] = 230
+        first[1][60:, ::8] = 230
+        first[1][60:, 1::8] = 230
+        second[1][:] = np.roll(first[1], 4, axis=1)
+        self.assertEqual(moving_vehicles([first,second]), [[],[]])
+        self.assertEqual(moving_vehicles([frame(a),frame(b)]), [[a],[b]])
+
+    def test_long_parked_vehicle_ignores_flash_but_can_drive_away(self):
+        a, b = car(40, label='truck'), car(55, label='truck')
+        parking = Parking()
+        with patch('nvr.vehicle_motion.time.monotonic', return_value=0):
+            self.assertEqual(moving_vehicles([frame(a)]*3, parking), [[]]*3)
+        with patch('nvr.vehicle_motion.time.monotonic', return_value=13*3600):
+            hidden = [frame(a),frame()]
+            self.assertEqual(moving_vehicles(hidden, parking), [[],[]])
+            self.assertEqual(moving_vehicles(hidden, Parking()), [[a],[]])
+            self.assertEqual(moving_vehicles([frame(a), frame(b)], parking), [[a],[b]])
+        with patch('nvr.vehicle_motion.time.monotonic', return_value=25*3600):
+            self.assertEqual(moving_vehicles(hidden, parking), [[a],[]])
+
+    def test_memory_contains_only_bounded_positions_and_times(self):
+        parking = Parking()
+        for i in range(50):
+            moving_vehicles([frame(car((i%10)*14, (i//10)*12, width=8, height=6))]*3, parking)
+        self.assertEqual(len(parking.spots),24)
+        for box, timestamp in parking.spots:
+            self.assertTrue(len(box)==4 and all(isinstance(x,int) for x in box))
+            self.assertIsInstance(timestamp,float)

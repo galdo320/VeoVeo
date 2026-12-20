@@ -45,6 +45,13 @@ function deferRTC(p){
   if(rtcBackoff.size>128)rtcBackoff.delete(rtcBackoff.keys().next().value);
 }
 
+// Use the element's output counter when available. A zero total is also
+// reported by browsers that do not implement this for a MediaStream.
+function displayedRTCFrames(video){
+  const q=video.getVideoPlaybackQuality?.();
+  return q?.totalVideoFrames>0?Math.max(0,q.totalVideoFrames-(q.droppedVideoFrames||0)):null;
+}
+
 // Keep playing HLS or the segment-based recorder relay while a muted peer
 // proves it can deliver moving video and the requested audio. A working
 // relay is worth replacing only with the shared, unsegmented live feed.
@@ -59,15 +66,19 @@ function probeRTC(current,adopt){
   const p={video,c:current.c,recovery:{},started:performance.now(),ready:false,tapOnly};
   const available=()=>!document.hidden&&!current.dead&&!current.error&&
     current.media.isConnected&&ui.seek===null&&rtcEligible(current);
+  let poll,frameToken;
+  function stopWatching(){
+    clearInterval(poll);
+    if(frameToken!=null)video.cancelVideoFrameCallback?.(frameToken);
+  }
   const cancel=()=>{
     if(current.cancelProbe!==cancel)return;
     p.releaseStart();
     current.cancelProbe=null;
-    clearInterval(poll);
+    stopWatching();
     video.remove();
     p.closePeer?.();
   };
-  let poll;
   current.cancelProbe=cancel;
   p.failPeer=()=>{
     if(current.cancelProbe!==cancel)return;
@@ -83,28 +94,49 @@ function probeRTC(current,adopt){
     if(!available())return cancel();
     p.started=performance.now();
     current.media.append(video);
-    let first;
+    let first,shown=0;
     const play=()=>{
       video.play().catch(()=>{if(current.cancelProbe===cancel)p.failPeer();});
-      poll=setInterval(()=>{
+      function verify(){
+        if(current.cancelProbe!==cancel)return;
         if(!available())return cancel();
-        if(video.paused||video.readyState<2||!video.videoWidth)return;
         const audio=video.srcObject?.getAudioTracks()[0];
-        if(p.c.audio&&p.c.audio_codec&&(!audio||audio.muted||audio.readyState!=='live'))return;
+        if(video.paused||video.readyState<2||!video.videoWidth||
+            (p.c.audio&&p.c.audio_codec&&(!audio||audio.muted||audio.readyState!=='live'))){
+          first=null;
+          return;
+        }
         // A stale, nonzero decoder counter is not proof of progress.
-        // WebKit can keep currentTime at zero for a live MediaStream.
-        const frames=video.getVideoPlaybackQuality?.().totalVideoFrames;
-        const count=frames||p.decodedFrames||0;
-        if(!first){first={count,time:video.currentTime};return;}
-        if(!(count>first.count||(!count&&video.currentTime>first.time)))return;
-        clearInterval(poll);
+        // Require two samples from the same source, with audio ready.
+        const displayed=shown?null:displayedRTCFrames(video);
+        const source=shown?'presented':displayed!=null?'displayed':p.decodedFrames?'decoded':'clock';
+        const count=shown||(displayed??(p.decodedFrames||video.currentTime));
+        if(!first||first.source!==source){
+          first={source,count};
+          return;
+        }
+        if(!(count>first.count))return;
+        stopWatching();
         p.releaseStart();
         current.cancelProbe=null;
         video.style.removeProperty('opacity');
         video.style.removeProperty('pointer-events');
         video.removeAttribute('aria-hidden');
         adopt(p);
-      },200);
+      }
+      // A WebKit MediaStream may report currentTime=0 and no quality
+      // counters. Use presented frames instead of waiting for stats polls.
+      // Keep polling for older browsers or a suppressed hidden video.
+      poll=setInterval(verify,200);
+      if(video.requestVideoFrameCallback){
+        const sample={delivery:'rtc'};
+        const frame=(_,meta)=>{
+          if(current.cancelProbe!==cancel)return;
+          if(frameAdvanced(sample,meta)){shown++;verify();}
+          if(current.cancelProbe===cancel)frameToken=video.requestVideoFrameCallback(frame);
+        };
+        frameToken=video.requestVideoFrameCallback(frame);
+      }
     };
     try{openPeer(p,play,reason=>p.failPeer(reason));}
     catch{p.failPeer();}

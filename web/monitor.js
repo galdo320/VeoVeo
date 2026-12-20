@@ -309,6 +309,11 @@ function drawDiagnostics(panel) {
     <div class="diagCols"><section><h3>${t('Recorder','Grabador')}</h3>
     ${row(t('Configured stream','Flujo configurado'),describeStream(c.streams?.main||c))}
     ${health.arrival_clock?row(t('Recording clock','Reloj de grabación'),t('Recorder · packet arrival','Grabador · llegada de paquetes')):''}
+    ${health.rtp_monitor?row(t('Missing input RTP packets · total','Paquetes RTP faltantes en la entrada · total'),health.rtp_missing??0):''}
+    ${health.rtp_monitor&&health.rtp_last_missing_ms?row(t('Last input RTP gap','Último salto RTP en la entrada'),
+      dayLabel(health.rtp_last_missing_ms)+' · '+timeOf(health.rtp_last_missing_ms,true)):''}
+    ${health.rtp_monitor&&health.input_blocked_ms?row(t('Input queue last filled','Última vez que se llenó la cola de entrada'),
+      dayLabel(health.input_blocked_ms)+' · '+timeOf(health.input_blocked_ms,true)):''}
     ${row(t('Write rate','Tasa de escritura'),unit(health.bitrate_bps/1e6,'Mb/s'))}
     ${row(t('Average bitrate','Bitrate promedio'),unit(rate/1e6,'Mb/s'))}
     ${row(t('Frame rate','Cuadros por segundo'),unit(health.fps,'fps'))}

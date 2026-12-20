@@ -28,6 +28,10 @@ Check **Diagnostics → WebRTC · Current → Source**. **Shared live feed** tak
 
 If ICE is connected and packets arrive but decoded frames stay at zero, check the keyframe, loss and retransmission counters. Increasing packet loss or repeated freezes can point to delivery problems. A zero keyframe count means the decoder has yet to produce a complete keyframe. The previous failure stays visible after recovery. Counters alone do not locate a lost packet.
 
+For H.264 over RTSP/TCP, check **Recorder → Missing input RTP packets · total** and **Last input RTP gap** at the time of a freeze. These count sequence gaps reported at the recorder input, including audio. **Input queue last filled** flags a delay draining incoming data. Compare with the WebRTC counters for the same period. Save the time and play a completed recording across that point. Damage in both paths can predate the browser. A damaged source frame can arrive with continuous packet numbers, so a zero counter cannot rule it out.
+
+The viewer allows time for a fresh keyframe before replacing a connected stream. With a two-second keyframe interval, one damaged keyframe can still cause about two seconds of frozen video. Missing picture data cannot be recreated by the viewer.
+
 To measure delay, point a test camera at a running millisecond clock and photograph the clock beside the live tile in one shot. Compare the two times across several samples after startup. Network round trip, jitter buffer and first-frame time each measure a different part of the playback path.
 
 1. Check the recording timeline and open a recent clip. A healthy recording can coexist with a failed live session.
@@ -41,7 +45,7 @@ Confirm that the selected profile has an audio track and audio is enabled for th
 
 ## Recording gaps or a full drive
 
-Open **Camera options → Diagnostics → Check recording**. Compare the most recent gap with the last reconnect time. A missing audio track can delay video writes. Version 0.9.3 limits how long the recorder buffers other packets while waiting for audio. Check the camera's own stream and network if video still stops arriving. VeoVeo cannot reconstruct frames lost at the source.
+Open **Camera options → Diagnostics → Check recording**. Compare the most recent gap with the last reconnect time. A missing audio track can delay video writes. Version 0.9.4 limits how long the recorder buffers other packets while waiting for audio. Check the camera's own stream and network if video still stops arriving. VeoVeo cannot reconstruct frames lost at the source.
 
 While a writer is recovering, the viewer can temporarily lose its direct camera option. The recorder gets the available connection first. Under **Settings → Local AI**, check whether Gemma is paused for recording or is waiting for memory. A new description requires a qualifying event and 6 GiB available to the recorder. Use **Events → With description** to see saved results.
 

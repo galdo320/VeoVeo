@@ -24,11 +24,11 @@ Allow room for the downloads on the volume containing the recorder configuration
 
 The vehicle labels cover cars, trucks, buses, bicycles and motorcycles. Animal labels include cats, dogs, birds, horses, sheep, cows and bears. The detector has no dedicated parcel label. Movement can still appear as **Motion** if the detector found nothing or skipped a sample.
 
-### Moving vehicles in 0.9.3
+### Moving vehicles in 0.9.4
 
-VeoVeo checks for movement in the vehicle's own area across at least two distinct snapshots of a new event. It compares positions and changes in the image, including arrivals and departures. A pedestrian passing a parked car can still trigger **People**. The filter keeps no long-term parking map and leaves past labels and recordings unchanged.
+VeoVeo checks for movement in the vehicle's own area across at least two distinct snapshots of a new event. It compares positions and changes in the image, including arrivals and departures. A pedestrian passing a parked car can still trigger **People**. When a vehicle stays in place, the AI worker can remember up to 24 positions per camera in RAM for 24 hours after the last stable observation. This helps reject a temporary obstruction or a missed detection. Actual displacement can still qualify at a known spot. Restarting the worker clears these positions. Existing events and recordings stay unchanged.
 
-The check uses up to 12 snapshots. It can miss a distant vehicle, a very slow departure, a short event with only one image, or movement after the last sample. Shadows, reflections and moving cameras can still produce false positives.
+The worker checks up to 32 distinct snapshots per event in overlapping groups of 12. It only sees samples taken during motion events. It cannot establish how long a car has been parked between events. It can miss a distant vehicle, a very slow departure, a short event with only one image, or movement after the last sample. Shadows, reflections and moving cameras can still produce false positives.
 
 The motion preview and the recorded video can arrive at different times. VeoVeo requests up to 20 seconds of available video after the end of motion for playback and export, subject to the 15-minute clip limit. New event protections also cover the extra 20 seconds. This margin cannot restore missing video. If an event just ended, wait for the recorder to finish the segment and reopen the clip.
 
@@ -38,7 +38,7 @@ The motion preview and the recorded video can arrive at different times. VeoVeo 
 
 Choose **Settings → Local AI → Download Gemma**. Wait for **Ready** and turn on **Event descriptions**. Keep object detection enabled. Use the **With description** filter in **Events**.
 
-Gemma 4 E2B receives one image from a labeled event, prioritizing people, and produces a short Spanish caption. A caption may suggest a delivery. It cannot confirm that a package arrived or establish someone's occupation or intentions. It may miss details or invent them. Labels can appear before the caption.
+YOLOX-Nano supplies the labels. Gemma 4 E2B receives one cropped image for a short Spanish caption. People take priority, followed by animals and moving vehicles. For vehicles Gemma is asked for type and color. A text check rejects common references to parked vehicles and vehicle mentions when the subject is a person or animal. A rejected description leaves the event labels intact. A caption may suggest a delivery. It cannot confirm that a package arrived or establish someone's occupation or intentions. It may miss details or invent them. Labels can appear before the caption.
 
 ## Register or remove a person
 
@@ -82,6 +82,6 @@ Gemma processes one event at a time, with at most four waiting. Queued images ex
 The recorder downloads only requested components and verifies their sizes and SHA-256 digests. Inference runs locally. The download requests contain no camera frames, names or face templates. Download services receive ordinary network requests, including the source IP address.
 
 - **Vision** uses [YOLOX-Nano, YuNet and SFace](../nvr/ai_vision.py) from GitHub and [OpenCV 4.13.0.92](../nvr/ai_assets.py) from Python's package hosting service. The face models ship with the vision download. Using them requires turning on face matching.
-- **Descriptions** use [Gemma 4 E2B Q4_0 and its Q8_0 vision projector](../nvr/ai_gemma.py) from Hugging Face. VeoVeo fetches the [llama.cpp b9430 runtime](https://github.com/galdo320/VeoVeo/releases/download/v0.9.3/VeoVeo-GemmaRuntime-0.9.3-linux-amd64.gz) from GitHub. [Runtime notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.3/VeoVeo-GemmaRuntime-Notices.txt) list the upstream software.
+- **Descriptions** use [Gemma 4 E2B Q4_0 and its Q8_0 vision projector](../nvr/ai_gemma.py) from Hugging Face. VeoVeo fetches the [llama.cpp b9430 runtime](https://github.com/galdo320/VeoVeo/releases/download/v0.9.4/VeoVeo-GemmaRuntime-0.9.4-linux-amd64.gz) from GitHub. [Runtime notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.4/VeoVeo-GemmaRuntime-Notices.txt) list the upstream software.
 
 The recorder keeps the models and encrypted face registry in its configuration volume under `local-ai`. The event database stores labels, match IDs and descriptions. Deleting an event removes its analysis from the live database. See [application updates and rollback](UPDATES.md#optional-local-ai-components) for what happens to this data when versions change.

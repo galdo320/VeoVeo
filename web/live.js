@@ -657,10 +657,12 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   // for play() before fetching a first frame. Check progress after it too.
   const moving=()=>{
     if(!active()||!video.videoWidth||video.paused||video.readyState<2)return;
-    if(video.requestVideoFrameCallback&&!p.frameAt)return;
+    if(video.requestVideoFrameCallback&&p.frameAt==null)return;
     // A live MediaStream can keep a fixed currentTime on WebKit. A new
-    // presentation counts as progress even when the media clock stays at 0.
-    const next=p.delivery==='rtc'&&video.requestVideoFrameCallback?p.frameAt:video.currentTime;
+    // presentation counts even if the clock stays at 0. Conversely, audio
+    // can advance the clock while every incoming picture is dropped.
+    const next=p.delivery!=='rtc'?video.currentTime:video.requestVideoFrameCallback?
+      p.frameAt:displayedRTCFrames(video)??video.currentTime;
     if(next===position)return;
     position=next;
     if(!video.requestVideoFrameCallback)measuredFrame(performance.now());
@@ -679,7 +681,10 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   };
   video.addEventListener('timeupdate',moving);
   function recoverRTC(){
-    if(!p.ready||p.cancelProbe||tile.dataset.wallHls)return;
+    if(p.cancelProbe||tile.dataset.wallHls)return;
+    // Native HLS startup can outlast the entire WebRTC cooldown. Try a
+    // muted peer in parallel, without tearing down the playlist on failure.
+    if(!p.ready&&!(recovery.afterRTC&&p.engine&&p.delivery!=='rtc'))return;
     // An RTC connection to the rolling recorder playlist is a fallback
     // too. Rejoin the shared feed without waiting for this peer to die.
     if(p.delivery==='rtc'){
@@ -709,6 +714,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     // Background tabs can suspend both playback and frame callbacks. Keep
     // the real last-frame timestamp for diagnostics while restarting the watchdog.
     progress=p.resumedAt=performance.now();
+    delete p.checkedFrame;
     if(p.ready&&!blocked){
       if(ui.sound===p.c.id&&video.muted)setPlayerSound(p,true);
       if(video.paused)playLive();
@@ -717,7 +723,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   };
   const startRTC=peer||(!tile.dataset.wallHls&&wantsRTC(p));
   p.watch=setInterval(()=>{
-    if(document.hidden||blocked||p.queued)return;
+    if(!active()||document.hidden||blocked||p.queued)return;
     moving();
     if(p.leaseExpired?.())return rejoin();
     recoverRTC();
@@ -731,10 +737,12 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     const period=Math.max(p.targetSeconds||0,playlist?.target_s||0,playlist?.segment_s||0);
     // RTC has no playlist to refill. Once decoding has started, detect a
     // silent video stall without waiting through an HLS segment timeout.
-    // A fresh zero-fps measurement corroborates a visible frame stall.
-    // Keep a longer grace if decoding continues or reports are missing.
+    // After a damaged keyframe even zero decoded fps is expected until
+    // the next IDR (2 s plus jitter). Never extend this deadline on packets
+    // alone. Ended tracks, dead leases and failed connections fail directly.
     const idle=p.decoderIdleAt>Math.max(p.frameAt,p.resumedAt||0);
-    const grace=p.ready&&p.delivery==='rtc'?(idle?1500:2500):
+    const rtcGrace=!idle?2500:p.ice?.state==='disconnected'?1500:2250;
+    const grace=p.ready&&p.delivery==='rtc'?rtcGrace:
       Math.min(18000,Math.max(p.ready?8500:10000,period*1500+2000));
     // After sleep or a network break the playhead can fall outside the rolling
     // playlist. Rejoin the live window once before discarding a working decoder.
@@ -754,7 +762,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       replaceFeed(p,'sub',recovery);
     }
     else if(video.paused&&p.ready)playLive();
-  },startRTC?500:1000);
+  },startRTC?250:recovery.afterRTC?500:1000);
   if(startRTC){
     p.engine='WebRTC';p.delivery='rtc';
     p.failPeer=fallback;

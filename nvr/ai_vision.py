@@ -183,6 +183,27 @@ class Vision:
         small = cv.resize(frame, (160, 90), interpolation=cv.INTER_AREA)
         return self._objects(frame), cv.cvtColor(small, cv.COLOR_BGR2GRAY)
 
+    def subject_image(self, jpeg_bytes, box):
+        """Give the captioner one subject with a little context, never a second view."""
+        frame = self._image(jpeg_bytes)
+        h, w = frame.shape[:2]
+        x, y, dx, dy = box
+        # Include what a person may be carrying. Avoid widening a small crop
+        # to the whole parking area just to meet a preferred model resolution.
+        pad = .25 * max(dx*w, dy*h)
+        x0, x1 = max(0, round(x*w-pad)), min(w, round((x+dx)*w+pad))
+        y0, y1 = max(0, round(y*h-pad)), min(h, round((y+dy)*h+pad))
+        if min(x1-x0, y1-y0) < 8:
+            raise ValueError('invalid')
+        cv = self.cv
+        try:
+            ok, encoded = cv.imencode('.jpg', frame[y0:y1, x0:x1], [cv.IMWRITE_JPEG_QUALITY, 90])
+        except cv.error:
+            raise ValueError('invalid') from None
+        if not ok:
+            raise ValueError('invalid')
+        return encoded.tobytes()
+
     def _objects(self, frame):
         cv = self.cv
         height, width = frame.shape[:2]

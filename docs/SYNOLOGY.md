@@ -1,8 +1,8 @@
 # Manual Synology project (ZIP)
 
-**For a new x86-64 installation, [use the single SPK](SYNOLOGY-PACKAGE.md).** The instructions below apply only to the [optional project ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.9.3/VeoVeo-Synology-0.9.3.zip). Choose one installation method.
+**For a new x86-64 installation, [use the single SPK](SYNOLOGY-PACKAGE.md).** The instructions below apply only to the [optional project ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.9.4/VeoVeo-Synology-0.9.4.zip). Choose one installation method.
 
-**Looking for [Tailscale remote access](TAILSCALE.md)?** The 0.9.3 preview supports remote access and automatic tsnet updates on compatible Synology SPK installations only. This manual ZIP uses the LAN setup below. If you already run the SPK, update VeoVeo through **Settings → Updates** and leave your recorder in place.
+**Looking for [Tailscale remote access](TAILSCALE.md)?** The 0.9.4 preview supports remote access and automatic tsnet updates on compatible Synology SPK installations only. This manual ZIP uses the LAN setup below. If you already run the SPK, update VeoVeo through **Settings → Updates** and leave your recorder in place.
 
 Use a NAS that supports [Container Manager projects](https://kb.synology.com/en-global/DSM/help/ContainerManager/docker_project) and 64-bit Linux containers. The first build downloads images and packages. Allow extra time for that build. The setup assistant itself works offline.
 

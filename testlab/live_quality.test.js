@@ -100,7 +100,7 @@ test('explicit preferences are per camera and survive reload, playback and a mis
 });
 
 // Run the live tile's actual retry and remount logic without media or a network.
-function liveTile(hidden){
+function liveTile(hidden,frameCallbacks=true){
   const c={...camera('gate'),audio:true,audio_codec:'aac',recording:true};
   const ctx=viewer([c]),offers=[];
   // Advance the real start queue separately from watchdog and media timers.
@@ -121,11 +121,12 @@ function liveTile(hidden){
     performance:{now:()=>now},RTCPeerConnection:class {},
     clearInterval(){},setInterval:fn=>fn,clearTimeout:id=>pending.delete(id),
     setTimeout(fn,delay){pending.set(fn,now+delay);return fn;},
-    openPeer(p,play,fail){p.ice={source:p.recovery.recorderOnce?'recorder':'tap'};offers.push({p,play,fail});}
+    openPeer(p,play,fail){p.ice={state:'connected',source:p.recovery.recorderOnce?'recorder':'tap'};offers.push({p,play,fail});}
   });
   const element=()=>({append(){},addEventListener(){},removeAttribute(){},load(){},remove(){},canPlayType:()=>'maybe',
     style:{removeProperty(){}},setAttribute(){},play:()=>Promise.resolve(),
-    requestVideoFrameCallback(fn){this.show=fn;return 1;},buffered:{length:0},seekable:{length:0}});
+    requestVideoFrameCallback:frameCallbacks?function(fn){this.show=fn;return 1;}:undefined,
+    buffered:{length:0},seekable:{length:0}});
   Object.assign(ctx.document,{hidden,createElement:element});
   const tile={dataset:{},classList:{contains:()=>false},
     querySelector:s=>s==='.viewQuality'?{replaceChildren(){}}:s==='.rec'?{}:null};
@@ -195,12 +196,35 @@ test('a failed recorder attempt does not pin later WebRTC offers to a stale play
   assert.equal(view.player.ice.source,'recorder');
   view.offers[1].fail('Recorder unavailable');
   assert.equal(view.player.engine,'Native HLS');
-  view.advance(1200);
-  view.player.watch();
-  view.advance(10000);
-  view.player.watch();
-  view.advance(1200);
-  assert.equal(view.offers[2].p.ice.source,'tap');
+  const hls=view.player;
+  view.advance(1199);
+  hls.watch();
+  view.advance();
+  assert.equal(view.offers.length,2);
+  view.advance(1);
+  hls.watch();
+  view.advance();
+  // Native HLS can spend 10 s fetching the first segment on Safari.
+  // Reopen WebRTC as soon as its own cooldown expires, even then.
+  const candidate=view.offers[2];
+  assert.equal(candidate.p.ice.source,'tap');
+  assert.equal(view.player,hls);
+  assert.equal(hls.ready,false);
+  assert.equal(candidate.p.video.muted,true);
+  hls.watch();
+  view.advance();
+  assert.equal(view.offers.length,3);
+  const video=candidate.p.video;
+  let cancelled=0;
+  video.cancelVideoFrameCallback=()=>{cancelled++;};
+  candidate.play();
+  const late=video.show;
+  candidate.fail('Unavailable');
+  assert.equal(cancelled,1);
+  late(view.ctx.performance.now(),{mediaTime:0,presentedFrames:1});
+  assert.equal(video.show,late);
+  assert.equal(view.player,hls);
+  assert.equal(view.ctx.wantsRTC(hls),false);
   assert.equal(view.player.video.muted,false);
 });
 
@@ -234,7 +258,36 @@ test('a new recording session bypasses the WebRTC cooldown once without dropping
   assert.equal(view.player,view.offers[2].p);
 });
 
-test('a short pause keeps the peer, a confirmed decoder stall restores audio and measures the entire gap',async()=>{
+test('one lost keyframe keeps a connected peer through the next IDR, including jitter',()=>{
+  for(const state of ['connected','completed']){
+    const view=liveTile(false);
+    const p=view.player;
+    let checks=0;
+    p.ice.state=state;
+    p.ice.video={freezeCount:1,framesDropped:2};
+    p.checkStall=()=>{checks++;p.decoderIdleAt=view.ctx.performance.now();};
+    view.frame(1);
+    for(const delay of [1000,600,500]){
+      view.advance(delay);
+      p.watch();
+      assert.equal(p.error,undefined);
+    }
+    view.advance(100);
+    view.frame(2);
+    view.advance(500);
+    p.watch();
+    assert.equal(checks,1);
+    assert.equal(view.offers.length,1);
+    assert.equal(view.player,p);
+    assert.equal(p.ice.video.freezeCount,1);
+    assert.equal(p.ice.video.framesDropped,2);
+    assert.equal(p.quality,'main');
+    assert.equal(p.video.muted,false);
+    assert.equal(vm.runInContext('rtcFailures.size+rtcBackoff.size',view.ctx),0);
+  }
+});
+
+test('a short pause keeps the peer, a sustained decoder stall restores audio and measures the entire gap',async()=>{
   const view=liveTile(false);
   const p=view.player;
   let checks=0;
@@ -248,7 +301,7 @@ test('a short pause keeps the peer, a confirmed decoder stall restores audio and
   p.watch();
   assert.equal(checks,2);
   assert.equal(view.offers.length,1);
-  view.advance(600);
+  view.advance(1400);
   p.watch();
   await new Promise(resolve=>setImmediate(resolve));
   view.advance(400);
@@ -256,10 +309,84 @@ test('a short pause keeps the peer, a confirmed decoder stall restores audio and
   assert.equal(view.player.ice.source,'recorder');
   assert.equal(view.player.rtcRecoveryMs,undefined);
   view.frame(1);
-  assert.equal(view.player.rtcRecoveryMs,2000);
+  assert.equal(view.player.rtcRecoveryMs,2800);
   assert.equal(view.player.firstMs,400);
   assert.equal(view.player.video.muted,false);
   assert.equal(view.player.quality,'main');
+});
+
+test('a disconnected transport need not wait for a keyframe',async()=>{
+  const view=liveTile(false);
+  const p=view.player;
+  view.frame(1);
+  p.ice.state='disconnected';
+  view.advance(1000);
+  p.decoderIdleAt=view.ctx.performance.now();
+  view.advance(600);
+  p.watch();
+  await flushRetry(view);
+  assert.equal(view.offers.length,2);
+  assert.equal(view.player.ice.source,'recorder');
+});
+
+test('without frame callbacks, WebKit may have moving pictures and a fixed clock or the reverse',async()=>{
+  const view=liveTile(false,false);
+  const p=view.player;
+  const metrics={totalVideoFrames:1,droppedVideoFrames:0};
+  Object.assign(p.video,{videoHeight:1520,videoWidth:2688,readyState:4,paused:false,currentTime:0,
+    getVideoPlaybackQuality:()=>metrics});
+  p.watch();
+  assert.equal(p.ready,true);
+  for(let i=0;i<6;i++){
+    view.advance(500);
+    metrics.totalVideoFrames+=10;
+    p.watch();
+  }
+  assert.equal(view.player,p);
+  assert.equal(p.frameAt,view.ctx.performance.now());
+  for(let i=0;i<6;i++){
+    view.advance(500);
+    p.video.currentTime+=0.5;
+    metrics.totalVideoFrames+=10;
+    metrics.droppedVideoFrames+=10;
+    p.watch();
+  }
+  await flushRetry(view);
+  assert.equal(view.player.ice.source,'recorder');
+});
+
+test('a muted upgrade can prove motion on WebKit before stats arrive, only with live audio',()=>{
+  const view=liveTile(false);
+  const relay=view.player;
+  relay.ice.source='recorder';
+  view.frame(1);
+  view.advance(4000);
+  view.frame(2);
+  relay.watch();
+  view.advance();
+  const candidate=view.offers[1],video=candidate.p.video;
+  const audio={muted:true,readyState:'live'};
+  Object.assign(video,{paused:false,readyState:4,videoWidth:2688,videoHeight:1520,currentTime:0,
+    srcObject:{getAudioTracks:()=>[audio]}});
+  candidate.play();
+  const display=index=>{
+    view.advance(50);
+    video.show(view.ctx.performance.now(),{mediaTime:0,presentedFrames:index});
+  };
+  display(1);
+  display(2);
+  assert.equal(view.player,relay);
+  audio.muted=false;
+  display(3);
+  display(3);
+  assert.equal(view.player,relay);
+  display(4);
+  assert.equal(view.player,candidate.p);
+  assert.equal(video.muted,false);
+  assert.equal(relay.dead,true);
+  assert.equal(view.player.quality,'main');
+  display(5);
+  assert.equal(view.player.ready,true);
 });
 
 test('the relay retries only the shared feed without dropping working audio or resetting the global backoff',()=>{

@@ -77,6 +77,32 @@ class ClosedFileTiming(unittest.TestCase):
 
 
 class WriterRecovery(unittest.TestCase):
+    def test_input_rtp_gaps_are_diagnostic_only(self):
+        w = self.writer
+        w.progress('RTP: missed 15 packets')
+        self.assertNotIn('rtp_missing', w.stats)
+        w.stats['rtp_monitor'] = True
+        w.proc = Mock(stdout=io.BytesIO())
+        w.proc.stderr.read.side_effect = [
+            b'[rtsp @ address] RTP: missed 28 pack',
+            b'ets\n[rtsp @ address] RTP: missed 1 packets\n']
+        w.buffers = {w.proc.stdout: b'', w.proc.stderr: b''}
+        w.drain_reports()
+        self.assertNotIn('rtp_missing', w.stats)
+        with patch.object(C, 'now_ms', return_value=12345):
+            w.drain_reports()
+        for invalid in ['-2', '0', '100000', '1 additional']:
+            w.progress('RTP: missed ' + invalid + ' packets')
+        self.assertEqual(w.stats['rtp_missing'], 29)
+        self.assertEqual(w.stats['rtp_last_missing_ms'], 12345)
+        with patch.object(C, 'now_ms', return_value=15345):
+            w.progress('Thread message queue blocking; consider raising the thread_queue_size option')
+        self.assertEqual(w.stats['input_blocked_ms'], 15345)
+        self.assertNotIn('address', repr(w.stats))
+        self.assertEqual(w.stats['reconnects'], 0)
+        self.assertEqual(w.input_issue, '')
+        self.assertEqual(w.stats['last_frame_ms'], 0)
+
     def setUp(self):
         self.camera = dict(id='gate', name='Gate', recording=True, enabled=True, video_codec='h264')
         self.enterContext(patch.object(record_health, 'read', return_value=record_health.empty()))

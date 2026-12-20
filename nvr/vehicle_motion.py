@@ -1,6 +1,7 @@
 """Conservative motion evidence for vehicles in a short series of snapshots."""
 from collections import Counter
 from functools import lru_cache
+import time
 
 import numpy as np
 
@@ -31,6 +32,40 @@ def _distance(a, b):
     return distance
 
 
+def _same_spot(a, b):
+    # Partially hidden vehicles often shrink to one end of the original
+    # box or become a different class. Overlap covers those missed matches.
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    return (w > 0 and h > 0 and
+            w*h >= .60 * min((c[2]-c[0])*(c[3]-c[1]) for c in (a, b)))
+
+
+def _displaced(a, b):
+    # Require both edges to advance along an axis. A detector box growing,
+    # contracting or twitching a pixel is not evidence of translation.
+    for axis in (0, 1):
+        left = b[axis] - a[axis]
+        right = b[axis+2] - a[axis+2]
+        size = a[axis+2]-a[axis] + b[axis+2]-b[axis]
+        if left*right > 0 and abs(left+right) >= max(6, .28*size):
+            return True
+    return False
+
+
+class Parking:
+    """A bounded, per-camera hint for ambiguous disappearances. RAM only."""
+    def __init__(self):
+        self.spots = []
+
+    def known(self, box):
+        return any(_same_spot(box, old) for old, _ in self.spots)
+
+    def remember(self, box, now):
+        self.spots = [(old,t) for old,t in self.spots if not _same_spot(box, old)][-23:]
+        self.spots.append((box, now))
+
+
 def _tracks(frames):
     tracks = []
     for i, boxes in enumerate(frames):
@@ -52,7 +87,7 @@ def _tracks(frames):
     return tracks
 
 
-def moving_vehicles(samples):
+def moving_vehicles(samples, parking=None):
     """Return only vehicle detections supported by movement, per input frame.
 
     Inputs are chronological (detections, uint8 gray thumbnail) pairs. A
@@ -62,6 +97,10 @@ def moving_vehicles(samples):
     indexes = [i for i, (_, gray) in enumerate(samples) if gray is not None]
     if len(indexes) < 2:
         return result
+    if parking is None:
+        parking = Parking()
+    now = time.monotonic()
+    parking.spots = [(box,t) for box,t in parking.spots if now-t <= 24*3600]
     frames, images, masks = [], [], []
     for index in indexes:
         detections, gray = samples[index]
@@ -87,7 +126,16 @@ def moving_vehicles(samples):
         delta = images[i] - images[j]
         # Remove global exposure changes and ignore pedestrians in either
         # frame. Masked pixels still count in the box area denominator.
-        return (np.abs(delta - np.median(delta)) >= 22) & masks[i] & masks[j]
+        diff = (np.abs(delta - np.median(delta)) >= 22) & masks[i] & masks[j]
+        # Reject widespread camera shake or a light switch, but keep a
+        # large vehicle passing through an otherwise quiet background.
+        background = diff.copy()
+        for box, _ in frames[i] + frames[j]:
+            x, y, r, b = box
+            background[y:b, x:r] = False
+        if np.count_nonzero(background) > .18 * diff.size:
+            diff.fill(False)
+        return diff
 
     def changed(i, j, box, appearance=False):
         x, y, r, b = box
@@ -99,7 +147,12 @@ def moving_vehicles(samples):
         if appearance:
             # Without a second position, require a large, localized change
             # across the vehicle, not a sliver of motion on one side.
-            if count < .32 * region.size or any(_distance(box, old) < .38 for old, _ in frames[j]):
+            if count < .32 * region.size or parking.known(box):
+                return False
+            # Looking past a temporary loss of detection prevents both a
+            # false departure and a false arrival when an occlusion clears.
+            direction = 1 if j > i else -1
+            if any(_same_spot(box, old) for boxes in frames[j::direction] for old, _ in boxes):
                 return False
             margin = max(3, min(r-x, b-y)//2)
             outer = diff[max(0, y-margin):b+margin, max(0, x-margin):r+margin]
@@ -116,12 +169,21 @@ def moving_vehicles(samples):
         return left @ right <= .86 * np.sqrt((left @ left) * (right @ right))
 
     for track in _tracks(frames):
+        if len(track) >= 3 and _distance(track[0][1], track[-1][1]) < .18:
+            # A car crossing in front of a parked truck can inherit its
+            # track while the truck is occluded. Do not let those stationary
+            # endpoints win the class vote or become the caption subject.
+            passing = [item for item in track if _distance(track[0][1], item[1]) >= .18]
+            if passing:
+                track = passing
         evidence = set()
         for k, (i, a, _) in enumerate(track):
             for j, b, _ in track[k+1:]:
                 if i in evidence and j in evidence:
                     continue
-                if (_distance(a, b) >= .28 and changed(i, j, a) and changed(i, j, b)):
+                if (_displaced(a, b) and changed(i, j, a) and changed(i, j, b)
+                        and not any(other != b and _same_spot(a, other) for other, _ in frames[j])
+                        and not any(other != a and _same_spot(b, other) for other, _ in frames[i])):
                     evidence.update((i, j))
         # Check only the ends, never an intermittent detector miss in the
         # middle. A one-frame pass must differ from both neighbors if present.
@@ -136,6 +198,8 @@ def moving_vehicles(samples):
             if len(track) == 1 and track[0][2].get('score', 0) < .55:
                 continue
         if not evidence:
+            if len(track) >= 3 and all(_distance(track[0][1], box) < .20 for _, box, _ in track):
+                parking.remember(track[0][1], now)
             continue
         # Use the whole track to settle the class. At an arrival or departure
         # the first/last detection may be a poorly classified partial view.

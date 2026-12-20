@@ -201,3 +201,20 @@ print(json.dumps({{'summary':'Ready.'}}))
             with self.assertRaisesRegex(gemma.GemmaError, '^output$'):
                 gemma._caption(raw)
         self.assertEqual(gemma._caption(b' {"summary":"A person."}\n'), 'A person.')
+
+    def test_background_mentions_do_not_override_motion_filter(self):
+        helper = self.executable("print(json.dumps({'summary':'Un vehículo estacionado.'}))")
+        for omit in (True, False):
+            with self.assertRaisesRegex(gemma.GemmaError, '^output$'):
+                gemma.describe(FRAME, self.root, executable=helper, omit_vehicles=omit)
+        for phrase in ('Una persona al lado de un AUTO.', 'Una persona junto a una guagua.',
+                       'A cat and a motorcycle.', 'Camioneta.', 'Automóvil gris.'):
+            with self.assertRaisesRegex(gemma.GemmaError, '^output$'):
+                gemma._subject_caption(phrase, True)
+        for phrase in ('Un coche y un camión aparcado.', 'Un autobús detenido.',
+                       'A parked truck.', 'Unos carros sin movimiento.', 'Coches blancos.',
+                       'Un camión y un coche.', 'A car beside a truck.'):
+            with self.assertRaisesRegex(gemma.GemmaError, '^output$'):
+                gemma._subject_caption(phrase, False)
+        self.assertEqual(gemma._subject_caption('Automóvil gris.', False), 'Automóvil gris.')
+        self.assertEqual(gemma._subject_caption('Una persona camina.', True), 'Una persona camina.')

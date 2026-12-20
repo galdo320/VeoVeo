@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -131,8 +132,9 @@ class LocalAnalysis(unittest.TestCase):
             self.event()
             marker.unlink()
             obj.step(time.time())
-            self.assertEqual(pending.keyframes(), [b'frame1'])
-            self.assertTrue(pending.best_has_vehicle)
+            self.assertEqual(pending.best, b'frame1')
+            self.assertFalse(pending.best_has_vehicle)
+            self.assertEqual(pending.subject['label'], 'person')
             self.assertEqual(self.events('vehicle')[0]['ai']['labels'],['bus','person'])
             self.assertEqual(len(self.events('match')),1)
             obj.jobs.append((time.time(),(1,'cam',100),[b'x']))
@@ -166,15 +168,46 @@ class LocalAnalysis(unittest.TestCase):
         event = worker.Event(frames=[b'a', b'b'], samples=[frame(parked), frame(parked)])
         self.assertTrue(event.store(self.event()))
         self.assertFalse(event.labels)
-        self.assertFalse(event.keyframes())
+        self.assertFalse(event.caption_frames(Mock()))
         self.assertFalse(self.events('vehicle'))
         person = car(80, label='person')
         mixed = worker.Event(frames=[b'a', b'b'], samples=[frame(parked), frame(parked,person)])
         mixed.store(self.event(200))
         self.assertEqual(self.events('person')[0]['ai']['labels'], ['person'])
         self.assertFalse(self.events('vehicle'))
-        self.assertEqual(mixed.keyframes(), [b'b'])
+        detector = Mock()
+        detector.subject_image.return_value = b'crop'
+        self.assertEqual(mixed.caption_frames(detector), [b'crop'])
+        detector.subject_image.assert_called_once_with(b'b', person['box'])
         self.assertFalse(mixed.best_has_vehicle)
+        detector.subject_image.side_effect = ValueError('invalid')
+        self.assertEqual(mixed.caption_frames(detector), [])
+
+    def test_moving_car_after_initial_window_with_parked_truck(self):
+        parked = car(12, label='truck', score=.97)
+        detections = [frame(parked, car(x, y=8)) if x else frame(parked)
+                      for x in [None]*13 + [65,76,87] + [None]*20]
+        detector = Mock()
+        detector.sample.side_effect = detections
+        path = Path(C.LIVE_DIR)/'recent.jpg'
+        event = worker.Event()
+        now = time.time()
+        for i in range(len(detections)):
+            path.write_bytes(bytes([i]))
+            os.utime(path, (now+i, now+i))
+            self.assertEqual(event.sample(path, detector, {}, now+i), i < worker.MAX_SAMPLES)
+            self.assertLessEqual(len(event.frames), worker.MAX_FRAMES)
+            if i == 15:
+                path.write_bytes(bytes([0]))
+                os.utime(path, (now+i+.5, now+i+.5))
+                self.assertFalse(event.sample(path, detector, {}, now+i+.5))
+        self.assertEqual(detector.sample.call_count, 32)
+        self.assertTrue(event.store(self.event()))
+        self.assertEqual(self.events('vehicle')[0]['ai']['labels'], ['car'])
+        self.assertTrue(event.best_has_vehicle)
+        detector.subject_image.return_value = b'car'
+        self.assertEqual(event.caption_frames(detector), [b'car'])
+        detector.subject_image.assert_called_once_with(bytes([13]), car(65, y=8)['box'])
 
     def test_snapshot_before_motion_is_rejected(self):
         path = Path(C.LIVE_DIR)/'recent.jpg'

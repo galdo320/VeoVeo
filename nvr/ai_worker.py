@@ -12,9 +12,11 @@ import threading
 import time
 
 from . import ai, ai_assets, common as C, record_health
-from .vehicle_motion import moving_vehicles
+from .vehicle_motion import Parking, moving_vehicles
 
 MAX_FRAMES = 12
+# Three overlapping windows per event, even for continuous motion.
+MAX_SAMPLES = 32
 MAX_JPEG = 512 * 1024
 # A single caption on a low-power recorder may already take several minutes.
 # Keep at most four queued JPEGs, and do not retain work through a long outage.
@@ -29,12 +31,14 @@ class Event:
     samples: list = field(default_factory=list)
     start_ms: int = 0
     best: bytes = b''
-    best_has_vehicle: bool = False
+    subject: dict = field(default_factory=dict)
+    parking: Parking = field(default_factory=Parking)
+    seen: set = field(default_factory=set)
     stamp: int = 0
     updated: float = 0
 
     def sample(self, path, detector, templates, now):
-        if len(self.frames) >= MAX_FRAMES:
+        if len(self.seen) >= MAX_SAMPLES:
             return False
         try:
             info = path.lstat()
@@ -45,31 +49,43 @@ class Event:
             self.stamp = info.st_mtime_ns
             with path.open('rb') as f:
                 image = f.read(MAX_JPEG + 1)
-            if len(image) > MAX_JPEG or image in self.frames:
+            # Distinct votes must stay distinct even after a window rolls.
+            fingerprint = hash(image)
+            if len(image) > MAX_JPEG or fingerprint in self.seen:
                 return False
             objects, gray = detector.sample(image)
             detected = [v for v in objects if v['label'] in ai.SUPPORTED]
             if templates and any(v['label'] == 'person' for v in detected):
                 self.votes.update({m['id'] for m in detector.recognize(image, templates)})
+            if len(self.frames) == MAX_FRAMES:
+                self.classify()
+                # Keep continuity for a crossing at the window boundary.
+                # Overlap never reruns YOLOX or votes twice for a face.
+                del self.frames[:-2]
+                del self.samples[:-2]
             self.samples.append((detected, gray))
             self.frames.append(image)
+            self.seen.add(fingerprint)
             return True
         except (ValueError, OSError):
             return False
 
     def classify(self):
         """Use the same movement evidence for filters, alerts and caption selection."""
-        rank = ()
-        for image, (objects, _), moving in zip(self.frames, self.samples, moving_vehicles(self.samples)):
+        def priority(d):
+            return (d['label'] == 'person', d['label'] in ai.LABELS['animal'], d.get('score', 0))
+
+        rank = priority(self.subject) if self.subject else ()
+        motion = moving_vehicles(self.samples, self.parking)
+        for image, (objects, _), moving in zip(self.frames, self.samples, motion):
             keep = [d for d in objects if d['label'] not in ai.LABELS['vehicle']] + moving
             if not keep:
                 continue
-            labels = {d['label'] for d in keep}
-            self.labels.update(labels)
-            score = ('person' in labels, len(labels), max(d.get('score', 0) for d in keep))
+            self.labels.update(d['label'] for d in keep)
+            subject = max(keep, key=priority)
+            score = priority(subject)
             if score > rank:
-                rank, self.best = score, image
-                self.best_has_vehicle = bool(moving)
+                rank, self.best, self.subject = score, image, subject
 
     def store(self, key):
         self.classify()
@@ -82,8 +98,19 @@ class Event:
             "SELECT id,?,?,'',?,?,? FROM events WHERE id=? AND cam=? AND start_ms=?",
             (json.dumps(sorted(self.labels)),json.dumps(matches),*flags,event_id,cam,start)).rowcount
 
-    def keyframes(self):
-        return [self.best] if self.best else []
+    @property
+    def best_has_vehicle(self):
+        return self.subject.get('label') in ai.LABELS['vehicle']
+
+    def caption_frames(self, detector):
+        if not self.best or not self.subject.get('box'):
+            return []
+        try:
+            image = detector.subject_image(self.best, self.subject['box'])
+            return [image] if 0 < len(image) <= MAX_JPEG else []
+        except ValueError:
+            # Never fall back to an unrelated wide shot or lose event labels.
+            return []
 
 
 def reserve():
@@ -111,6 +138,7 @@ class Analysis:
         self.detector, self.gemma_dir, self.executable = detector, gemma_dir, executable
         self.notify = notify or (lambda sample: None)
         self.pending = {}
+        self.parking = {}
         self.jobs = deque(maxlen=4)
         self.interrupt = threading.Event()
         self.throttle = threading.Event()
@@ -286,6 +314,8 @@ class Analysis:
             return 'paused'
         self.throttle.clear()
         observed = set()
+        enabled = {cam['id'] for cam in cameras if cam['motion_enabled']}
+        self.parking = {cid:p for cid,p in self.parking.items() if cid in enabled}
         for cam in cameras:
             cid = cam['id']
             if not cam['motion_enabled'] or not C.SAFE_ID.fullmatch(cid):
@@ -301,7 +331,9 @@ class Analysis:
             if key not in self.pending and len(self.pending) >= 16:
                 continue
             observed.add(key)
-            ev = self.pending.setdefault(key, Event(start_ms=start))
+            if key not in self.pending:
+                self.pending[key] = Event(start_ms=start, parking=self.parking.setdefault(cid, Parking()))
+            ev = self.pending[key]
             ev.updated = now
             if ev.sample(folder / 'snapshot.jpg', self.detector, self.templates, now):
                 self.count += 1
@@ -317,7 +349,9 @@ class Analysis:
                 continue
             key = (row[0],cid,start)
             if ev.store(key) and self.gemma_dir and ev.labels:
-                self.enqueue(now, key, ev.keyframes(), ev.best_has_vehicle)
+                frames = ev.caption_frames(self.detector)
+                if frames:
+                    self.enqueue(now, key, frames, ev.best_has_vehicle)
         self.dispatch(now)
         return 'error' if self.caption_error else 'running' if self.count else 'waiting'
 

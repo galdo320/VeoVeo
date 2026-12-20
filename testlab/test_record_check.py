@@ -119,6 +119,15 @@ class RecordCheck(unittest.TestCase):
                 self.assertEqual(cmd[cmd.index('-use_wallclock_as_timestamps')+1], expected)
                 self.assertEqual(writer.stats['arrival_clock'], expected == '1')
                 self.assertEqual(cmd[cmd.index('-c:v')+1], 'copy')
+                observe = recording and codec == 'h264'
+                self.assertEqual(writer.stats['rtp_monitor'], observe)
+                self.assertEqual(cmd[cmd.index('-loglevel')+1], 'warning' if observe else 'error')
+                for flag, value in (('-thread_queue_size', '128'), ('-reorder_queue_size', '2')):
+                    if observe:
+                        self.assertLess(cmd.index(flag), cmd.index('-i'))
+                        self.assertEqual(cmd[cmd.index(flag)+1], value)
+                    else:
+                        self.assertNotIn(flag, cmd)
                 if recording:
                     self.assertEqual(cmd[cmd.index('-c:a')+1], 'copy')
             detect.assert_called_once_with('gate')

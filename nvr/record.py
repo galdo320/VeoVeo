@@ -33,6 +33,7 @@ _writers_lock = threading.Lock()
 # for the other track. Bound both waits well below the recorder watchdog.
 INTERLEAVE_US = '500000'
 SEGMENT_STALL = 'Recording segment did not close'
+RTP_MISSED = re.compile(r'RTP: missed ([1-9][0-9]{0,4}) packets?$')
 
 
 def input_failure(line):
@@ -298,7 +299,17 @@ class Recorder(threading.Thread):
             if self.arrival_clock:
                 inputs[inputs.index('-use_wallclock_as_timestamps') + 1] = '1'
                 self.stats['arrival_clock'] = True
-        cmd = [C.FFMPEG, '-hide_banner', '-loglevel', 'error', '-nostats', '-stats_period', '1',
+        # With a single input FFmpeg 5 reads RTSP on the muxing thread.
+        # Drain bursts of large IDRs independently of disk and audio work.
+        # The small RTP queue also makes gaps in interleaved RTP visible
+        # before either output. In-order packets bypass it entirely.
+        observe = (recording and cam['video_codec'] in ('h264', 'avc')
+                   and '-rtsp_transport' in inputs and 'tcp' in inputs)
+        self.stats['rtp_monitor'] = observe
+        if observe:
+            inputs = ['-thread_queue_size', '128', '-reorder_queue_size', '2'] + inputs
+        cmd = [C.FFMPEG, '-hide_banner', '-loglevel', 'warning' if observe else 'error',
+               '-nostats', '-stats_period', '1',
                '-progress', 'pipe:2'] + inputs
         tracks = ['-map', '0:v:0', '-c:v', 'copy']
         if cam['video_codec'] == 'hevc':
@@ -594,6 +605,18 @@ class Recorder(threading.Thread):
                 self.stats['last_frame_ms'] = self.frame_report_ms
                 self.last_frames, self.last_pts = self.frames, timestamp
         elif not key.isidentifier():
+            # The RTSP demuxer reports both audio and video here. A gap
+            # does not establish a damaged video frame or a broken writer.
+            # Never persist FFmpeg text, which can contain access details.
+            if self.stats.get('rtp_monitor'):
+                missing = RTP_MISSED.search(line)
+                if missing:
+                    self.stats['rtp_missing'] = self.stats.get('rtp_missing', 0) + int(missing[1])
+                    self.stats['rtp_last_missing_ms'] = C.now_ms()
+                    return
+                if 'Thread message queue blocking' in line:
+                    self.stats['input_blocked_ms'] = C.now_ms()
+                    return
             issue = input_failure(line)
             if issue:
                 # FFmpeg often follows a specific network or access error

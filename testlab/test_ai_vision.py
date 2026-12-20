@@ -48,6 +48,22 @@ class InputTests(unittest.TestCase):
 
 
 class ObjectTests(unittest.TestCase):
+    def test_caption_crop_keeps_subject_but_excludes_distant_parked_vehicle(self):
+        v = vision.Vision.__new__(vision.Vision)
+        v.cv = Mock()
+        v.cv.imencode.return_value = (True, np.array([1,2], dtype=np.uint8))
+        scene = np.zeros((100,200,3), dtype=np.uint8)
+        scene[10:30, :40] = 80
+        scene[20:40, 140:180] = 220
+        with patch.object(v, '_image', return_value=scene):
+            self.assertEqual(v.subject_image(b'frame', [0,.1,.2,.2]), bytes([1,2]))
+            crop = v.cv.imencode.call_args.args[1]
+            self.assertEqual(crop.shape, (40,50,3))
+            self.assertEqual(crop.max(),80)
+            self.assertEqual(scene.max(),220)
+            with self.assertRaises(ValueError):
+                v.subject_image(b'frame', [0,.1,.002,.001])
+
     def test_decode_filters_scores_and_clips_edges(self):
         anchors = vision._anchors()
         self.assertEqual(anchors.shape, (3549, 3))
