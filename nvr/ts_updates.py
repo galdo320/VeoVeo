@@ -19,7 +19,7 @@ import time
 BASE = '1.106.7'
 RELEASES = 'https://github.com/galdo320/VeoVeo/releases/download/'
 CHANNEL = RELEASES + 'tsnet-stable-1/'
-VERIFIER = RELEASES + 'v0.9.7/VeoVeo-TSVerify-0.9.7-linux-amd64.gz'
+VERIFIER = RELEASES + 'v0.9.8/VeoVeo-TSVerify-0.9.8-linux-amd64.gz'
 PACKED_PIN = '88f1e5b33ad4130c920e0c7cb4d801a243fb61cc2559e4f7464e81a34d77130d'
 PIN = 'f0b98f2dc640dce31b9905cc270de19fada7223d1aa09891492d061db7deae8c'
 DAY = 86400

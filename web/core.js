@@ -56,7 +56,7 @@ const samples = () => ({
   patio:t('Backyard','Patio'), side:t('Side gate','Portón lateral')
 });
 const photo = id => window.demoImages?.[id] || 'demo/'+id+'.jpg';
-let needsSetup=false, recoveryAvailable=false;
+let needsSetup=false, recoveryAvailable=false, passkeySite=false, dsmConsole="";
 let state, events = [], allSamples = [], offset = 0, failed = false, authenticated = false;
 const ui = {
   page:'live', mode:'grid', primary:'', hideSide:false, wall:false,
@@ -89,7 +89,7 @@ function seedDemo() {
     ({entrance:'person',drive:'vehicle',patio:'pet',side:'motion'})[id],
     start_ms:base-minutes[i]*60000-(9*i%50)*1000,dur:8+(i*13)%35,thumb:true,
     protected_until_ms:i===3?base+59*day:0}));
-  state = {cameras,version:'0.9.7',storage:{
+  state = {cameras,version:'0.9.8',storage:{
     available:true,total:55.8*1024*GiB,free:43.2*1024*GiB,recordings:10.9*1024*GiB,other:1.7*1024*GiB,
     per_day:243*GiB,oldest_ms:base-45*day,root:'/recordings'},
     settings:{retention_mode:'free',retention_days:30,retention_free_gb:500,root:'/recordings',roots:['/recordings']},
@@ -116,6 +116,8 @@ async function api(path, data, method = data ? 'POST' : 'GET') {
         const flags=await response.json().catch(()=>({}));
         needsSetup=flags.setup_required===true;
         recoveryAvailable=flags.recovery_available===true;
+        passkeySite=flags.passkeys===true;
+        dsmConsole=flags.dsm_console||'';
       }
       // A late 401 must not clear a file selection or credentials being typed.
       const active=needsSetup?'#firstRun':recoveryAvailable?'#login[data-dsm], #recover':'#login:not([data-dsm])';
@@ -244,11 +246,15 @@ function loginView({recover=false,reset=false,updatedUser=''}={}) {
     ${updatedUser?`<div class="result" role="status">${t('Account updated. Sign in again.','Cuenta actualizada. Vuelve a iniciar sesión.')}</div>`:''}
     ${reset?`<div class="result" role="status">${t('Account updated. Sign in and download your new recovery file. The old file no longer works.',
       'Cuenta actualizada. Inicia sesión y descarga el nuevo archivo de recuperación. El anterior ya no funciona.')}</div>`:''}
+    ${passkeySite&&canUsePasskey()?`<button id="usePasskey" type="button" class="btn primary">${icon('shield-check',19)}${t('Sign in with a passkey','Entrar con passkey')}</button>`:''}
     <label>${t('Username','Usuario')}<input name="user" value="${recoveryAvailable?'':'admin'}" required autocomplete="username" autocapitalize="off" spellcheck="false"></label>
     <label>${t('Password','Contraseña')}<input name="password" type="password" required autocomplete="current-password"></label>
     <div class="error" role="alert"></div><button class="btn primary" type="submit">${t('Sign in','Entrar')}</button>
     ${recoveryAvailable?`<button id="forgotPassword" class="link" type="button">${t('Forgot password?','¿Olvidaste tu contraseña?')}</button>`:''}
+    ${dsmConsole?`<button id="useDSM" class="link" type="button">${t('Recover through DSM','Recuperar mediante DSM')}</button>`:''}
     <div class="row spread"><a href="?demo" class="link">${t('Explore demo','Explorar la demo')}</a><div class="row">${themeButton()}${language()}</div></div></form>`;
+  if($('#usePasskey'))$('#usePasskey').onclick=passkeyLogin;
+  if($('#useDSM'))$('#useDSM').onclick=()=>dsmHelp(dsmConsole);
   if(recoveryAvailable)$('#forgotPassword').onclick=()=>loginView({recover:true});
   if(updatedUser){
     $('#login [name=user]').value=updatedUser;

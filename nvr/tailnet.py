@@ -25,10 +25,10 @@ from . import ts_updates
 
 
 ROOT = Path('/private/tailscale')
-ASSET = ('https://github.com/galdo320/VeoVeo/releases/download/v0.9.7/'
-         'VeoVeo-Tailscale-0.9.7-linux-amd64.gz')
-PACKED_SHA256 = '638950a5cd37af7ee18d29a4bca46dfbac5c4bf58014a73adb3be2f0a80b10f8'
-SHA256 = 'af14373d0e7d43c0885f5a481e4085fc0065ed23fbf902d51039578dbe3e7dc0'
+ASSET = ('https://github.com/galdo320/VeoVeo/releases/download/v0.9.8/'
+         'VeoVeo-Tailscale-0.9.8-linux-amd64.gz')
+PACKED_SHA256 = '20dd20527eec6435e992e64916da5e7083078a0b0efd461da3984133ad3d57eb'
+SHA256 = '404dc39c16885fd01aedf15ba8c70e92f6a129f2a591d459048202efd6f639eb'
 MAX_BINARY = 48 * 1024 * 1024
 
 
@@ -106,13 +106,20 @@ def install(path, data, packed=None, expected=None):
             temp.unlink(missing_ok=True)
 
 
+DOMAIN = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net')
+
+
 def event(line):
     msg = json.loads(line)
     state = msg['state']
     if state == 'online':
         ip = ipaddress.IPv4Address(msg['ip'])
         if ip in ipaddress.IPv4Network('100.64.0.0/10') and str(ip) != '100.100.100.100':
-            return dict(state=state, ip=str(ip))
+            info = dict(state=state, ip=str(ip))
+            dns = msg.get('dns')
+            if isinstance(dns, str) and DOMAIN.fullmatch(dns):
+                info.update(dns=dns, https=msg.get('https') is True)
+            return info
     elif state == 'login':
         if re.fullmatch(r'https://login\.tailscale\.com/a/[A-Za-z0-9_-]{1,256}', msg['url']):
             return dict(state=state, url=msg['url'])
@@ -176,7 +183,32 @@ class Node:
             proc.kill()
             proc.wait()
 
-    def action(self, action):
+    def secure_host(self):
+        with self.lock:
+            if self.info.get('https') and self.info.get('state') == 'online' and self.process:
+                return self.info.get('dns', '')
+
+    def helper(self):
+        with self.lock:
+            if not self.secure_host() or not self.updates:
+                raise ValueError('HTTPS unavailable')
+            chosen = self.updates.selected()
+            return (chosen[0], chosen[1]['sha256']) if chosen else (self.root / 'client', SHA256)
+
+    def action(self, action, *, approved_dns=None):
+        if supported() and action in ('https_on', 'https_off'):
+            with self.lock:
+                path = self.root / 'https-host'
+                dns = self.info.get('dns')
+                if not self.stop or self.info.get('state') != 'online' or not dns:
+                    raise ValueError('Certificate domain unavailable')
+                if action == 'https_on':
+                    if dns != approved_dns or not DOMAIN.fullmatch(dns):
+                        raise ValueError('Invalid certificate domain')
+                    ts_updates.atomic(path, dns.encode('ascii'))
+                else:
+                    path.unlink(missing_ok=True)
+                return self.status()
         if supported() and action in ('auto_off', 'auto_on', 'check'):
             with self.lock:
                 if not self.updates:

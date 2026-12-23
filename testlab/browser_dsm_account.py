@@ -39,7 +39,7 @@ def check(browser, previews=None):
             if signed_in:
                 return route.fulfill(json={'now': 1720000000000, 'cameras': [], 'settings': {}, 'version': 'test',
                                            'recovery_available': recoverable, 'recovery_saved': saved})
-            return route.fulfill(status=401, json={'recovery_available': True} if recoverable else {})
+            return route.fulfill(status=401, json={'recovery_available': True, 'dsm_console': '0.9.8'} if recoverable else {})
         if path == '/api/events':
             return route.fulfill(json=[])
         if path == '/api/me':
@@ -169,7 +169,14 @@ def check(browser, previews=None):
     page.click('[data-do=settings]')
     page.wait_for_selector('dialog [data-do=recoveryFile]')
     page.click('[data-do=logout]')
+    page.click('#useDSM')
+    assert page.inner_text('#dsmHelp code') == 'python3 -IB /updates/app-0.9.8/nvr/dsm_recovery.py'
+    assert not page.locator('#dsmHelp input').count()
+    page.click('#dsmHelp [data-do=close]')
     page.click('#forgotPassword')
+    page.click('#useDSM')
+    page.wait_for_selector('#dsmHelp')
+    page.click('#dsmHelp [data-do=close]')
     page.click('#backToLogin')
     page.click('#forgotPassword')
     assert page.inner_text('.claimPath code') == 'VeoVeo-Recovery.txt'

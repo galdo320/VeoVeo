@@ -18,6 +18,7 @@ OWNER = 'administrator_name'
 RECOVERY_FILE = 'VeoVeo-Recovery.txt'
 RECOVERY_KEY = 'dsm_recovery_verifier'
 RECOVERY_SAVED = 'dsm_recovery_saved'
+PASSKEYS = 'passkeys_v1'
 USERNAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{2,31}')
 TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
 ENROLLMENT = re.compile(rb'([A-Za-z0-9][A-Za-z0-9_.-]{2,31})\n((?:[0-9a-fA-F]{16}){1,2})\n([0-9a-fA-F]{64})\n')
@@ -345,6 +346,7 @@ def change_account(data, authenticated):
                 return 'user'
             db.execute('UPDATE users SET name=?, hash=?, salt=? WHERE name=?', (user, digest, salt, owner))
             C.set_setting(OWNER, user)
+            db.execute('DELETE FROM settings WHERE k=?', (PASSKEYS,))
             db.execute('DELETE FROM sessions')
     except (sqlite3.Error, ValueError):
         return 'storage'
@@ -359,6 +361,17 @@ def recover(data, web_dir):
     verifier = C.setting(RECOVERY_KEY)
     if not verifier or not hmac.compare_digest(_digest(token.strip()), verifier.partition(':')[0]):
         return 'recovery'
+    return _replace_account(data, web_dir, verifier)
+
+
+def console_recovery(data, web_dir):
+    # Only the private, peer-checked DSM console can call this entry point.
+    if not recovery_available():
+        return 'unavailable'
+    return _replace_account(dict(data, user=administrator()), web_dir, C.setting(RECOVERY_KEY))
+
+
+def _replace_account(data, web_dir, verifier):
     user, password = data.get('user'), data.get('password')
     error = _validate_credentials(user, password, data.get('confirm'), verifier)
     if error:
@@ -377,6 +390,7 @@ def recover(data, web_dir):
                 if changed.rowcount != 1:
                     raise RuntimeError('Missing local administrator.')
                 C.set_setting(OWNER, user)
+                db.execute('DELETE FROM settings WHERE k=?', (PASSKEYS,))
                 db.execute('DELETE FROM sessions')
                 published.append(_issue_recovery(folder, verifier))
     except (OSError, RuntimeError, sqlite3.Error, ValueError):

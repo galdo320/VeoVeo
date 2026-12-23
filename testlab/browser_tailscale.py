@@ -39,11 +39,16 @@ def main():
                 if r.request.method == 'POST':
                     action = r.request.post_data_json['action']
                     submitted.append(action)
-                    assert r.request.post_data_json == {'action': action}
+                    if action == 'https_on':
+                        assert r.request.post_data_json == {'action': action, 'dns': status['dns']}
+                    else:
+                        assert r.request.post_data_json == {'action': action}
                     if action == 'enable':
                         status.update(enabled=True, state='downloading')
                     elif action == 'retry':
                         status.update(enabled=True, state='starting')
+                    elif action in ('https_on', 'https_off'):
+                        status.update(https=action == 'https_on')
                     elif action == 'check':
                         update.update(state='checking')
                     elif action in ('auto_on', 'auto_off'):
@@ -192,6 +197,22 @@ def main():
         assert not panel.locator('[data-remote], input, a').count()
         assert card.is_hidden() and '1.108.0' not in panel.inner_text()
         assert 'red local' in panel.inner_text()
+        click('[data-do=close]')
+        status.update(state='online', enabled=True, dns='recorder.' + 'tail-scale.ts.net', https=False)
+        open_panel()
+        fits()
+        assert status['dns'] in panel.inner_text()
+        page.once('dialog', lambda d: d.dismiss())
+        act('https_on')
+        assert submitted == expected
+        page.once('dialog', lambda d: d.accept())
+        act('https_on')
+        panel.locator('.secureOptions a').wait_for()
+        assert panel.locator('.secureOptions a').get_attribute('href') == 'https://' + status['dns'] + '/'
+        fits()
+        act('https_off')
+        panel.locator('[data-remote=https_on]').wait_for()
+        expected.extend(['https_on', 'https_off'])
         click('[data-do=close]')
         for link_url in ('https://login.tailscale.com.example.org/a/test', 'http://login.tailscale.com/a/test',
                          'https://login.tailscale.com/a/test?extra=1', 'https://login.tailscale.com/a/../test'):

@@ -43,6 +43,10 @@ func tailnetIPv4(ip netip.Addr) bool {
 }
 
 func servePanel(ctx context.Context, ln net.Listener, ip netip.Addr, viewers *activity) error {
+	return serveOrigin(ctx, ln, ip, viewers, "", "")
+}
+
+func serveOrigin(ctx context.Context, ln net.Listener, ip netip.Addr, viewers *activity, name, socket string) error {
 	if !tailnetIPv4(ip) {
 		ln.Close()
 		return errors.New("missing tailnet address")
@@ -57,8 +61,15 @@ func servePanel(ctx context.Context, ln net.Listener, ip netip.Addr, viewers *ac
 		DisableCompression:    true,
 	}
 	defer transport.CloseIdleConnections()
+	handler := panelHandler(ip, transport)
+	if name != "" {
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 4 * time.Second}).DialContext(ctx, "unix", socket)
+		}
+		handler = secureOrigin(name, handler)
+	}
 	server := &http.Server{
-		Handler:           panelHandler(ip, transport),
+		Handler:           handler,
 		ConnState:         viewers.connState,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		MaxHeaderBytes:    32 << 10,

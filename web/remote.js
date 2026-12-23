@@ -95,7 +95,7 @@ function openRemoteAccess(){
     date.hidden=!(checked>0&&Number.isFinite(new Date(checked*1000).getTime()));
     date.textContent=date.hidden?'':t('Last checked','Última búsqueda')+' · '+recorderLabel(checked*1000,{dateStyle:'medium',timeStyle:'short'});
   }
-  function display({state,enabled,ip,url,error}){
+  function display({state,enabled,ip,url,error,dns,https}){
     if(state==='remote'){
       show(t('Connected via Tailscale','Conectado por Tailscale'),'shield-check',
         `<p>${t('To manage remote access, open VeoVeo on the recorder’s local network.',
@@ -146,7 +146,8 @@ function openRemoteAccess(){
         `<label>${t('Private address','Dirección privada')}
           <input readonly autocomplete="off" spellcheck="false" dir="ltr" value="http://${ip}:8099/"></label>
         ${button('copy',t('Copy address','Copiar dirección'),true)}
-        <small role="status" hidden></small>${tips}`,'success');
+        <small role="status" hidden></small>
+        ${httpsOptions(dns,https,button)}${tips}`,'success');
       stop.hidden=false;
       stop.innerHTML=`<p>${t('Turning off access disconnects remote viewers. The recorder remembers its Tailscale identity.',
           'Al desactivar el acceso se interrumpen las conexiones remotas. El grabador conserva su identidad de Tailscale.')}</p>
@@ -161,7 +162,7 @@ function openRemoteAccess(){
     show(offline?t('Offline','Sin conexión'):t('Could not connect','No se pudo conectar'),
       offline?'wifi-off':'circle-alert',`<p>${help}</p>${retry}${enabled?disconnect:''}`,'problem');
   }
-  async function request(action){
+  async function request(action,dns){
     if(!active())return;
     clearTimeout(poll);
     const current=++revision;
@@ -173,14 +174,15 @@ function openRemoteAccess(){
       show(t('Checking status…','Verificando estado…'),'','');
     }
     try{
-      const status=await api('tailscale',action?{action}:undefined);
+      const status=await api('tailscale',action?{action,dns}:undefined);
       if(!active()||revision!==current)return;
       // Keep selected text, screen reader focus and login links stable across status reads.
-      if(root.dataset.state!==status.state||
+      if(root.dataset.state!==status.state||root.dataset.secure!==JSON.stringify([status.dns,status.https])||
          (status.state==='online'&&$('input',content)?.value!==`http://${status.ip}:8099/`)||
          (status.state==='login'&&$('a',content)?.href!==status.url)){
         display(status);
         root.dataset.state=status.state;
+        root.dataset.secure=JSON.stringify([status.dns,status.https]);
       }
       component(status);
       const progressing=['checking','installing','pending'].includes(status.update?.state);
@@ -200,6 +202,9 @@ function openRemoteAccess(){
   content.onclick=async event=>{
     const action=event.target.closest('[data-remote]')?.dataset.remote;
     if(!action)return;
+    if(action==='https_on'&&!confirm(t('Request a public certificate for the displayed name? The name will be public. The panel stays on your tailnet.',
+      '¿Solicitar un certificado para el nombre mostrado? El nombre será público. El panel seguirá en tu red Tailscale.')))return;
+    if(action==='https_on')return request(action,JSON.parse(root.dataset.secure)[0]);
     if(action!=='copy')return request(action==='refresh'?undefined:action);
     const field=$('input',content),note=$('small',content);
     field.select();

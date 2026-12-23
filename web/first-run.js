@@ -92,6 +92,10 @@ async function loadAccountButton(slot){
     slot.insertAdjacentHTML('beforebegin',pill('remoteAccess',t('Remote access','Acceso remoto'),'shield'));
     slot.insertAdjacentHTML('afterend',pill('account',t('Username and password','Usuario y contraseña'),'user'));
     slot.nextElementSibling.onclick=()=>openAccount(me.user);
+    if(me.passkeys||me.dsm_console){
+      slot.insertAdjacentHTML('beforebegin',pill('accessKeys',t('Passkeys and recovery','Passkeys y recuperación'),'shield-check'));
+      slot.previousElementSibling.onclick=()=>accessSettings(me);
+    }
     slot.remove();
   }catch{
     if(!slot.isConnected||!authenticated||!modal.open)return;
@@ -118,7 +122,7 @@ function openAccount(username){
       <label>${t('Confirm new password','Confirma la nueva contraseña')}
         <input name="confirm" type="password" maxlength="256" autocomplete="new-password">
       </label>
-      <p>${t('Saving signs you out on all devices.','Al guardar, se cerrará tu sesión en todos los dispositivos.')}</p>
+      <p>${t('Saving signs you out everywhere and removes registered passkeys.','Al guardar, se cerrarán tus sesiones y se eliminarán las passkeys registradas.')}</p>
       <div class="error" role="alert"></div>
       <div class="actions">${pill('settings',t('Cancel','Cancelar'))}
         <button class="btn primary" type="submit">${t('Save changes','Guardar cambios')}</button>
@@ -202,8 +206,8 @@ function firstRunView(recover=false){
         <p>${t('Choose the private recovery file you previously downloaded from VeoVeo. Check your Downloads folder or the place you saved it.',
           'Elige el archivo privado de recuperación que descargaste de VeoVeo. Busca en Descargas o donde lo guardaste.')}</p>
         <div class="claimPath">${icon('folder-open',18)}<code>${recoveryName}</code></div>
-        <small>${t('VeoVeo will sign you out on all devices and replace this file. Sign in again to download the new file. Your cameras and recordings stay in place.',
-          'VeoVeo cerrará tus sesiones y reemplazará el archivo. Vuelve a iniciar sesión para descargar el nuevo. Conservarás tus cámaras y grabaciones.')}</small>`:`
+        <small>${t('VeoVeo will sign you out on all devices, remove passkeys and replace this file. Sign in again to download the new file. Your cameras and recordings stay in place.',
+          'VeoVeo cerrará tus sesiones, eliminará las passkeys y reemplazará el archivo. Vuelve a iniciar sesión para descargar el nuevo. Conservarás tus cámaras y grabaciones.')}</small>`:`
         <p>${t('Open this file in your installation folder and copy the one-time code.',
           'Abre este archivo en la carpeta de instalación y copia el código de un solo uso.')}</p>
         <div class="claimPath">${icon('folder-open',18)}<code>setup/<wbr>VeoVeo-Setup.txt</code></div>
@@ -242,6 +246,7 @@ function firstRunView(recover=false){
         <button class="btn primary" type="submit">${recover?t('Save new details','Guardar nuevos datos'):t('Create account','Crear cuenta')}${icon('arrow-right',18)}</button>
       </form>
     </div>
+    ${recover&&dsmConsole?`<button id="useDSM" type="button" class="link">${t('Recover through DSM','Recuperar mediante DSM')}</button>`:''}
     ${recover?`<button id="backToLogin" class="link" type="button">${icon('arrow-left',16)}${t('Back to sign in','Volver al inicio de sesión')}</button>`:
       `<a href="?demo" class="link">${icon('flask-conical',16)}${t('Explore demo','Explorar la demo')}</a>`}
   </section>`;
@@ -250,6 +255,7 @@ function firstRunView(recover=false){
     $('.claimGuide h1').focus({preventScroll:true});
     const fileName=$('#fileName'),placeholder=fileName.textContent;
     form.onchange=()=>fileName.textContent=form.elements.recovery.files[0]?.name||placeholder;
+    if($('#useDSM'))$('#useDSM').onclick=()=>dsmHelp(dsmConsole);
     $('#backToLogin').onclick=()=>{
       loginView();
       $('#forgotPassword').focus();

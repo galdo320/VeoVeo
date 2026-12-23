@@ -1,6 +1,6 @@
 # Install VeoVeo on Synology
 
-**[Download VeoVeo-0.9.7-0031-x86_64.spk](https://github.com/galdo320/VeoVeo/releases/download/v0.9.7/VeoVeo-0.9.7-0031-x86_64.spk)** · Preview for first installations
+**[Download VeoVeo-0.9.8-0032-x86_64.spk](https://github.com/galdo320/VeoVeo/releases/download/v0.9.8/VeoVeo-0.9.8-0032-x86_64.spk)** · Preview for first installations
 
 **Already recording?** Keep your current installation and use the [dashboard updater](UPDATES.md) for compatible 0.8 and 0.9 releases. This SPK starts a new recorder and cannot import an existing project. See the [0.7 migration guide](MIGRATION.md) for older systems.
 
@@ -13,7 +13,7 @@
 
 ## Install
 
-1. Download the SPK above and keep it intact. To check it, download [Verify-VeoVeo.html](https://github.com/galdo320/VeoVeo/releases/download/v0.9.7/Verify-VeoVeo.html), open it on your computer and select the SPK. The verifier runs offline. Look for **Signature verified**. The signature identifies the VeoVeo publisher. DSM checks third-party packages separately. If verification fails or DSM rejects the file, stop and keep your trust settings unchanged.
+1. Download the SPK above and keep it intact. To check it, download [Verify-VeoVeo.html](https://github.com/galdo320/VeoVeo/releases/download/v0.9.8/Verify-VeoVeo.html), open it on your computer and select the SPK. The verifier runs offline. Look for **Signature verified**. The signature identifies the VeoVeo publisher. DSM checks third-party packages separately. If verification fails or DSM rejects the file, stop and keep your trust settings unchanged.
 2. In DSM, select **Package Center → Manual Install → Browse**, choose the SPK and continue. Review the third-party notice and select a volume if prompted.
 3. Under **Create your VeoVeo administrator**, choose a username with 3–32 ASCII letters, digits, dots, underscores or hyphens. Start with a letter or digit. Choose a separate password of 12–128 characters without leading or trailing spaces. Confirm it.
 4. Leave **NAS IPv4 address** blank for automatic setup. If several private addresses are active, enter the private address you use for DSM. Keep **Run after installation** enabled and finish.
@@ -29,7 +29,7 @@ Leave **Settings → Live video on this device → Automatic · WebRTC first** s
 
 ## Optional remote access on iPhone
 
-Remote access starts off. The SPK handles local viewing and recording without Tailscale. If you already have a compatible SPK, install **0.9.7** from the dashboard for automatic release notices. The app update restarts recorder services briefly. The version in VeoVeo Settings can differ from the package version shown in DSM.
+Remote access starts off. The SPK handles local viewing and recording without Tailscale. If you already have a compatible SPK, install **0.9.8** from the dashboard for automatic release notices. The app update restarts recorder services briefly. The version in VeoVeo Settings can differ from the package version shown in DSM.
 
 1. Install [Tailscale for iOS](https://tailscale.com/docs/install/ios) and connect the iPhone to your private network.
 2. On the recorder's LAN, sign in to VeoVeo as administrator. Choose **Settings → Remote access → Enable Tailscale**. The recorder needs internet access to download and verify the component from GitHub. Choose **Sign in to Tailscale** and authorize the new **veoveo** device on the same network.
@@ -44,7 +44,21 @@ The private network needs TCP 8099 for the dashboard and UDP 8189 for WebRTC. Ke
 - **Settings → Username and password** lets you change either or both. Confirm your current password. Leave both new password fields blank to change only the username. Your recovery file remains valid.
 - **Forgot password?** accepts your saved recovery file. Enter a username and new password, then choose **Save new details**. Sign in and download a new file. The previous file is now invalid.
 
-Both actions sign you out on all devices and preserve cameras and recordings.
+Both actions sign you out on all devices and revoke registered passkeys. Cameras and recordings stay in place. After signing back in, you can [register a passkey](TAILSCALE.md#sign-in-with-a-passkey).
+
+### Recover through DSM
+
+For a running Synology SPK with VeoVeo **0.9.8 or later**, you can recover even if you lost the downloaded file and forgot both the username and password. The command resets the VeoVeo password and displays the existing username. It leaves your DSM credentials, cameras, settings and footage in place. The reset itself does not restart the recorder.
+
+1. Open the local sign-in page and choose **Recover through DSM**. If you are signed in, look in **Settings → Passkeys and recovery**. Copy the command shown for the running version.
+2. In a private window on a trusted computer, sign in to DSM as an administrator. Complete any two-step verification in DSM. In [Container Manager](https://kb.synology.com/en-global/DSM/help/ContainerManager/docker_container?version=7), choose **Container**, select the VeoVeo **web** container (usually `veoveo-nvr-web-1`) and choose **Action → Open terminal**. Create an interactive shell.
+3. Run the command from step 1. For an in-app update to 0.9.8 use `python3 -IB /updates/app-0.9.8/nvr/dsm_recovery.py`. For a fresh 0.9.8 SPK use `python3 -IB /app/nvr/dsm_recovery.py`.
+4. Type `RESET` and enter a new VeoVeo password twice when prompted. Use 12–256 printable characters. The terminal hides your typing. Keep the password out of the command and shell history. Note the username shown on success and close the terminal.
+5. All viewers must sign in again. Save the new recovery file via **Settings → Download recovery file** and register any passkeys again. The old file and passkeys stop working.
+
+**Who can reset the account?** Anyone who can run commands as the web service account or root inside that container has this authority. Restrict DSM and container permissions accordingly. VeoVeo checks the Linux process identity over a private socket. It cannot verify which DSM administrator opened the console or request a second DSM factor. There is no web reset endpoint for the console command.
+
+If the shell says the script is missing, check the web container and the running application version. The terminal must be interactive. If the reset fails, keep your current session open and check the recorder status. Avoid deleting package data or reinstalling the SPK.
 
 ## Updates and troubleshooting
 
@@ -54,9 +68,9 @@ DSM displays **VeoVeo** under package ID `VeoVeoNVR`. Data lives under `/var/pac
 
 ## Verify the download independently
 
-The release includes the SPK, a detached RSA signature, the publisher's public key and SHA-256 checksums. The [offline verifier](https://github.com/galdo320/VeoVeo/releases/download/v0.9.7/Verify-VeoVeo.html) includes instructions for an optional OpenSSL check.
+The release includes the SPK, a detached RSA signature, the publisher's public key and SHA-256 checksums. The [offline verifier](https://github.com/galdo320/VeoVeo/releases/download/v0.9.8/Verify-VeoVeo.html) includes instructions for an optional OpenSSL check.
 
-- SPK SHA-256 `ad0158180028d56a2b1fd1bbf571d9196e485bfe62971a2c825a85ce176c19da`
+- SPK SHA-256 `23f9d69e355915a9fdffbc661288ce6ab92ea91b5b316fb390b90888583ed1fa`
 - Public key file SHA-256 `cba60f9dbf626463dd968e754eaaa20691e325cf6bab7219b836c2c65e4a17c5`
 
-The optional [third-party archive](https://github.com/galdo320/VeoVeo/releases/download/v0.9.7/VeoVeo-Synology-Sources-0.9.7.tar) contains Debian source packages, CPython, NumPy, MediaMTX, hls.js and notices. See the included README and manifests for build references, versions and upstream links.
+The optional [third-party archive](https://github.com/galdo320/VeoVeo/releases/download/v0.9.8/VeoVeo-Synology-Sources-0.9.8.tar) contains Debian source packages, CPython, NumPy, MediaMTX, hls.js and notices. See the included README and manifests for build references, versions and upstream links.

@@ -10,10 +10,10 @@ from contextlib import ExitStack
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
-from . import common as C, first_run, tailnet, ai
+from . import common as C, first_run, tailnet, ai, passkeys
 from . import protection, storage, onboarding, update_client, monitor, bookmarks, record_health, preview, realtime
 
-VERSION = '0.9.7'
+VERSION = '0.9.8'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
 _account_lock = threading.RLock()
@@ -497,7 +497,40 @@ def trim_cache(current, target=CLIP_CACHE_BYTES):
 
 
 # ───────────────────────────── HTTP ─────────────────────────────
+def revoke_access(message):
+    global _session_epoch
+    _session_epoch += 1
+    SESSIONS.clear()
+    passkeys.pending.clear()
+    realtime.shutdown()
+    preview.shutdown()
+    C.log('web', message)
+
+
+def console_reset(data):
+    with _account_lock:
+        if _active_changes or not tailnet.supported():
+            return {'ok': False}
+        error = first_run.console_recovery(data, WEB_DIR)
+        if error:
+            return {'ok': False}
+        revoke_access('Local administrator recovered from DSM console')
+        return {'ok': True, 'user': first_run.administrator()}
+
+
 class Handler(BaseHTTPRequestHandler):
+    via_tls = False
+
+    def cookie_name(self):
+        return '__Host-vvSession' if self.via_tls else 'nvrsid'
+
+    def session_cookie(self):
+        return re.search(r'(?:^|;\s*)' + self.cookie_name() + r'=([A-Za-z0-9_\-]+)(?:$|;)',
+                         self.headers.get('Cookie', ''))
+
+    def clear_cookie(self):
+        return self.cookie_name() + '=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' + ('; Secure' if self.via_tls else '')
+
     timeout = 35
     server_version = 'VeoVeo/' + VERSION
     protocol_version = 'HTTP/1.1'
@@ -547,7 +580,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._session()
 
     def _session(self, verify=False):
-        m = re.search(r'nvrsid=([A-Za-z0-9_\-]+)', self.headers.get('Cookie', ''))
+        m = self.session_cookie()
         if not m:
             return None
         token = m.group(1)
@@ -645,7 +678,12 @@ class Handler(BaseHTTPRequestHandler):
                 if path == '/api/state' and first_run.pending():
                     return self.send_json({'error': 'sign in required', 'setup_required': True}, 401)
                 if path == '/api/state' and first_run.recovery_available():
-                    return self.send_json({'error': 'sign in required', 'recovery_available': True}, 401)
+                    flags = {'error': 'sign in required', 'recovery_available': True}
+                    if self.via_tls:
+                        flags['passkeys'] = True
+                    if tailnet.supported() and not self.headers.get('X-VeoVeo-Remote'):
+                        flags['dsm_console'] = 'image' if WEB_DIR == '/app/web' else VERSION
+                    return self.send_json(flags, 401)
                 return self.send_error_json(401, 'sign in required')
             return self.api_get(path, q)
         return self.static(path)
@@ -686,11 +724,13 @@ class Handler(BaseHTTPRequestHandler):
                 or self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json'
                 or self.headers.get('Sec-Fetch-Site', 'same-origin') not in ('same-origin', 'none')):
             return self.send_error_json(403, 'Use the local panel.')
-        if not isinstance(data, dict) or set(data) != {'action'}:
-            return self.send_error_json(400, 'Invalid remote access request.')
         try:
+            if isinstance(data, dict) and set(data) == {'action', 'dns'} and data['action'] == 'https_on':
+                return self.send_json(tailnet.node.action('https_on', approved_dns=data['dns']))
+            if not isinstance(data, dict) or set(data) != {'action'} or data['action'] == 'https_on':
+                return self.send_error_json(400, 'Invalid remote access request.')
             return self.send_json(tailnet.node.action(data['action']))
-        except ValueError:
+        except (OSError, ValueError):
             return self.send_error_json(400, 'Unsupported remote access request.')
 
     def updates(self, data=None):
@@ -788,7 +828,13 @@ class Handler(BaseHTTPRequestHandler):
             session = self.session()
             if not session:
                 return self.send_error_json(401, 'sign in required')
-            return self.send_json({'user': session['user'], 'admin': session['user'] == first_run.administrator()})
+            info = {'user': session['user'], 'admin': session['user'] == first_run.administrator()}
+            if info['admin'] and tailnet.supported():
+                if self.via_tls:
+                    info['passkeys'] = True
+                elif not self.headers.get('X-VeoVeo-Remote'):
+                    info['dsm_console'] = 'image' if WEB_DIR == '/app/web' else VERSION
+            return self.send_json(info)
         if path == '/api/filmstrip':
             from . import filmstrip
             return filmstrip.serve(self, q)
@@ -905,9 +951,9 @@ class Handler(BaseHTTPRequestHandler):
                             C.now_ms() + SESSION_TTL * 1000))
             C.db().execute('DELETE FROM sessions WHERE expires_ms < ?', (C.now_ms(),))
             SESSIONS[token] = {'user': user, 'expires': time.time() + SESSION_TTL}
-        secure = '; Secure' if self.headers.get('X-Forwarded-Proto') == 'https' else ''
+        secure = '; Secure' if self.via_tls or self.headers.get('X-Forwarded-Proto') == 'https' else ''
         return self.send_json({'ok': True, 'user': user}, headers={
-            'Set-Cookie': 'nvrsid=%s; HttpOnly; SameSite=Strict; Path=/; Max-Age=%d%s' % (token, SESSION_TTL, secure)})
+            'Set-Cookie': self.cookie_name() + '=%s; HttpOnly; SameSite=Strict; Path=/; Max-Age=%d%s' % (token, SESSION_TTL, secure)})
 
     def setup_account(self, action):
         origin = self.headers.get('Origin')
@@ -947,13 +993,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def account_changed(self, message):
         """Called under the account lock after revoking persisted sessions."""
-        global _session_epoch
-        _session_epoch += 1
-        SESSIONS.clear()
-        realtime.shutdown()
-        preview.shutdown()
-        C.log('web', message)
-        return self.send_json({'ok': True}, headers={'Set-Cookie': 'nvrsid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'})
+        revoke_access(message)
+        return self.send_json({'ok': True}, headers={'Set-Cookie': self.clear_cookie()})
 
     def login(self, data, *, action='login'):
         protected = action != 'login'
@@ -1033,6 +1074,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         path = u.path
+        if path == '/api/passkeys':
+            return passkeys.serve(self)
         if path in ('/api/setup', '/api/recover', '/api/recovery-file', '/api/account'):
             return self.setup_account(path.split('/')[-1])
         if path == '/api/login':
@@ -1087,11 +1130,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/logout':
             with _account_lock:
                 realtime.logout(self.session())
-                m = re.search(r'nvrsid=([A-Za-z0-9_\-]+)', self.headers.get('Cookie', ''))
+                m = self.session_cookie()
                 if m:
                     SESSIONS.pop(m.group(1), None)
                     C.db().execute('DELETE FROM sessions WHERE token=?', (hashlib.sha256(m.group(1).encode()).hexdigest(),))
-            return self.send_json({'ok': True}, headers={'Set-Cookie': 'nvrsid=; Path=/; Max-Age=0'})
+            return self.send_json({'ok': True}, headers={'Set-Cookie': self.clear_cookie()})
         if path in ('/api/cameras/discover', '/api/cameras/profiles'):
             try:
                 if path.endswith('/discover'):
@@ -1261,12 +1304,33 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_file(full, cache=cache)
 
 
+class SecureHandler(Handler):
+    # Only the private Unix listener is routed here. LAN request headers
+    # can never turn an HTTP connection into a WebAuthn relying party.
+    via_tls = True
+
+
+def private_services():
+    if not tailnet.supported():
+        return []
+    from . import dsm_recovery
+    servers = []
+    for path, cls in [(dsm_recovery.CONSOLE, dsm_recovery.Console),
+                      (tailnet.ROOT / 'https.sock', SecureHandler)]:
+        try:
+            servers.append(dsm_recovery.start(path, cls))
+        except (OSError, RuntimeError):
+            C.log('web', 'Optional account service could not start', level='warning')
+    return servers
+
+
 def main():
     C.init_db()
     C.ensure_dirs()
     bootstrap_user()
     srv = ThreadingHTTPServer(('0.0.0.0', C.PORT), Handler)
     srv.daemon_threads = True
+    services = private_services()
     update_client.ready()
     C.log('web', 'Web interface started', 'http://0.0.0.0:%d · UI %s' % (C.PORT, WEB_DIR))
     monitor.start(camera_states, storage)
@@ -1279,6 +1343,9 @@ def main():
         ai.service.stop()
         update_client.notices.stop()
         tailnet.node.shutdown()
+        for service in services:
+            service.shutdown()
+            service.server_close()
         realtime.shutdown()
         preview.shutdown()
         srv.server_close()

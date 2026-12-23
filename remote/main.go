@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"context"
+
 	"encoding/json"
 	"errors"
 	"io"
@@ -25,6 +26,8 @@ import (
 )
 
 type event struct {
+	DNS   string `json:"dns,omitempty"`
+	HTTPS bool   `json:"https,omitempty"`
 	State string `json:"state"`
 	URL   string `json:"url,omitempty"`
 	IP    string `json:"ip,omitempty"`
@@ -147,6 +150,9 @@ func supervise(ctx context.Context, server *tsnet.Server, out *json.Encoder, req
 	defer server.Close()
 	var proxy activeProxy
 	defer proxy.stop()
+	var secure activeProxy
+	defer secure.stop()
+	socket := filepath.Join(filepath.Dir(server.Dir), "https.sock")
 	var pending time.Time
 	for {
 		probe, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -173,7 +179,13 @@ func supervise(ctx context.Context, server *tsnet.Server, out *json.Encoder, req
 			pending = time.Time{}
 		}
 		next := statusEvent(st)
-		if next != current {
+		if next.State == "online" {
+			next.DNS = certificateName(st)
+		}
+		if current.IP != next.IP || current.DNS != next.DNS {
+			secure.stop()
+		}
+		if next.State != current.State || next.IP != current.IP || next.URL != current.URL {
 			proxy.stop()
 			if next.State == "online" {
 				proxy, err = bind(ctx, server, netip.MustParseAddr(next.IP), viewers)
@@ -181,6 +193,20 @@ func supervise(ctx context.Context, server *tsnet.Server, out *json.Encoder, req
 					return err
 				}
 			}
+		}
+		if next.DNS != "" && approved(socket, next.DNS) {
+			if secure.done == nil {
+				ip := netip.MustParseAddr(next.IP)
+				listener, listenErr := server.Listen("tcp4", netip.AddrPortFrom(ip, 443).String())
+				if listenErr == nil {
+					secure = secureProxy(ctx, listener, next.DNS, socket, ip, viewers, lc.GetCertificate)
+				}
+			}
+			next.HTTPS = secure.done != nil
+		} else {
+			secure.stop()
+		}
+		if next != current {
 			if err := out.Encode(next); err != nil {
 				return err
 			}
@@ -201,7 +227,12 @@ func supervise(ctx context.Context, server *tsnet.Server, out *json.Encoder, req
 			if err := out.Encode(event{State: "busy"}); err != nil {
 				return err
 			}
+		case <-secure.done:
+			secure.cancel()
+			secure = activeProxy{}
 		case <-proxy.done:
+			proxy.cancel()
+			proxy = activeProxy{}
 			if ctx.Err() == nil {
 				return errors.New("remote service stopped")
 			}
@@ -241,6 +272,11 @@ func main() {
 	out := json.NewEncoder(os.Stdout)
 	if len(os.Args) == 2 {
 		switch os.Args[1] {
+		case "--passkeys":
+			if verifyPasskey(os.Stdin, os.Stdout) == nil {
+				return
+			}
+			os.Exit(1)
 		case "--version":
 			if version := linkedVersion(); version != "" {
 				io.WriteString(os.Stdout, version+"\n")

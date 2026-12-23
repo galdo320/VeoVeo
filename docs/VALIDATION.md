@@ -1,5 +1,11 @@
 # VeoVeo preview validation
 
+## 0.9.8 Synology recovery and passkeys
+
+Run `python3 -B -m unittest testlab.test_access testlab.test_dsm_account` with a disposable database. Linux exercises the kernel peer credentials for the private socket. Other Unix test hosts simulate that identity check. Exercise the DSM help and HTTPS confirmation dialogs with `testlab.browser_dsm_account` and `testlab.browser_tailscale` in WebKit.
+
+Run `go test ./...` and `go build -o /tmp/veoveo-test-helper .` in `remote/`. From the project root run `VEO_TEST_ACCESS_HELPER=/tmp/veoveo-test-helper python3 -B -m testlab.browser_passkeys` with Playwright and Chrome. The browser uses a virtual authenticator, a synthetic origin and the real Unix handler. This does not exercise an actual Tailscale certificate, DSM login or biometric sensor. On a test Synology, verify recording progress during recovery and confirm the HTTPS name before requesting a certificate.
+
 ## 0.9.7 Live timing and input comparison
 
 Run `python3 -B -m unittest testlab.test_realtime testlab.test_record_check` and `node --test testlab/monitor.test.js`. Feed the shared live publisher a sequence of unevenly timed H.264 frames with AAC, including a real interruption. Check frame count, packet spacing and audio drift. Repeat with the camera clock, a silent camera and the segmented relay. Only the arrival-clock tap should select the timing correction.

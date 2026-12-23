@@ -14,6 +14,18 @@ The dashboard and WebRTC media use this private connection. The recorder keeps p
 
 You can leave the NAS Tailscale package as it is. No subnet router, terminal commands or router port forwarding are required. If your tailnet restricts access, your administrator must allow the iPhone to reach the **veoveo** device inside the tailnet on **TCP 8099** for the dashboard and **UDP 8189** for WebRTC. Keep both ports closed to the public internet.
 
+## Sign in with a passkey
+
+This optional feature uses the built-in VeoVeo Tailscale node on the Synology x86-64 SPK starting with 0.9.8. The existing local address on port 8099 still accepts a password. A passkey works at its registered HTTPS hostname, so keep using that same address at home and away.
+
+1. Finish connecting VeoVeo above. In Tailscale DNS settings, enable MagicDNS and [HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates). Your tailnet policy must allow TCP 443 to the VeoVeo node and UDP 8189 for WebRTC. Keep router port forwarding off.
+2. On the local VeoVeo dashboard, choose **Settings → Remote access**. Read the DNS name shown under **HTTPS and passkeys**. Certificate transparency logs make the full name public, including the tailnet name. Use a neutral name before requesting a certificate. The panel stays on the tailnet. Leave HTTPS off if you do not want to publish the name.
+3. Choose **Enable private HTTPS**, confirm the displayed name and wait for the link. Connect your phone or computer to Tailscale and open that link. The first certificate can take a moment. Stop if the browser warns about the certificate.
+4. Sign in with your VeoVeo credentials. Choose **Settings → Passkeys and recovery → Add passkey**. Give it a name, confirm your current VeoVeo password and follow the device prompt. Test **Sign in with a passkey** in another window before closing your current session.
+5. To revoke a passkey, choose **Remove**, then confirm your password. This signs out all viewers. You can also remove its saved entry in the device password manager. Keep a recovery file offline. If you lose access, use [DSM recovery](SYNOLOGY-PACKAGE.md#recover-through-dsm).
+
+Device verification stays with the authenticator. VeoVeo stores the public credential and your label. The WebAuthn verifier ships with the signed app's pinned Tailscale helper. HTTPS is off by default and requires approval again for a different DNS name. To turn it off, choose **Disable HTTPS** on the local dashboard. This closes HTTPS connections and leaves the certificate transparency record in place.
+
 ## Automatic updates for remote access
 
 Starting with **0.8.14**, once you enable remote access, VeoVeo checks daily for verified stable versions of its Tailscale component. **Automatic updates** is on by default. You can close the dashboard. The recorder waits for remote viewers to disconnect before it switches versions. Only the remote component restarts, so local viewing and recording continue. If the new component fails its startup checks, VeoVeo restores the previous version.

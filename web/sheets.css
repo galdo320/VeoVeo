@@ -210,7 +210,7 @@
   text-align: center;
 }
 #remoteAccess input[readonly] { font-variant-numeric: tabular-nums; -webkit-user-select: all; user-select: all }
-#remoteAccess .remoteHelp summary {
+#remoteAccess :is(.remoteHelp,.httpsHelp) summary {
   min-height: 44px;
   display: flex;
   align-items: center;
@@ -296,3 +296,17 @@
 @media(prefers-reduced-transparency:reduce) {
   #login, .claimCard { background: var(--panel); -webkit-backdrop-filter: none; backdrop-filter: none }
 }
+
+/* Device sign-in and local administrator recovery */
+#dsmHelp ol {margin:0; padding-inline-start:22px}
+#dsmHelp li+li {margin-top:10px}
+#dsmHelp :is(code,strong), .secureOptions :is(code,a), .keyRow>div {overflow-wrap:anywhere; min-width:0}
+#accessPanel .keyRow {display:flex; gap:10px; align-items:center; justify-content:space-between; border-bottom:1px solid var(--line); padding:8px 0}
+.keyRow .link {min-height:44px}
+#accessPanel small {display:block; margin-top:4px}
+#keyForm .error:not(:empty) {color:var(--red)}
+#useDSM {margin-top:-8px}
+.secureOptions {border-top:1px solid var(--line); padding-top:16px}
+#login:has(#usePasskey) button[type=submit] {background:var(--control); color:var(--text); box-shadow:none}
+
+.secureOptions a.btn {white-space:normal; text-align:center; min-height:44px}
