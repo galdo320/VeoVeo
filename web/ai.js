@@ -2,8 +2,9 @@
 
 // Only known object classes can select a style, icon or filter. Recorder text
 // (including model output) is always treated as plain text.
+const deviceCar = carLabel(regionHint(['PR','ES','MX','AR','BO','CL','EC','PY','UY'], navigator.languages?.slice(0,1)));
 const aiObjects = () => ({
-  person:['person',t('Person','Persona')],car:['vehicle',t('Car','Carro')],
+  person:['person',t('Person','Persona')],car:['vehicle',t('Car',deviceCar[0].toUpperCase()+deviceCar.slice(1))],
   truck:['vehicle',t('Truck','Camión')],bus:['vehicle',t('Bus','Autobús')],
   motorcycle:['vehicle',t('Motorcycle','Motocicleta')],bicycle:['vehicle',t('Bicycle','Bicicleta')],
   dog:['pet',t('Dog','Perro')],cat:['pet',t('Cat','Gato')],bird:['pet',t('Bird','Ave')],
@@ -41,7 +42,7 @@ function aiEventDetail(ev) {
   return `<section class="aiResult">
     <div class="aiTags">${ai.labels.map(tag=>'<span>'+objects[tag][1]+'</span>').join('')}</div>
     ${ai.people.length?`<strong dir="auto">${esc(aiMatch(ev))}</strong>`:''}
-    ${ai.description?`<p dir="auto"><b>Gemma</b> · ${esc(ai.description)}</p>`:''}
+    ${ai.description?`<p dir="auto"><b>${t('Suggestion from Gemma','Sugerencia de Gemma')}</b> · ${esc(ai.description)}</p>`:''}
     <small>${t('AI can make mistakes. Check the video before relying on a detection or match.',
       'La IA puede equivocarse. Revisa el video antes de confiar en una detección o coincidencia.')}</small>
   </section>`;
@@ -104,6 +105,30 @@ async function faceJPEG(file) {
   } finally {URL.revokeObjectURL(url);}
 }
 
+// A suggestion belongs to the device. Only an explicit save changes the recorder.
+function regionHint(available, languages = navigator.languages, zone = Intl.DateTimeFormat().resolvedOptions().timeZone) {
+  const supported = r=>r&&available.includes(r);
+  const explicit = Array.from(languages || []).map(value=>{
+    try{return new Intl.Locale(value).region}catch{return null}
+  }).filter(Boolean);
+  if (zone==='America/Puerto_Rico' && supported('PR') && (!explicit.length||['US','PR'].includes(explicit[0]))) return 'PR';
+  return explicit.find(supported) || '';
+}
+function carLabel(r) {
+  if (r==='ES')return 'coche';
+  return ['AR','BO','CL','EC','PY','UY'].includes(r)?'auto':'carro';
+}
+function exampleText(l,r) {
+  if(l==='en')return ['GB','IE','AU','NZ'].includes(r)?'Grey car':'Gray car';
+  const word=carLabel(r);
+  return word[0].toUpperCase()+word.slice(1)+' gris';
+}
+function regionChoices(language, codes) {
+  let names;
+  try { names=new Intl.DisplayNames([language],{type:'region'}) } catch {}
+  return codes.map(code=>[code,names?.of(code)||code]).sort((a,b)=>a[1].localeCompare(b[1],language));
+}
+
 function openLocalAI() {
   if(demo)return;
   const toggle=(name,label,hint)=>`<label class="row spread">
@@ -130,15 +155,29 @@ function openLocalAI() {
     <p>${t('Only new motion events are analyzed. Download the models, then switch on detection. The recorder verifies the files and processes images locally. No restart needed.',
       'Solo se analizan eventos de movimiento nuevos. Descarga los modelos y activa la detección. El grabador verifica los archivos y procesa las imágenes localmente. No hace falta reiniciar.')}</p>
     <div class="aiGroup">
-      ${toggle('enabled',t('Object detection','Detección de objetos'),
-        t('VeoVeo uses YOLOX-Nano to detect people, moving vehicles and animals. The download includes face models (up to 103 MB total).',
-          'VeoVeo usa YOLOX-Nano para detectar personas, vehículos en movimiento y animales. La descarga incluye modelos de rostros (hasta 103 MB en total).'))}
-      ${download('vision',t('Download vision models','Descargar modelos de visión'))}
+      ${toggle('enabled',t('What the camera detects','Qué detecta la cámara'),
+        t('Find people, moving vehicles and animals. The download includes tools for face matching (up to 103 MB).',
+          'Detecta personas, vehículos en movimiento y animales. La descarga incluye herramientas para reconocer rostros (hasta 103 MB).'))}
+      ${download('vision',t('Download detection tools','Descargar para detectar'))}
     </div>
     <div class="aiGroup">
-      ${toggle('gemma',t('Event descriptions','Descripciones de eventos'),
-        t('Gemma 4 E2B needs object detection and 6 GiB of available memory. Spanish captions may be delayed or incorrect.',
-          'Gemma 4 E2B requiere detección de objetos y 6 GiB de memoria disponible. Las descripciones pueden tardar o contener errores.'))}
+      ${toggle('gemma',t('Gemma descriptions','Descripciones de Gemma'),
+        t('Turn on detection first. Gemma runs on your recorder. Check the video if a detail matters.',
+          'Activa primero la detección. Gemma trabaja en tu grabador. Confirma los detalles en el video.'))}
+      <div id="modelChoice" hidden>
+        <label>${t('Choose Gemma','Elige tu versión de Gemma')}<select name="captionModel"></select></label>
+        <small id="modelHint" role="status"></small>
+        <button class="btn" type="button" id="chooseModel"></button>
+      </div>
+      <div role="group" aria-labelledby="preferenceTitle" id="captionPreference" hidden>
+        <strong id="preferenceTitle">${t('How should Gemma describe events?', '¿Cómo quieres que Gemma describa la actividad?')}</strong>
+        <label>${t('Language', 'Idioma')}<select name="captionLanguage"><option value="es">Español</option><option value="en">English</option></select></label>
+        <label>${t('Country or region', 'País o región')}<select name="captionRegion"></select></label>
+        <small id="captionSample" aria-live="polite"></small>
+        <small id="captionCurrent"></small>
+        <small>${t('When you first enable Gemma, this choice applies to new descriptions for everyone. Past descriptions stay as saved.', 'Al activar Gemma por primera vez, esta selección se aplica a las descripciones nuevas para todos. Se conservan las anteriores.')}</small>
+        <button class="btn" type="button" id="saveCaptionLocale">${t('Save language and region', 'Guardar idioma y región')}</button>
+      </div>
       ${download('gemma',t('Download Gemma · 3.91 GB','Descargar Gemma · 3,91 GB'))}
     </div>
     <div class="aiGroup">
@@ -253,6 +292,64 @@ function openLocalAI() {
     feedback.classList.toggle('error',error);
     feedback.textContent=text;
   }
+  const group=$('#captionPreference',root), languageField=control('captionLanguage'), countryField=control('captionRegion');
+  const apply=$('#saveCaptionLocale',root);
+  const tag=()=>[languageField.value,countryField.value].filter(Boolean).join('-');
+  let modified=false, lastSaved=null;
+  function showCaptionPreference(s,writable){
+    group.hidden=!Array.isArray(s.caption_regions);
+    if(group.hidden)return;
+    if(lastSaved!==s.caption_locale&&!modified){
+      const [chosen,region]=(s.caption_locale||'').split('-');
+      languageField.value=chosen||lang;
+      const choices=regionChoices(lang,s.caption_regions.filter(c=>/^[A-Z]{2}$/.test(c)));
+      const suggest=chosen?(region||''):regionHint(s.caption_regions)||s.caption_effective?.split('-')[1]||'';
+      countryField.innerHTML=optionsHtml([['',t('General','General')],...choices],suggest);
+      lastSaved=s.caption_locale;
+    }
+    const [used,r]=(s.caption_effective||'es').split('-');
+    const region=Array.from(countryField.options).find(item=>item.value===r);
+    $('#captionCurrent',root).textContent=t('In use · ','En uso · ')+(used==='en'?'English':'Español')+(region?' · '+region.textContent:'');
+    $('#captionSample',root).textContent=t('Example · ','Ejemplo · ')+exampleText(languageField.value,countryField.value);
+    languageField.disabled=countryField.disabled=!writable;
+    apply.disabled=!writable||s.caption_locale===tag();
+  }
+  languageField.onchange=countryField.onchange=()=>{modified=true;showCaptionPreference(status,!busy&&canManage(status))};
+  apply.onclick=()=>request({action:'caption_locale',locale:tag()});
+  const modelPicker=control('captionModel'), modelPanel=$('#modelChoice',root), choose=$('#chooseModel',root);
+  const downloading=s=>[s?.vision_status,s?.gemma_status,...(s?.models||[]).map(m=>m.status)].includes('downloading');
+  let pendingModel='';
+  function showModels(s,writable){
+    const choices=(s.models||[]).filter(m=>['gemma','gemma4b'].includes(m.id));
+    modelPanel.hidden=!choices.length;
+    $('[data-part="gemma"]',root).hidden=!!choices.length;
+    if(!choices.length)return;
+    const label=m=>m.id==='gemma'?'Gemma 4 E2B · '+t('Lighter','Ligero'):'Gemma 4 E4B · '+t('More detail','Más detalle');
+    const shown=choices.find(m=>m.id===pendingModel)||choices.find(m=>m.id===s.model)||choices[0];
+    const opts=choices.map(m=>[m.id,label(m)+(s.model===m.id&&m.status==='ready'?t(' (in use)',' (seleccionado)'):'')]);
+    const key=JSON.stringify(opts);
+    if(modelPicker.dataset.list!==key){
+      modelPicker.innerHTML=optionsHtml(opts,shown.id);
+      modelPicker.dataset.list=key;
+    }
+    modelPicker.value=shown.id;
+    modelPicker.disabled=!writable;
+    const warning={
+      platform:t('This recorder does not support Gemma.','Este grabador no admite Gemma.'),
+      storage:t('Not enough space after reserving room for recordings.','Falta espacio después de reservar el de las grabaciones.'),
+      memory:t('Not enough free memory right now.','Ahora mismo no hay suficiente memoria libre.')
+    }[shown.reason];
+    const ready=shown.status==='ready', amount=(shown.download/1e9).toLocaleString(locale(),{maximumFractionDigits:2});
+    const details=shown.minimum+' GiB '+t('of free memory required.','de memoria libre para empezar.');
+    $('#modelHint',root).textContent=[details,warning||parts[shown.status],
+      shown.id==='gemma'?t('Recommended while recording.','Recomendado mientras grabas.'):
+        t('Uses more memory and takes longer.','Usa más memoria y tarda más.')].filter(Boolean).join(' ');
+    choose.textContent=ready?t('Use this model','Usar este modelo'):t('Download','Descargar')+' · '+amount+' GB';
+    choose.hidden=!!warning||shown.status==='downloading'||(ready&&shown.id===s.model);
+    choose.disabled=!writable||downloading(s)||!!warning;
+    choose.onclick=()=>request(ready?{action:'select_model',model:shown.id}:{action:'download',component:shown.id});
+  }
+  modelPicker.onchange=()=>{pendingModel=modelPicker.value;showModels(status,!busy&&canManage(status))};
   function display(){
     if(!status)return;
     const s=status, local=canManage(s), writable=local&&!busy;
@@ -263,6 +360,8 @@ function openLocalAI() {
     $('.updateBanner small',root).textContent=t('Images analyzed','Imágenes analizadas')+' · '+(s.analyzed||0).toLocaleString(locale())+
       (s.last_ms?'   ·   '+t('Last image','Última imagen')+' '+recorderLabel(s.last_ms,{dateStyle:'short',timeStyle:'medium'}):'');
     displayCaptions(s);
+    showCaptionPreference(s,writable);
+    showModels(s,writable);
     access.hidden=local;
     access.textContent=local?'':localOnly;
     for(const part of $$('.aiAsset',root)){
@@ -271,7 +370,7 @@ function openLocalAI() {
       if(caption.textContent!==label)caption.textContent=label;
       part.classList.toggle('aiReady',value==='ready');
       button.hidden=!local||!['missing','error'].includes(value);
-      button.disabled=!writable||[s.vision_status,s.gemma_status].includes('downloading');
+      button.disabled=!writable||downloading(s);
     }
     for(const key of ['enabled','faces','gemma']){
       const input=control(key);
@@ -305,6 +404,7 @@ function openLocalAI() {
       status=next;
       if(!payload)display();
       else {
+        if(payload.action==='caption_locale'||payload.locale)modified=false;
         if(payload.action==='enroll'){form.reset();panel.open=false;}
         if(payload.action==='forget'){clearAIAlert();refresh();}
         report(payload.action==='download'?t('Download requested','Descarga solicitada'):saved());
@@ -316,21 +416,24 @@ function openLocalAI() {
       else {
         $('.updateBanner strong',root).textContent=t('Cannot reach AI settings. Retrying…','Ajustes de IA no disponibles. Reintentando…');
         captions.hidden=true;
-        for(const el of $$('input:not([name=alerts]),[data-forget],.aiAsset button,form button',root))el.disabled=true;
+        for(const el of $$('input:not([name=alerts]),#modelChoice select,#chooseModel,#captionPreference select,#saveCaptionLocale,[data-forget],.aiAsset button,form button',root))el.disabled=true;
         return;
       }
     }finally{
       if(active()&&revision===serial){
         busy=false;
         if(payload)display();
-        poll=setTimeout(()=>request(),[status?.vision_status,status?.gemma_status].includes('downloading')?2000:6000);
+        poll=setTimeout(()=>request(),downloading(status)?2000:6000);
       }
     }
   }
   for(const part of $$('.aiAsset',root))$('button',part).onclick=()=>request({action:'download',component:part.dataset.part});
   for(const key of ['enabled','faces','gemma'])control(key).onchange=()=>{
     const enabled=control('enabled').checked;
-    request({action:'settings',enabled,faces:enabled&&control('faces').checked,gemma:enabled&&control('gemma').checked});
+    const gemma=enabled&&control('gemma').checked;
+    const settings={action:'settings',enabled,faces:enabled&&control('faces').checked,gemma};
+    if(gemma&&!status.gemma&&!status.caption_locale&&!group.hidden)settings.locale=tag();
+    request(settings);
   };
   people.onclick=e=>{
     const button=e.target.closest('[data-forget]');

@@ -243,6 +243,10 @@ function firstRunView(recover=false){
         ${secret('password',t('New password','Nueva contraseña'),t('Use at least 12 characters.','Usa al menos 12 caracteres.'))}
         ${secret('confirm',t('Confirm password','Confirma la contraseña'))}
         <div class="error" role="alert"></div>
+        ${recover?'':`<label class="row" id="gemmaOffer"><input type="checkbox" id="offerGemma">
+          <span>${t('Set up Gemma after sign-up','Configurar Gemma al crear mi cuenta')}
+            <small>${t('Optional local descriptions. Review the download first or choose later in Settings.',
+              'Descripciones opcionales en tu grabador. Revisa la descarga primero o elige luego en Ajustes.')}</small></span></label>`}
         <button class="btn primary" type="submit">${recover?t('Save new details','Guardar nuevos datos'):t('Create account','Crear cuenta')}${icon('arrow-right',18)}</button>
       </form>
     </div>
@@ -318,10 +322,12 @@ function firstRunView(recover=false){
         form.reset();
         return loginView({reset:true});
       }
+      const configureGemma=$('#offerGemma',form)?.checked;
       await api('setup',data);
       form.reset();
       needsSetup=false;
       await refresh(true);
+      if(configureGemma&&authenticated)openLocalAI();
     }catch(err){
       if(!recover&&err.code==='closed'){
         form.reset();

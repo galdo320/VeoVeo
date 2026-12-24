@@ -202,8 +202,8 @@ function renderEventList() {
     days.get(key).push(ev);
   }
   const limit=events.length>=500?`<p class="archiveLimit">${t(
-    'Counts cover the latest 500 matches. Filter by camera or date to narrow the list.',
-    'Los conteos incluyen las últimas 500 coincidencias. Filtra por cámara o fecha para acotar la lista.')}</p>`:'';
+    'Showing the last 500 events. Choose a date to see earlier ones.',
+    'Se muestran los últimos 500 eventos. Elige una fecha para ver los anteriores.')}</p>`:'';
   archive.innerHTML=events.length?limit+[...days].map(([date,clips])=>{
     const label=date===today?t('Today','Hoy'):recorderLabel(clips[0].start_ms,{dateStyle:'long'});
     const dayGroups=grouped?eventGroups(clips):null;
@@ -248,7 +248,7 @@ function eventDetail(ev) {
     <div class="actions">
       ${pill('hold',locked?t('Unlock','Desbloquear'):t('Protect 60 days','Proteger 60 días'),locked?'lock-open':'lock')}
       ${demo?btn('snapshot:'+c.id,t('Save snapshot','Guardar captura'),'camera','btn square'):`<a class="btn eventDownload" href="${href}&download=1" download>${icon('download',16)}${t('Save MP4','Guardar MP4')}</a>`}
-      ${pill('jump',t('Open timeline','Ver línea de tiempo'),'history','btn primary')}
+      ${pill('jump',t('See all at this time','Ver todas a esta hora'),'history','btn primary')}
     </div>`,true);
   if(!demo)$('video',modal).onerror=()=>{
     $('#clipHint',modal).textContent=t('The clip is unavailable. A recent recording may still be processing.','El clip no está disponible. Si es reciente, podría estar procesándose.');
@@ -274,8 +274,8 @@ function renderHealth() {
     return `<span><i class="gauge" aria-hidden="true" style="--usage:${percent??0}%"></i>${label} <b>${percent==null?'—':percent+'%'}</b></span>`;
   };
   el.innerHTML=`<button class="system" data-do="nav:storage">
-    <span class="row spread"><strong>${icon('server',18)}${t('Recorder','Grabador')}</strong>
-      <span class="status">${dot(ok?'green':'red')}${ok?t('Healthy','Normal'):t('Check','Revisar')}</span></span>
+    <span class="row spread"><strong>${icon('server',18)}${t('My recorder','Mi grabador')}</strong>
+      <span class="status">${dot(ok?'green':'red')}${ok?t('All good','Todo bien'):t('Check','Revisar')}</span></span>
     <span class="recorderClock row spread" title="${esc(recorderZone())}"><span>${icon('clock-3',15)}${esc(recorderZone().split('/').pop().replaceAll('_',' '))}</span><time>${timeOf(now(),true)}</time></span>
     <span class="row spread disk"><span>${t('Storage','Almacenamiento')}</span><span>${s.available?bytes(s.total-s.free)+' / '+bytes(s.total):'—'}</span></span>
     <span class="meter"><i style="width:${ratio}%"></i></span>

@@ -24,7 +24,7 @@ _WHEELS = {
                 'opencv_python_headless-4.13.0.92-cp37-abi3-manylinux_2_28_aarch64.whl',
                 35010236, 'eb60e36b237b1ebd40a912da5384b348df8ed534f6f644d8e0b4f103e272ba7d'),
 }
-_RUNNER = ('https://github.com/galdo320/VeoVeo/releases/download/v0.9.8/VeoVeo-GemmaRuntime-0.9.8-linux-amd64.gz',
+_RUNNER = ('https://github.com/galdo320/VeoVeo/releases/download/v0.9.9/VeoVeo-GemmaRuntime-0.9.9-linux-amd64.gz',
            3129865, '0eef28c6b357c2d951d7e5b5b2ced9d01df9a93b79bc811dc22981ef59794bfd')
 _RUNNER_SHA = '49aa5f59fbd8ec8deced9a80400b53450821f53b5ba2f6035ec3635b4c9a1f87'
 _HOSTS = {'huggingface.co', 'us.aws.cdn.hf.co', 'cas-bridge.xethub.hf.co', 'cdn-lfs.hf.co', 'cdn-lfs-us-1.hf.co',
@@ -56,9 +56,9 @@ def files(component):
     if component == 'vision' and platform.machine() in _WHEELS:
         from .ai_vision import MODELS
         return {**MODELS, 'opencv.whl': _WHEELS[platform.machine()]}
-    if component == 'gemma' and gemma_supported():
-        from .ai_gemma import FILES
-        return {**FILES, 'runtime.gz': _RUNNER}
+    if component in ('gemma', 'gemma4b') and gemma_supported():
+        from .ai_gemma import BUNDLES
+        return {**BUNDLES[component], 'runtime.gz': _RUNNER}
     return {}
 
 
@@ -129,8 +129,32 @@ def status(component):
     return 'missing'
 
 
+def model_options():
+    from .ai_gemma import BUNDLES, MIN_GIB
+    from .ai_worker import reserve
+    try:
+        ram = reserve()
+        available = shutil.disk_usage(C.DATA_DIR).free
+        if (C.setting('retention_mode') in ('free','combined','capacity')
+                and os.stat(C.setting('root')).st_dev == os.stat(C.DATA_DIR).st_dev):
+            available -= int(C.setting('retention_free_gb')) << 30
+    except (OSError, ValueError):
+        ram = available = 0
+    options = []
+    for key in BUNDLES:
+        manifest = files(key)
+        state = status(key)
+        remaining = sum(spec[1] for name, spec in manifest.items()
+                        if not valid(root() / name, spec, full=False))
+        reason = ('platform' if state == 'unsupported' else
+                  'memory' if ram < MIN_GIB[key] << 30 else
+                  'storage' if remaining and available < remaining + (2 << 30) else '')
+        options.append(dict(id=key, status=state, minimum=MIN_GIB[key], download=remaining, reason=reason))
+    return options
+
+
 def report_invalid(component):
-    if component in ('vision','gemma'):
+    if component in ('vision','gemma','gemma4b'):
         _errors.add(component)
 
 

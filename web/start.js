@@ -67,6 +67,7 @@ async function dispatch(el) {
   const findEvent=()=>events.find(e=>String(e.id)===id);
   switch(name) {
     case 'nav':return navigate(id);
+    case 'recordings':return navigate('recordings');
     case 'close':return modal.close();
     case 'language':return dropdown(el,[['lang:en','English','',lang==='en'],['lang:es','Español','',lang==='es']]);
     case 'lang':return changeLanguage(id);
@@ -191,7 +192,7 @@ async function dispatch(el) {
     case 'hold':return lockEvent(openedEvent);
     case 'jump':
       modal.close();
-      ui.page='live';ui.mode='focus';ui.primary=openedEvent.cam;
+      ui.page='live';ui.mode='grid';ui.primary=openedEvent.cam;
       ui.seek=openedEvent.start_ms;ui.playing=true;
       ui.end=Math.min(now(),ui.seek+ui.span*.6);
       window.scrollTo(0,0);return refresh(true);

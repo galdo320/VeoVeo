@@ -143,7 +143,8 @@ def reserve():
 
 
 class Analysis:
-    def __init__(self, detector, gemma_dir=None, executable=None, notify=None):
+    def __init__(self, detector, gemma_dir=None, executable=None, notify=None, model='gemma'):
+        self.model = model
         self.detector, self.gemma_dir, self.executable = detector, gemma_dir, executable
         self.notify = notify or (lambda sample: None)
         self.pending = {}
@@ -231,7 +232,7 @@ class Analysis:
         state, reason = 'cancelled', 'other'
         try:
             text = ai_gemma.describe(frames, self.gemma_dir, executable=self.executable,
-                                     language='es', timeout=300, cancel=self.interrupt.is_set,
+                                     language=ai.effective_locale(), model=self.model, timeout=300, cancel=self.interrupt.is_set,
                                      pause=self.throttle.is_set, omit_vehicles=not has_vehicle)
             if text and self.save_caption(key, text):
                 state, reason = 'completed', ''
@@ -284,7 +285,8 @@ class Analysis:
         self.cancel_reason = self.wait_reason = ''
         if not self.jobs or now < self.next_caption:
             return
-        if reserve() < (6 << 30):
+        from .ai_gemma import MIN_GIB
+        if reserve() < (MIN_GIB[self.model] << 30):
             self.wait_reason = 'memory'
             return
         # Never spend a model run on a deleted event or a reused event ID.
@@ -420,8 +422,9 @@ def main():
             return
         if not cfg['enabled']:
             return
-        binary = prepare('gemma') if cfg['gemma'] else None
-        worker = Analysis(vision, ai_assets.root() if binary else None, binary,
+        model = ai.selected_model()
+        binary = prepare(model) if cfg['gemma'] else None
+        worker = Analysis(vision, ai_assets.root() if binary else None, binary, model=model,
                           notify=lambda s: print(json.dumps(s),flush=True))
         worker.run(stop)
 

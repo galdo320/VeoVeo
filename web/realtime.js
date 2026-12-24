@@ -196,13 +196,13 @@ function transportSetting(){
   if(demo)return '';
   const enabled=rtcAvailable();
   const label=t('Live video on this device','Video en vivo en este dispositivo');
-  const hint=!state.webrtc?t('HLS is active. Check that the recorder is running the full VeoVeo project with WebRTC enabled.',
-    'HLS activo. Comprueba que el proyecto de VeoVeo esté completo y tenga WebRTC activado.'):
-    !enabled?t('This browser can use HLS.','Este navegador puede usar HLS.'):
-    t('WebRTC uses the live H.264 feed shared with the recorder when available. If live video fails, it can use the recorder’s recent segments. HLS is the last fallback.',
-      'WebRTC usa la señal H.264 en vivo compartida con el grabador cuando está disponible. Si falla, puede usar los segmentos recientes del grabador. HLS es el último recurso.');
+  const hint=!state.webrtc?t('Standard playback is available on this recorder.',
+    'Este grabador ofrece reproducción estándar.'):
+    !enabled?t('This browser uses standard playback.','Este navegador usa la reproducción estándar.'):
+    t('Automatic keeps the delay low and switches if needed. Try Standard if video keeps freezing.',
+      'Automático reduce el retraso y cambia de conexión si hace falta. Si el video se congela, prueba Estándar.');
   return '<div class="transportSetting"><label>'+label+'<select id="transport" '+(enabled?'':'disabled')+'>'+
-    optionsHtml([['auto',t('Automatic · WebRTC first','Automático · Preferir WebRTC')],['hls',t('Standard · HLS','Estándar · HLS')]],
+    optionsHtml([['auto',t('Automatic','Automático')],['hls',t('Standard','Estándar')]],
       !enabled||pref('transport')==='hls'?'hls':'auto')+'</select></label><p>'+hint+'</p></div>';
 }
 // The private Tailscale endpoint forwards the existing encrypted ICE/DTLS

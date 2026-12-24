@@ -9,7 +9,8 @@ The models run on the recorder's CPU. Your phone or browser only displays result
 | Feature | Recorder requirements | Approximate download |
 | --- | --- | --- |
 | Object detection and optional face matching | Linux x86-64 or ARM64. Analysis pauses below 1 GiB of available memory. | 103 MB on x86-64 or 78 MB on ARM64 |
-| Event descriptions | Linux x86-64 with SSE4.2. A new caption needs at least 6 GiB of available memory. | 3.91 GB extra |
+| Gemma 4 E2B | Linux x86-64 with SSE4.2 and 6 GiB of free memory | 3.91 GB extra |
+| Gemma 4 E4B | Linux x86-64 with SSE4.2 and 10 GiB of free memory | 6.15 GB extra |
 
 **Available memory** is what remains after the operating system, containers and other services take their share. A recorder with 6 GiB installed may never have enough free for a caption. The captioning program uses a single CPU thread and needs no GPU. Older CPUs can take minutes to describe an event.
 
@@ -19,8 +20,8 @@ Allow room for the downloads on the volume containing the recorder configuration
 
 1. Confirm that recording works. In **Live view**, use each camera's **… → Diagnostics → Check recording**. Play a recent minute and listen for audio if enabled.
 2. Under **… → Camera settings**, enable **Motion detection** for the cameras you want analyzed. The AI settings apply to all enabled cameras with motion detection.
-3. Sign in as the administrator on the recorder's local network. Open **Settings → Local AI → Download vision models**. Wait for **Ready**, then turn on **Object detection**. The recorder needs internet access to download the files. No terminal, separate AI server or restart is required.
-4. Let a new motion event finish. Open **Events** and filter by **People**, **Vehicles** or **Animals**. Open a clip to see all its labels. Check the video itself before acting on a result.
+3. Sign in as the administrator on the recorder's local network. Open **Settings → Local AI → Download detection tools**. Wait for **Ready**, then turn on **Object detection**. The recorder needs internet access to download the files. No terminal, separate AI server or restart is required.
+4. Let a new motion event finish. Open **Activity** and filter by **People**, **Vehicles** or **Animals**. Open a clip to see all its labels. Check the video itself before acting on a result.
 
 The vehicle labels cover cars, trucks, buses, bicycles and motorcycles. Animal labels include cats, dogs, birds, horses, sheep, cows and bears. The detector has no dedicated parcel label. Movement can still appear as **Motion** if the detector found nothing or skipped a sample.
 
@@ -42,9 +43,14 @@ The motion preview and the recorded video can arrive at different times. VeoVeo 
 
 ## Add descriptions
 
-Choose **Settings → Local AI → Download Gemma**. Wait for **Ready** and turn on **Event descriptions**. Keep object detection enabled. Use the **With description** filter in **Events**.
+1. At first sign-up, choose **Set up Gemma after sign-up** or open **Settings → Local AI** later from the local network. Opening this screen starts no downloads. Enable detection first.
+2. Start with **Gemma 4 E2B** while recording. **E4B** is a larger option that can take considerably longer per event. Review available memory, disk space and the remaining download before choosing **Download**. If a different model is already selected, wait until the new one is ready and choose **Use this model**. Changing models restarts active analysis. Queued jobs may be lost. The recorder stays running. Both downloads remain on disk.
+3. Select the language and region and check the example. Choose **Save language and region**. On first activation, VeoVeo saves the suggested choice if you have not already saved one. Turn on **Gemma descriptions**. Use **Activity** to review new events.
+4. The browser suggests a language and region using its settings, without asking for GPS. The recorder uses the saved preference for everyone. Changing the viewer language, traveling or opening another browser leaves it alone. Existing installations without a saved preference keep Spanish, with Puerto Rican vocabulary in the Puerto Rico time zone. Earlier descriptions stay as saved.
 
-YOLOX-Nano supplies the labels. Gemma 4 E2B receives one cropped image for a short Spanish caption. People take priority, followed by animals and moving vehicles. For vehicles Gemma is asked for type and color. A text check rejects common references to parked vehicles and vehicle mentions when the subject is a person or animal. A rejected description leaves the event labels intact. A caption may suggest a delivery. It cannot confirm that a package arrived or establish someone's occupation or intentions. It may miss details or invent them. Labels can appear before the caption.
+Spanish for Puerto Rico uses *carro*, Spain uses *coche*, and Argentina uses *auto*. English also follows regional wording, such as *gray* and *grey*. The model can still make language or factual mistakes.
+
+YOLOX-Nano supplies the labels. Gemma receives a cropped image for a short description. People take priority, followed by animals and moving vehicles. For vehicles Gemma is asked for type and color. A text check rejects common references to parked vehicles and vehicle mentions when the subject is a person or animal. A rejected description leaves the event labels intact. A caption may suggest a delivery. It cannot confirm that a package arrived or establish someone's occupation or intentions. It may miss details or invent them. Labels can appear before the caption.
 
 ## Register or remove a person
 
@@ -53,7 +59,7 @@ Face matching works independently of Gemma. **Get the person's consent before re
 1. Keep **Object detection** on. Enable **Face matching** and select **Register a person**.
 2. Enter a name of up to 40 characters and choose a clear, well-lit, front-facing photo of that person alone. Use JPEG, PNG or WebP up to 12 MB.
 3. Confirm consent for that person and photo. Select **Save person**. You can register up to 32 people.
-4. Filter **Events** by **Possible matches**. VeoVeo compares faces in person detections against the registered list and requires a match in at least two distinct snapshots. Poor lighting, distance and similar faces can cause missed or incorrect matches. Review the clip to check the result.
+4. Filter **Activity** by **Possible matches**. VeoVeo compares faces in person detections against the registered list and requires a match in at least two distinct snapshots. Poor lighting, distance and similar faces can cause missed or incorrect matches. Review the clip to check the result.
 5. To withdraw a registration, select the trash icon next to the name and confirm. This removes the template and related matches from the current event index. Recordings, motion thumbnails, descriptions and existing backups remain.
 
 The browser resizes and re-encodes the photo before sending it to the local recorder. VeoVeo saves the name and a numerical face template in an encrypted registry. It does not keep the enrollment photo or create entries for unknown faces. Treat that registry, the recorder's key, event history and backups as private. Switching matching off keeps existing registrations.
@@ -88,6 +94,6 @@ Gemma processes one event at a time, with at most four waiting. Queued images ex
 The recorder downloads only requested components and verifies their sizes and SHA-256 digests. Inference runs locally. The download requests contain no camera frames, names or face templates. Download services receive ordinary network requests, including the source IP address.
 
 - **Vision** uses [YOLOX-Nano, YuNet and SFace](../nvr/ai_vision.py) from GitHub and [OpenCV 4.13.0.92](../nvr/ai_assets.py) from Python's package hosting service. The face models ship with the vision download. Using them requires turning on face matching.
-- **Descriptions** use [Gemma 4 E2B Q4_0 and its Q8_0 vision projector](../nvr/ai_gemma.py) from Hugging Face. VeoVeo fetches the [llama.cpp b9430 runtime](https://github.com/galdo320/VeoVeo/releases/download/v0.9.8/VeoVeo-GemmaRuntime-0.9.8-linux-amd64.gz) from GitHub. [Runtime notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.8/VeoVeo-GemmaRuntime-Notices.txt) list the upstream software.
+- **Descriptions** use [Gemma 4 E2B or E4B with the matching vision projector](../nvr/ai_gemma.py) from Hugging Face. VeoVeo fetches the [llama.cpp b9430 runtime](https://github.com/galdo320/VeoVeo/releases/download/v0.9.9/VeoVeo-GemmaRuntime-0.9.9-linux-amd64.gz) from GitHub. [Runtime notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.9/VeoVeo-GemmaRuntime-Notices.txt) list the upstream software.
 
 The recorder keeps the models and encrypted face registry in its configuration volume under `local-ai`. The event database stores labels, match IDs and descriptions. Deleting an event removes its analysis from the live database. See [application updates and rollback](UPDATES.md#optional-local-ai-components) for what happens to this data when versions change.

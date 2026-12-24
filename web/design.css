@@ -594,3 +594,109 @@ dialog::backdrop{background:#03061172;-webkit-backdrop-filter:blur(9px);backdrop
   :root{--bar:56px;--head:48px}
   #app:not(.wall)>header{height:calc(48px + env(safe-area-inset-top))}
 }
+/* Navigation uses translucent controls, never blur or filter the camera canvas. */
+:root[data-theme="dark"] {
+  --bg:#0c1016;--panel:#151b24;--rail-bg:#11171f;--field:#0d121a;
+  --control:#202a36;--blue:#7fbaff;--green:#67e3b0;--selection:#1f3c60;
+  --raised:#304156;--low:#bcc6d4;--muted:#9aa9bd;--line:#c1d7ff17;
+}
+:root { --frost:color-mix(in srgb,var(--panel) 83%,transparent) }
+#app:not(.wall) .card {border:1px solid var(--line);box-shadow:inset 0 1px #ffffff07,0 6px 25px #00000008}
+#app:not(.wall) #grid {gap:10px}
+#app:not(.wall) .feed:not(.enlarged){border-radius:17px}
+#app:not(.wall) .feed .recSize, #app .feed[data-transport=rtc] .viewQuality:before {display:none}
+#app:not(.wall) .liveToolbar .status{font-variant-numeric:tabular-nums}
+#app:not(.wall) .feedCaption .rec:has(.recSize) {font-size:0;gap:0;background:none;box-shadow:none;padding:0}
+#app:not(.wall) .feedCaption {gap:9px}
+#app:not(.wall) .feedCaption .rec:has(.recSize) .dot{height:7px;width:7px;box-shadow:0 0 0 3px #0004}
+#app:not(.wall) .feed .overlay{background:linear-gradient(0deg,#040910b8,transparent min(35%,84px))}
+#app:not(.wall) .feedTools, #app:not(.wall) .feed button.glass {
+  background:#111b28ae;border:1px solid #ffffff2a;box-shadow:inset 0 1px #ffffff12,0 2px 12px #080c1412
+}
+#app:not(.wall) #health .system{gap:11px}
+#activity .activityGroup summary{background:none;padding:2px 0;color:var(--blue);font-size:12px}
+#app:not(.wall) #health .stats{display:none}
+#app:not(.wall) .liveToolbar .segment, #app:not(.wall) .panelSwitch, #app:not(.wall) .liveToolbar .btn:not(.primary,.square){
+  border:1px solid var(--line);background:var(--panel);box-shadow:inset 0 1px #ffffff0e
+}
+@media(hover:hover) and (pointer:fine){
+  #app:not(.wall) .feed:not(.enlarged,:hover,:focus-within) .feedTop,
+  #app:not(.wall) .feed:not(.enlarged,:hover,:focus-within) .feedTools button:not([data-do^="sound:"]){opacity:0}
+  #app:not(.wall) .feed:not(.enlarged,:hover,:focus-within) .feedTools {background:none;box-shadow:none;border-color:transparent}
+  #app:not(.wall) .feedTools button[data-do^="sound:"]{order:3}
+  #app:not(.wall) .feed:not(.enlarged,:hover,:focus-within) .feedTools button[data-do^="sound:"]{
+    background:#101923a6;box-shadow:inset 0 0 0 1px #ffffff20
+  }
+}
+@media(min-width:981px) and (not (any-pointer:coarse)),(min-width:1401px){
+  #app.compact:not(.wall,.auth){--head:68px;--rail:0px;--bar:74px;--gap:16px}
+  #app.compact:not(.wall)>header{
+    position:relative;inset:auto;display:flex;align-items:center;justify-content:space-between;
+    flex-direction:row;gap:12px;height:var(--head);width:100%;padding-inline:var(--pad);
+    border:0;border-bottom:1px solid var(--line);background:var(--rail-bg)
+  }
+  .compact .brandRow{flex-direction:row;align-items:center;gap:14px;padding:0;height:100%}
+  .compact .brandRow .brand{width:112px}
+  .compact .brandRow .icon{width:35px;border-radius:50%}
+  #app.compact .mobileNav{flex-direction:row;align-items:center;gap:3px;overflow:visible;
+    background:var(--frost);border:1px solid var(--line);border-radius:28px;padding:4px;min-height:0;
+    box-shadow:inset 0 1px #ffffff0d,0 3px 18px #00000008}
+  #app.compact .mobileNav button{border-radius:22px;width:auto;height:36px;padding:0 clamp(11px,1.14vw,21px);
+    gap:8px;font-weight:540;font-size:13px;white-space:nowrap;color:var(--low)}
+  #app.compact .mobileNav .active{background:var(--selection);color:var(--blue);box-shadow:var(--lift)}
+  #app.compact .mobileNav button span{display:inline}
+  #app.compact .mobileNav button svg{width:17px;height:17px}
+  #app.compact header .utilities,#app.compact .sidebarFooter {flex-direction:row;align-items:center;border:none;padding:0;gap:2px;margin:0}
+  #app.compact header .utilities .demo{margin-right:6px}
+  #app.compact .sidebarFooter button{height:38px;width:38px;border-radius:50%}
+  #app.compact .sidebarFooter .sidebarSettings{order:3}
+  #app.compact .liveToolbar .heading h1{font-size:clamp(24px,2.05vw,34px);letter-spacing:-.04em}
+  #app:not(.wall) .liveToolbar .reorderCameras span,#app:not(.wall) .liveToolbar .add span,
+  #app:not(.wall) .liveToolbar #layoutTools span{display:none}
+  #app:not(.wall) .liveToolbar :is(.reorderCameras,.add,#layoutTools){width:38px;height:38px;padding:0}
+}
+@media(min-width:981px) and (max-width:1150px){
+  #app.compact .brandRow{gap:4px}
+  #app.compact .mobileNav button{gap:6px;padding:0 10px}
+  #app.compact .mobileNav button svg{display:none}
+}
+@media(max-width:980px),(any-pointer:coarse) and (max-width:1400px){
+  #app:not(.wall)>header>.mobileNav{
+    grid-template-columns:repeat(5,minmax(0,1fr));border-radius:23px 23px 0 0;
+    border:1px solid var(--edge);border-bottom:none;background:var(--frost);gap:2px
+  }
+  #app>header>.mobileNav button{padding-inline:1px;border-radius:16px;font-size:clamp(10px,2.4vw,13px)}
+  #app:not(.wall) #grid{gap:7px}
+  #app:not(.wall) #grid .feed:not(.enlarged){border-radius:13px}
+}
+@media(max-width:719px){
+  #app>header>.mobileNav button {flex-direction:column;gap:4px}
+  #app:not(.wall)>header>.mobileNav{grid-template-columns:1fr 1.15fr 1.45fr 1.08fr 1fr;padding-inline:5px}
+}
+@media(prefers-reduced-transparency:no-preference){
+  #app .feedTools,#app .feed button.glass,#app header .mobileNav,#menu,dialog::backdrop{
+    -webkit-backdrop-filter:saturate(150%) blur(18px);backdrop-filter:saturate(150%) blur(18px)
+  }
+}
+@media(prefers-reduced-transparency:reduce),(prefers-contrast:more){
+  #app:not(.wall)>header>.mobileNav,#menu,dialog{background:var(--panel);backdrop-filter:none;-webkit-backdrop-filter:none}
+  #app .feedTools,#app .feed button.glass{background:#101923;backdrop-filter:none;-webkit-backdrop-filter:none}
+}
+#gemmaOffer{display:flex;align-items:center;gap:12px;font-size:14px}
+#gemmaOffer small{display:block;color:var(--low);font-weight:400;margin-top:4px}
+#localAI #modelChoice:not([hidden]){display:grid;gap:9px;margin:14px 0}
+#modelChoice .btn,#captionPreference .btn{color:var(--blue);justify-self:start}
+#modelChoice label,#modelChoice select{width:100%;min-width:0}
+#localAI [hidden]{display:none}
+@media(max-width:540px){
+  #app:not(.wall) .grid .feed:not(.enlarged) .feedTools button[data-do^="enlarge:"] {display:none}
+  #app:not(.wall) .grid .feed:not(.enlarged) .feedCaption {max-width:calc(100% - 43px);gap:6px}
+  #app:not(.wall) .grid .feed:not(.enlarged) .feedCaption .feedName{max-width:100%;font-size:12px}
+  #app:not(.wall) .grid .feed:not(.enlarged) .feedBottom {left:9px;right:6px;bottom:5px}
+  #app:not(.wall) .grid .feed:not(.enlarged) .feedTools .icon{width:36px;height:36px}
+  #app:not(.wall) .liveToolbar .heading h1{font-size:clamp(18px,4.75vw,23px)}
+}
+@media(min-width:760px) and (max-width:1400px) and (any-pointer:coarse){
+  #app:not(.wall)>header>.mobileNav button svg{display:block;width:17px;height:17px}
+  #app:not(.wall) #grid.grid{min-height:clamp(300px,35vw,680px)}
+}

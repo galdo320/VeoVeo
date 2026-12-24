@@ -90,12 +90,12 @@ function setViewerPanels(wall,hideSide) {
   moveCursor(ui.seek??now());
 }
 function liveView() {
-  const online=cams().filter(c=>c.status==='online').length;
+  const online=cams().filter(c=>c.recording).length;
   const single=ui.mode==='single';
   const layouts=[['grid','layout-grid',t('Grid','Cuadrícula')],['focus','focusGrid',t('Focus','Enfoque')],['single','square',t('Single','Una cámara')]];
   $('main').innerHTML=`<div class="toolbar liveToolbar">
-    <div class="row heading"><h1>${ui.seek===null?pages().live[0]:t('Playback','Reproducción')}</h1>
-    ${cams().length?`<span class="status">${dot(online?'green':'red')}${online} ${t('online','en línea')}</span>`:''}</div>
+    <div class="row heading"><h1>${playbackTitle()}</h1>
+    ${cams().length?`<span class="status">${dot(online===cams().length?'green':'red')}${online}/${cams().length} ${t('recording','grabando')}</span>`:''}</div>
     ${cameraPager()}
     ${cams().length?`<div class="row tools">
       ${single ? cameraSelect('singleCam',ui.primary,false):''}
@@ -285,8 +285,8 @@ function liveBadge(c) {
   return c.live.main||c.live.sub?dot('green')+t('LIVE','VIVO'):'';
 }
 function refreshFeeds() {
-  const status=$('.liveToolbar .status'), count=cams().filter(c=>c.status==='online').length;
-  if(status)status.innerHTML=dot(count?'green':'red')+count+' '+t('online','en línea');
+  const status=$('.liveToolbar .status'), count=cams().filter(c=>c.recording).length;
+  if(status)status.innerHTML=dot(count===cams().length?'green':'red')+count+'/'+cams().length+' '+t('recording','grabando');
   if(ui.seek!==null)return;
   for(const p of [...players]){
     const c=cam(p.c.id), tile=p.media.parentNode;
@@ -1180,7 +1180,8 @@ function goTo(ms,play=ui.seek===null?!!ui.sound:ui.playing,retain=false) {
   ui.end=ui.seek===null?null:retain&&ui.seek>=anchor-ui.span&&ui.seek<=anchor?
     anchor:Math.min(now(),ui.seek+ui.span*.55);
   if(!$('#timeline'))return;
-  $('h1').textContent=ui.seek===null?pages().live[0]:t('Playback','Reproducción');
+  $('h1').textContent=playbackTitle();
+  syncPlaybackNav();
   $('[data-do="fullscreen"]')?.replaceWith(document.createRange().createContextualFragment(wallButton()));
   drawGrid(); timelineControls(); updateTimeline();
 }

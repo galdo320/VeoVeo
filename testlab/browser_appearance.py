@@ -33,6 +33,8 @@ def main():
         assert page.inner_text('#needle span').endswith((' AM', ' PM'))
         assert page.inner_text('#health time').endswith((' AM', ' PM'))
         page.evaluate("window.initial=document.querySelector('.media img')")
+        assert page.is_visible('#app.compact')
+        press('sidebar')
         press('appearance:light')
         check('light')
         press('appearance:system')

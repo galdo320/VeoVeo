@@ -10,7 +10,7 @@ const pref = (key, value) => {
     localStorage.setItem('veoveo.' + key, value);
   } catch {}
 };
-let lang = pref('lang') === 'es' ? 'es' : 'en';
+let lang = (pref('lang') || navigator.language || 'en').startsWith('es') ? 'es' : 'en';
 const t = (en, es) => lang === 'en' ? en : es;
 const locale = () => t('en-US','es-PR');
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => (
@@ -41,9 +41,9 @@ const bytes = b => b == null ? '—' : b >= GiB * 1024 ? (b/GiB/1024).toFixed(1)
   b >= GiB ? (b/GiB).toFixed(1)+' GiB' : (b*1024/GiB).toFixed(0)+' MiB';
 const pages = () => ({
   live: [t('Live view','En vivo'),'liveScreen'],
-  events: [t('Events','Eventos'),'eventStack'],
+  events: [t('Activity','Actividad'),'eventStack'],
   cameras: [t('Cameras','Cámaras'),'cctv'],
-  storage: [t('Storage','Almacenamiento'),'hard-drive']
+  storage: [t('Storage','Espacio'),'hard-drive']
 });
 const kinds = () => ({
   person: [t('Person','Persona'),'user'],
@@ -89,7 +89,7 @@ function seedDemo() {
     ({entrance:'person',drive:'vehicle',patio:'pet',side:'motion'})[id],
     start_ms:base-minutes[i]*60000-(9*i%50)*1000,dur:8+(i*13)%35,thumb:true,
     protected_until_ms:i===3?base+59*day:0}));
-  state = {cameras,version:'0.9.8',storage:{
+  state = {cameras,version:'0.9.9',storage:{
     available:true,total:55.8*1024*GiB,free:43.2*1024*GiB,recordings:10.9*1024*GiB,other:1.7*1024*GiB,
     per_day:243*GiB,oldest_ms:base-45*day,root:'/recordings'},
     settings:{retention_mode:'free',retention_days:30,retention_free_gb:500,root:'/recordings',roots:['/recordings']},
@@ -206,8 +206,19 @@ function setSidebar(collapsed) {
   }
 }
 const narrowSidebar=matchMedia('(max-width: 1259px)');
-const sidebarState=()=>pref('sidebar')?pref('sidebar')==='compact':narrowSidebar.matches;
+const sidebarState=()=>pref('sidebar')!=='open';
 narrowSidebar.addEventListener('change',()=>{if($('header'))setSidebar(sidebarState());});
+const playbackTitle=()=>ui.seek===null?t('My home','Mi casa'):t('Recordings','Grabaciones');
+function syncPlaybackNav(){
+  const past=ui.page==='live'&&ui.seek!==null;
+  for(const button of $$('nav [data-do="nav:live"],nav [data-do="recordings"]')){
+    const active=ui.page==='live'&&(button.dataset.do==='recordings')===past;
+    button.classList.toggle('active',active);
+    if(active)button.setAttribute('aria-current','page');
+    else button.removeAttribute('aria-current');
+  }
+  if(ui.page==='live')document.title='VeoVeo · '+playbackTitle();
+}
 function shell() {
   document.documentElement.lang=lang;
   document.title='VeoVeo · '+pages()[ui.page][0];
@@ -215,7 +226,8 @@ function shell() {
   app.innerHTML=`<header>
     <div class="brandRow">${brand()}${btn('sidebar',sidebarLabel(false),'panel-left','icon','',19)}</div>
     <nav class="mobileNav" aria-label="${t('Main navigation','Navegación principal')}">${Object.entries(pages()).map(([key,[name,sym]])=>
-      btn('nav:'+key,name,sym,ui.page===key?'active':'',`<span>${name}</span>`,20)).join('')}</nav>
+      btn('nav:'+key,name,sym,ui.page===key?'active':'',`<span>${name}</span>`,20)+(key==='events'?
+      btn('recordings',t('Recordings','Grabaciones'),'history','',`<span>${t('Recordings','Grabaciones')}</span>`,20):'')).join('')}</nav>
     <div id="shortcuts"></div>
     <div class="utilities">
       ${demo?pill('demo','Demo','flask-conical','demo'):''}
@@ -229,6 +241,7 @@ function shell() {
     <div id="updateNotice" aria-live="polite" aria-atomic="true" hidden></div>
     ${recoveryReminder()}<main></main>`;
   refreshUpdateNotice();
+  syncPlaybackNav();
   setSidebar(sidebarState());
   refreshShortcuts();
   requestAnimationFrame(appearance.checkContrast);
@@ -388,12 +401,20 @@ function render() {
   ({live:liveView,events:eventsView,cameras:camerasView,storage:storageView})[ui.page]();
 }
 function navigate(page) {
+  const past=page==='recordings';
+  if(past)page='live';
   clearAIAlert();
   if(modal.open) modal.close();
   ui.page=page;
   ui.playing=false;
   ui.wall=false;
   ui.seek=ui.end=null;
+  if(past&&cams().length){
+    ui.mode='grid';
+    ui.seek=now()-120000;
+    ui.end=now();
+    ui.playing=true;
+  }
   ui.sound='';
   if(page!=='live')disposePlayers();
   if(page==='events') {

@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
+from nvr.ai_gemma import REGIONS
 
 WEB = Path(__file__).resolve().parents[1] / 'web'
 ORIGIN = 'http://ai.invalid'
@@ -25,9 +26,9 @@ def main():
         now = int(time()*1000)
         me = dict(user='fixture', admin=True)
         cam = dict(id='cam', name='Camera', status='offline', recording=False, live={}, motion=dict(zones=[]))
-        state = dict(now=now, version='0.9.8', cameras=[cam], health=dict(ok=True, system={}),
+        state = dict(now=now, version='0.9.9', cameras=[cam], health=dict(ok=True, system={}),
                      storage=dict(available=False), settings=dict(timezone='UTC'))
-        data = dict(enabled=False, faces=False, gemma=False, local=True, status='off', people=[],
+        data = dict(caption_regions=list(REGIONS),caption_locale="",caption_effective="es-PR",enabled=False, faces=False, gemma=False, local=True, status='off', people=[],
                     analyzed=0, last_ms=0, vision_status='missing', gemma_status='missing')
         events = [dict(id=1, cam='cam', start_ms=now-45_000, dur=12, clip_ms=32000, thumb=False)]
         alias = 'Fixture <i>person</i>'
@@ -47,6 +48,12 @@ def main():
                 actions.append(action)
                 if action == 'download':
                     data[body['component']+'_status'] = 'downloading'
+                elif action == 'select_model':
+                    assert body==dict(model='gemma4b')
+                    data.update(model='gemma4b',gemma_status='ready')
+                elif action == 'caption_locale':
+                    assert body == {'locale':'es-PR'} and data['local']
+                    data.update(caption_locale=body['locale'],caption_effective=body['locale'])
                 elif action == 'settings':
                     assert set(body) == {'enabled', 'gemma', 'faces'} and all(type(v) is bool for v in body.values())
                     data.update(body, status='running' if body['enabled'] else 'off')
@@ -114,6 +121,14 @@ def main():
         expect(captions).to_be_hidden()
         expect(enabled).to_be_disabled()
         assert not actions
+        page.select_option('[name=captionLanguage]','es')
+        for region, word in [('ES','Coche gris'),('AR','Auto gris'),('PR','Carro gris')]:
+            page.select_option('[name=captionRegion]',region)
+            expect(page.locator('#captionSample')).to_contain_text(word)
+        tap('#saveCaptionLocale')
+        expect(page.locator('#saveCaptionLocale')).to_be_disabled()
+        assert actions == ['caption_locale']
+        expect(page.locator('#captionCurrent')).to_contain_text('Puerto Rico')
         tap(vision)
         expect(page.locator('[data-part=vision]')).to_contain_text('Downloading')
         data.update(vision_status='ready')
@@ -228,7 +243,23 @@ def main():
         expect(enabled).not_to_be_checked()
         expect(captions).to_be_hidden()
         tap(close)
-        data.update(local=False, gemma_status='unsupported')
+        options=[dict(id='gemma',status='ready',reason='',download=0,minimum=6),
+                 dict(id='gemma4b',status='missing',reason='memory',download=6146493536,minimum=10)]
+        data.update(model='gemma',models=options)
+        settings()
+        fits('#modal')
+        page.select_option('[name=captionModel]','gemma4b')
+        expect(page.locator('#modelHint')).to_contain_text('memoria libre')
+        expect(page.locator('#chooseModel')).to_be_hidden()
+        tap(close)
+        options[1].update(reason='',status='ready',download=0)
+        settings()
+        page.select_option('[name=captionModel]','gemma4b')
+        tap('#chooseModel')
+        expect(page.locator('#chooseModel')).to_be_hidden()
+        assert data['model']=='gemma4b'
+        tap(close)
+        data.update(local=False, models=[], gemma_status='unsupported')
         settings()
         expect(enabled).to_be_disabled()
         expect(page.locator('#aiAccess')).to_contain_text('red local')
@@ -238,7 +269,7 @@ def main():
         me.update(admin=False)
         tap('header [data-do=settings]')
         expect(page.locator('[data-do=localAI]')).to_have_count(0)
-        assert actions == ['download','settings','download','settings','settings','enroll','enroll','forget','settings']
+        assert actions == ['caption_locale','download','settings','download','settings','settings','enroll','enroll','forget','settings','select_model']
         assert not data['faces'] and not data['gemma'] and not errors, errors
         print('PASS · optional models, consent, resize, metadata, local-only edits, activity, filters, clip, '
               'deletion, EN/ES, 320–1440 px ·', 'WebKit touch' if touch else 'Chromium')

@@ -31,6 +31,22 @@ def settings():
     return {k:C.setting('ai_'+k, '0') == '1' for k in FLAGS}
 
 
+def selected_model():
+    value = C.setting('ai_gemma_model', 'gemma')
+    return 'gemma4b' if value == 'gemma4b' else 'gemma'
+
+
+def caption_locale():
+    from .ai_gemma import LOCALES
+    value = C.setting('ai_caption_locale', '')
+    return value if value in LOCALES else ''
+
+
+def effective_locale():
+    # Existing recorders used Spanish. Keep it until an administrator chooses.
+    return caption_locale() or ('es-PR' if C.setting('timezone') == 'America/Puerto_Rico' else 'es')
+
+
 def people():
     # Keep biometric records outside the updater's database snapshots.
     try:
@@ -166,9 +182,12 @@ class Service:
         self.progress = dict(analyzed=0, last_ms=0, status='off')
 
     def status(self, local):
-        return dict(**settings(), **self.progress, local=local,
+        from .ai_gemma import REGIONS
+        return dict(**settings(), **self.progress, local=local, caption_locale=caption_locale(),
+                    caption_effective=effective_locale(), caption_regions=list(REGIONS),
                     people=[dict(id=k,name=v['name']) for k,v in people().items()] if local else [],
-                    vision_status=assets.status('vision'), gemma_status=assets.status('gemma'))
+                    vision_status=assets.status('vision'), gemma_status=assets.status(selected_model()),
+                    model=selected_model(), models=assets.model_options() if local else [])
 
     def _person(self, data):
         records = people()
@@ -210,21 +229,58 @@ class Service:
             raise ValueError('busy')
         try:
             action = data.get('action')
-            if action == 'download' and data.get('component') in ('vision','gemma'):
+            if action == 'caption_locale':
+                from .ai_gemma import LOCALES
+                value = data.get('locale')
+                if set(data) != {'action', 'locale'} or not isinstance(value, str) or value not in LOCALES:
+                    raise ValueError('invalid')
+                C.set_setting('ai_caption_locale', value)
+            elif action == 'select_model':
+                key = data.get('model')
+                option = next((m for m in assets.model_options() if m['id'] == key), None)
+                if not option or set(data) != {'action','model'}:
+                    raise ValueError('invalid')
+                if option['reason'] or option['status'] != 'ready':
+                    raise ValueError('unavailable')
+                if key != selected_model():
+                    active = settings()['gemma']
+                    if active:
+                        self.stop()
+                    try:
+                        C.set_setting('ai_gemma_model', key)
+                    finally:
+                        if active:
+                            self.start()
+            elif action == 'download' and data.get('component') in ('vision','gemma','gemma4b'):
+                if set(data) != {'action','component'}:
+                    raise ValueError('invalid')
+                if data['component'] != 'vision':
+                    option = next(m for m in assets.model_options() if m['id'] == data['component'])
+                    if option['reason']:
+                        raise ValueError('unavailable')
                 if assets.status(data['component']) == 'ready':
                     raise ValueError('invalid')
                 assets.download(data['component'])
             elif action == 'settings':
-                if (set(data) != set(FLAGS) | {'action'} or any(type(data[k]) is not bool for k in FLAGS)
+                initial_locale = 'locale' in data
+                if initial_locale:
+                    from .ai_gemma import LOCALES
+                    if (not data.get('gemma') or settings()['gemma'] or caption_locale()
+                            or not isinstance(data['locale'], str) or data['locale'] not in LOCALES):
+                        raise ValueError('invalid')
+                keys = set(FLAGS) | {'action'} | ({'locale'} if initial_locale else set())
+                if (set(data) != keys or any(type(data[k]) is not bool for k in FLAGS)
                         or (not data['enabled'] and (data['gemma'] or data['faces']))):
                     raise ValueError('invalid')
                 if ((data['enabled'] and assets.status('vision') != 'ready')
-                        or (data['gemma'] and assets.status('gemma') != 'ready')):
+                        or (data['gemma'] and assets.status(selected_model()) != 'ready')):
                     raise ValueError('unavailable')
                 self.stop()
                 db = C.db()
                 db.execute('BEGIN IMMEDIATE')
                 try:
+                    if initial_locale:
+                        C.set_setting('ai_caption_locale', data['locale'])
                     for key in FLAGS:
                         C.set_setting('ai_'+key, int(data[key]))
                     db.commit()

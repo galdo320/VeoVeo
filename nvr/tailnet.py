@@ -25,8 +25,8 @@ from . import ts_updates
 
 
 ROOT = Path('/private/tailscale')
-ASSET = ('https://github.com/galdo320/VeoVeo/releases/download/v0.9.8/'
-         'VeoVeo-Tailscale-0.9.8-linux-amd64.gz')
+ASSET = ('https://github.com/galdo320/VeoVeo/releases/download/v0.9.9/'
+         'VeoVeo-Tailscale-0.9.9-linux-amd64.gz')
 PACKED_SHA256 = '20dd20527eec6435e992e64916da5e7083078a0b0efd461da3984133ad3d57eb'
 SHA256 = '404dc39c16885fd01aedf15ba8c70e92f6a129f2a591d459048202efd6f639eb'
 MAX_BINARY = 48 * 1024 * 1024

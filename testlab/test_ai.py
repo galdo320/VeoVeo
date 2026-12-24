@@ -57,6 +57,92 @@ class LocalAnalysis(unittest.TestCase):
             self.handler.session = lambda: {'user':'viewer'}
             self.assertEqual(self.handler.local_ai()[0],403)
 
+    def test_description_preferences_are_explicit_local_and_not_retroactive(self):
+        from nvr import ai_gemma
+        C.set_setting('timezone','America/Puerto_Rico')
+        self.assertEqual(ai.effective_locale(),'es-PR')
+        self.assertEqual(ai.caption_locale(),'')
+        change=dict(action='caption_locale',locale='en-GB')
+        with patch.dict(self.handler.headers,{'X-VeoVeo-Remote':'1'}):
+            self.assertEqual(self.handler.local_ai(change)[0],403)
+        for value in ('fr', 'es-XX','es-PR prompt', 'es\n', ['es'], None):
+            self.assertEqual(self.handler.local_ai(dict(change,locale=value))[0],400)
+        self.assertEqual(self.handler.local_ai(dict(change,extra=True))[0],400)
+        with patch.object(self.service,'stop') as stop,patch.object(self.service,'start') as start:
+            self.assertEqual(self.handler.local_ai(change)[0],200)
+            start.assert_not_called()
+            stop.assert_not_called()
+        self.assertEqual(self.handler.local_ai()[1]['caption_locale'],'en-GB')
+        obj=worker.Analysis(Mock(),'models','runner')
+        key=self.event()
+        worker.Event(labels={'car'}).store(key)
+        with patch.object(ai_gemma,'describe',return_value='Grey car') as mock:
+            task = threading.Thread(target=obj.caption,args=(key,[b"x"],True))
+            task.start()
+            task.join(2)
+            self.assertEqual(mock.call_args.kwargs['language'],'en-GB')
+        self.assertEqual(self.handler.local_ai(dict(change,locale='es-PR'))[0],200)
+        self.assertEqual(self.events('described')[0]['ai']['description'],'Grey car')
+
+    def test_regional_terms_in_a_single_vehicle_crop(self):
+        from nvr import ai_gemma as model
+        for tag, word in [('es-PR','Carro'),('es-ES','Coche'),('es-AR','Auto')]:
+            self.assertEqual(model._regional_text("Vehículo central: coche gris",tag,False),word+' gris')
+            self.assertEqual(model._regional_text("Camión verde",tag,False),"Camión verde")
+            self.assertEqual(model._regional_text("Coche de bebé",tag,True),"Coche de bebé")
+        self.assertEqual(model._regional_text('Gray car','en-GB',False),'Grey car')
+        self.assertEqual(model._regional_text('Grey car','en-US',False),'Gray car')
+        with self.assertRaises(model.GemmaError):
+            model._subject_caption(model._regional_text('Coche estacionado','es-PR',False),False)
+
+    def test_country_names_and_labels(self):
+        from nvr import ai_gemma as model
+        for code, (es, en) in model.REGIONS.items():
+            self.assertIn(es,model._regional_prompt('es-'+code, True))
+            self.assertIn(en,model._regional_prompt('en-'+code, False))
+        self.assertEqual(model._regional_text('Una persona en el césped.', 'es-PR', True),
+                         'Una persona en la grama.')
+        self.assertEqual(model._regional_text('Un coche de bebé', 'es-PR', False), 'Un coche de bebé')
+        self.assertEqual(model._regional_text('Car, silver', 'en-US', False), 'Silver car')
+        self.assertEqual(model._regional_text('Car, gray', 'en-GB', False), 'Grey car')
+        self.assertEqual(model._regional_text('Silver sports car', 'en-US', False), 'Silver car')
+        self.assertEqual(model._regional_text('El césped mojado', 'es-PR', True), 'El césped mojado')
+
+    def test_model_admission_and_local_selection(self):
+        option = dict(id='gemma4b', status='ready', reason='memory')
+        select = dict(action='select_model', model='gemma4b')
+        change = self.handler.local_ai
+        with patch.object(assets,'model_options',return_value=[option]), patch.object(assets,'download') as download:
+            self.assertEqual(change(dict(select,model='other'))[0],400)
+            self.assertEqual(change(select)[0],400)
+            self.assertEqual(change(dict(action='download',component='gemma4b'))[0],400)
+            download.assert_not_called()
+            self.assertEqual(ai.selected_model(),'gemma')
+            option.update(status='missing',reason='')
+            self.assertEqual(change(select)[0],400)
+            option.update(status='ready')
+            with patch.dict(self.handler.headers,{'X-VeoVeo-Remote':'1'}):
+                self.assertEqual(change(select)[0],403)
+                self.assertEqual(change()[1]['models'],[])
+            with patch.object(self.service,'stop') as stop,patch.object(self.service,'start') as start:
+                self.assertEqual(change(select)[1]['model'],'gemma4b')
+                stop.assert_not_called()
+                start.assert_not_called()
+                choice=dict(action='settings',enabled=True,faces=False,gemma=True,locale='es-PR')
+                self.assertEqual(change(dict(choice,locale='invalid'))[0],400)
+                self.assertEqual(change(choice)[0],200)
+                self.assertEqual(ai.effective_locale(),'es-PR')
+                self.assertEqual(change(dict(choice,locale='en-US'))[0],400)
+                self.assertEqual(ai.effective_locale(),'es-PR')
+
+    def test_free_memory_and_reserved_storage_gate_model_downloads(self):
+        with patch.object(worker,'reserve',return_value=8<<30), patch.object(assets,'files',return_value={
+            'weights':('https://example.invalid',5<<30,'')}), patch.object(assets.shutil,'disk_usage',
+            return_value=Mock(free=20<<30)) as disk:
+            self.assertEqual([m['reason'] for m in assets.model_options()],['','memory'])
+            disk.return_value.free = 6<<30
+            self.assertEqual(assets.model_options()[0]['reason'],'storage')
+
     def test_launch_owner_outlives_request(self):
         C.set_setting('ai_enabled',1)
         running = threading.Event()
