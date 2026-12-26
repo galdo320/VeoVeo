@@ -43,6 +43,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 mkdir "$work"/{setup,recordings,deploy}
+# The runner removes the disposable tree. Keep the test directories owned
+# by the runner even when the writer in the fresh image runs as root.
+mkdir -p "$work/recordings/.thumbs/preview-test"
 : > "$work/environment"
 cp -- "$root"/{compose.yaml,Dockerfile,.dockerignore} "$work/"
 cp -R -- "$root"/{web,nvr} "$work/"

@@ -13,7 +13,8 @@ cam = 'preview-test'
 folder = Path(C.recording_root()) / C.THUMB_DIRNAME / cam
 if sys.argv[1] == 'motion':
     assert not C.db().execute('SELECT 1 FROM events').fetchone()
-    folder.mkdir(mode=0o700, parents=True)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    assert not folder.is_symlink() and not any(folder.iterdir())
     start = C.now_ms()-6000
     photo = folder / f'{start}.jpg'
     photo.write_bytes(b'initial')
