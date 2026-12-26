@@ -22,6 +22,8 @@ When connecting to an H.264 camera, VeoVeo checks recent recording times. It loo
 
 Check the latest time against the recorder clock and play back any period of interest. The diagnostic sample decodes a limited number of frames and counts audio packets from the latest closed file. Play the clip with sound to check its audio.
 
+If your browser reports a decoding error in **Recordings**, VeoVeo checks a short section for damaged pictures. When it finds a clear frame after the damage, that camera waits for its turn on the timeline and joins the others there. The original recording and exported footage can still contain damaged frames. When paused, press play to move past the damaged interval.
+
 ## The tile shows a still picture or falls back to HLS
 
 Choose **Settings → Live video on this device → Automatic · WebRTC first** and select the main H.264 profile. The grid starts up to four connections together while recent activity loads separately. Keep the tab visible. A preview can appear before the first moving frame. For a per-camera measurement, open **Camera options → Diagnostics** and check **First frame**. This includes time in the viewer queue. Camera keyframes, network conditions and decoding speed affect how soon video appears.

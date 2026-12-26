@@ -74,6 +74,65 @@ class PlaybackTests(unittest.TestCase):
         return self.request(media=True, query=f'cam={cam}&start={self.start}&format=flat&at={self.start+at}',
                             **options)
 
+    def test_recovery_requires_a_damaged_keyframe_and_a_verified_successor(self):
+        header = b'stream,h264\npacket,2.900000,K_\nframe,1,2.900000\n'
+        bad = b'packet,4.900000,K__\npacket,4.920000,___\npacket,6.900000,K__\n'
+        good = b'packet,8.900012,K__\nframe,1,8.900012\n'
+        probe = api._resume_after_damage
+        self.assertEqual(probe(header+bad+good, 4300, 12000), 8901)
+        for sample in [header+good, header+bad, bad+good, header+bad+good+good,
+                       header+bad+good+b'frame,1,9.000000\n']:
+            self.assertIsNone(probe(sample, 4300, 12000))
+        for offset, duration in [(300,12000),(13000,16000),(4300,8900)]:
+            self.assertIsNone(probe(header+bad+good, offset, duration))
+
+    def test_recovery_scoped_to_authenticated_exact_file_and_bounded_probe(self):
+        source = self.index()
+        query = f'cam=east&start={self.start}&failed={self.start+4200}'
+        with patch.object(api.subprocess, 'run') as run:
+            self.assertEqual(self.request(query=query, auth=False)[0], 401)
+            self.assertEqual(self.request(media=True, query=query)[0], 400)
+            for extra in ('&failed=1234', '&format=flat', '&file=1'):
+                self.assertEqual(self.request(query=query+extra)[0], 400)
+            self.assertEqual(self.request(query=query.replace(str(self.start),str(self.start+1)))[1],
+                             {'resume_ms': None})
+            with patch.object(api._resume_slot, 'acquire', return_value=False):
+                self.assertEqual(self.request(query=query)[1], {'resume_ms': None})
+            run.assert_not_called()
+        def timed_out(cmd, **options):
+            self.assertEqual(options['timeout'], 5)
+            self.assertIn('1.200%+#320', cmd)
+            self.assertNotIn(str(source), cmd)
+            fd, = options['pass_fds']
+            self.assertEqual(os.fstat(fd).st_ino, source.stat().st_ino)
+            raise subprocess.TimeoutExpired(cmd, 5)
+        with patch.object(api.subprocess, 'run', side_effect=timed_out) as run:
+            for _ in range(2):
+                self.assertEqual(self.request(query=query)[1], {'resume_ms': None})
+            self.assertEqual(run.call_count, 2)
+
+    @unittest.skipUnless(shutil.which(C.FFMPEG) and shutil.which(C.FFPROBE), 'requires FFmpeg and ffprobe')
+    def test_resume_beyond_corrupt_avc_group_without_rewriting_file(self):
+        source = self.root / 'input.mp4'
+        subprocess.run([C.FFMPEG, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+                        'testsrc2=size=320x180:rate=20:duration=10', '-c:v', 'libx264', '-threads', '1',
+                        '-bf', '0', '-g', '40', '-sc_threshold', '0', '-movflags',
+                        '+frag_keyframe+empty_moov+default_base_moof', source], check=True, timeout=15)
+        packets = json.loads(subprocess.check_output([C.FFPROBE, '-v', 'error', '-of', 'json',
+                             '-show_entries', 'packet=pts_time,pos,size,flags', source], timeout=10))['packets']
+        frame = next(t for t in packets if 'K' in t['flags'] and float(t['pts_time']) == 4)
+        data = bytearray(source.read_bytes())
+        start, size = int(frame['pos']), int(frame['size'])
+        data[start+size//2:start+size] = bytes(size-size//2)
+        path = self.index(duration=10000, data=data)
+        self.index('west', duration=10000, data=source.read_bytes())
+        def resume(cam):
+            return self.request(query=f'cam={cam}&start={self.start}&failed={self.start+3650}')[1]['resume_ms']
+        self.assertIsNone(resume('west'))
+        self.assertEqual(resume('east'), self.start+6000)
+        self.assertEqual(self.flat(at=6000)[0], 200)
+        self.assertEqual(path.read_bytes(), data)
+
     @unittest.skipUnless(shutil.which(C.FFMPEG) and shutil.which(C.FFPROBE), 'requires FFmpeg and ffprobe')
     def test_flat_mp4_first_frame_at_non_keyframe_with_audio(self):
         source = self.root / 'synthetic.mp4'

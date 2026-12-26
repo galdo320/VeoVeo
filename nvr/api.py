@@ -27,6 +27,7 @@ _clip_lock = threading.Lock()
 _FLAT_LIMIT = 24 * 1024 * 1024
 _FLAT_WORKERS = 3
 _flat_slots = threading.BoundedSemaphore(_FLAT_WORKERS)
+_resume_slot = threading.BoundedSemaphore(1)
 _timing_lock = threading.Lock()
 _timing_cache = OrderedDict()
 _stats_lock = threading.Lock()
@@ -318,6 +319,69 @@ def _timing(fd, indexed_ms):
         if len(_timing_cache) > 128:
             _timing_cache.popitem(last=False)
     return fix
+
+
+def _resume_point(fd, offset_ms, duration_ms, fix):
+    """On a decoder error only, locate a decodable keyframe after a damaged one."""
+    if not _resume_slot.acquire(timeout=.6):
+        return None
+    try:
+        with ExitStack() as inputs:
+            if fix:
+                if C.disk_usage(C.CACHE_DIR)[1] < 96 * 1024**2 + os.fstat(fd).st_size:
+                    return None
+                copy = inputs.enter_context(tempfile.TemporaryFile(dir=C.CACHE_DIR))
+                filmstrip.copy_timed(fd, copy, fix)
+                fd = copy.fileno()
+            # Read at most 320 video packets, including the seek preroll.
+            # Strict software decoding rejects partial keyframes which some
+            # hardware decoders cannot display or recover from on their own.
+            cmd = [C.FFPROBE, '-v', 'error', '-threads', '1', '-max_pixels', '16777216',
+                   '-err_detect', 'explode', '-skip_frame', 'nokey', '-select_streams', 'v:0',
+                   '-f', 'mov', '-protocol_whitelist', 'file', '-read_intervals',
+                   '%.3f%%+#320' % (max(0, offset_ms - 3000) / 1000), '-show_frames',
+                   '-show_packets', '-show_entries', 'stream=codec_name:frame=pts_time,key_frame:packet=pts_time,flags',
+                   '-of', 'csv', '/dev/fd/%d' % fd]
+            out = subprocess.run(cmd, pass_fds=(fd,), stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=True)
+            return _resume_after_damage(out.stdout, offset_ms, duration_ms)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    finally:
+        _resume_slot.release()
+
+
+def _resume_after_damage(report, offset_ms, duration_ms):
+    keys, decoded = [], set()
+    lines = report.splitlines()
+    if b'stream,h264' not in lines:
+        return None
+    for line in lines:
+        match = re.match(rb'^(packet,|frame,1,)([0-9]{1,9})[.]([0-9]{6})(,K|,|$)', line)
+        if not match:
+            continue
+        stamp = int(match[2])*1000000 + int(match[3])
+        if match[1] == b'frame,1,':
+            decoded.add(stamp)
+        elif match[4] == b',K':
+            keys.append(stamp)
+    if keys != sorted(set(keys)) or not decoded.issubset(keys):
+        return None
+    # Compare the packet and decoded timestamps. Never advance just because
+    # of a fetch error, an empty probe or an ordinary long keyframe interval.
+    broken = None
+    for stamp in keys:
+        if stamp not in decoded:
+            if broken is None:
+                broken = stamp
+        elif broken is not None:
+            # Round up so the seek cannot round back into the damaged group.
+            resume = (stamp + 999) // 1000
+            if (broken <= (offset_ms + 1500)*1000 and offset_ms - 3000 <= resume
+                    and resume <= offset_ms + 6500 and resume < duration_ms):
+                return resume
+            broken = None
+    return None
 
 
 def _flat_window(stack, fd, offset_ms, duration_ms, fix=None):
@@ -761,14 +825,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def playback(self, query, media):
         flat = media and query.get('format') == ['flat']
+        recovery = not media and 'failed' in query
         keys = {'cam', 'start', 'format', 'at'} if flat else {'cam', 'start'}
+        if recovery:
+            keys.add('failed')
         if (set(query) != keys or any(len(v) != 1 for v in query.values())
                 or not C.SAFE_ID.fullmatch(query['cam'][0])
                 or not re.fullmatch(r'[0-9]{1,15}', query['start'][0])
-                or (flat and not re.fullmatch(r'[0-9]{1,15}', query['at'][0]))):
+                or (flat and not re.fullmatch(r'[0-9]{1,15}', query['at'][0]))
+                or (recovery and not re.fullmatch(r'[0-9]{1,15}', query['failed'][0]))):
             return self.send_error_json(400, 'Choose a camera and a recording time.')
         cam, start = query['cam'][0], int(query['start'][0])
-        at = int(query['at'][0]) if flat else start
+        at = int(query['at'][0]) if flat else int(query['failed'][0]) if recovery else start
         if not 0 < start <= at <= C.now_ms():
             return self.send_error_json(400, 'Invalid recording time.')
         with ExitStack() as stack:
@@ -776,7 +844,7 @@ class Handler(BaseHTTPRequestHandler):
                 root = C.recording_root()
                 if root not in C.ALLOWED_ROOTS or not os.path.isdir(root) or os.path.islink(root):
                     raise FileNotFoundError
-                row = _playback_segment(cam, start, media)
+                row = _playback_segment(cam, start, media or recovery)
                 if row is not None:
                     if not isinstance(row['path'], str) or not C.root_ok(row['path']):
                         raise FileNotFoundError
@@ -791,6 +859,9 @@ class Handler(BaseHTTPRequestHandler):
                         row = None
             except (OSError, ValueError, sqlite3.Error):
                 return self.send_error_json(503, 'Recording storage unavailable.')
+            if recovery:
+                point = _resume_point(fd, at-start, duration, fix) if row is not None and at < start+duration else None
+                return self.send_json({'resume_ms': start + point if point is not None else None})
             if row is None:
                 if media:
                     return self.send_error_json(404, 'Recording unavailable.')

@@ -448,6 +448,9 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   }
   function fallback(reason=t('Stream unavailable','Flujo no disponible')) {
     if(!active())return;
+    const decodeFailure=historical&&video.error?.code===3&&p.segmentStart&&p.end;
+    const failedAt=decodeFailure?Math.max(p.target,Math.min(p.end-1,
+      p.base+Math.round((video.currentTime||0)*1000))):0;
     p.cancelProbe?.();
     p.releaseStart?.();
     if(p.engine==='WebRTC'){
@@ -513,7 +516,19 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       p.lookup.abort();
       if(attempt<2){
         indicator(t('Retrying recording…','Reintentando la grabación…'));
-        p.retry=setTimeout(()=>restartRecording(p,ui.seek,attempt+1),500*(attempt+1));
+        if(decodeFailure&&!continuation?.resume){
+          // Hardware decoding can fail just before a damaged keyframe.
+          // Avoid seeking back into it on every retry. Keep the other
+          // cameras on their shared clock while this one recovers.
+          p.lookup=new AbortController();
+          const retry=resume=>{
+            if(p.dead||!p.retry||ui.seek===null)return;
+            clearTimeout(p.retry);
+            restartRecording(p,ui.seek,attempt+1,null,resume);
+          };
+          p.retry=setTimeout(()=>retry(null),6000);
+          recoveryPoint(p,failedAt).then(retry,()=>retry(null));
+        }else p.retry=setTimeout(()=>restartRecording(p,ui.seek,attempt+1),500*(attempt+1));
       }else{
         indicator(t('Could not load recording · Retry','No se pudo cargar la grabación · Reintentar'),
           ()=>restartRecording(p,ui.seek));
@@ -621,7 +636,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   if(historical){
     p.target=p.base;
     const webkit=/AppleWebKit/.test(navigator.userAgent)&&!/(Chrome|Chromium|Edg|OPR)\//.test(navigator.userAgent);
-    p.flat=continuation?.next ? continuation.flat : (webkit ? attempt<2 : attempt>0);
+    p.flat=!!continuation?.resume || (continuation?.next ? continuation.flat : (webkit ? attempt<2 : attempt>0));
     p.lookup=new AbortController();
     p.watch=setTimeout(fallback,20000);
     indicator(t('Loading recording…','Cargando grabación…'));
@@ -645,6 +660,9 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       clearTimeout(p.decodeTimer);
       indicator('');
       p.ready=true;
+      if(p.clearGap&&ui.seek<p.base){
+        indicator(t('Damaged video · Waiting for the next clear picture','Video dañado · Esperando la próxima imagen'));
+      }
       if(p.warming){
         p.warming=false;
         video.muted=ui.sound!==c.id;
@@ -677,7 +695,15 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
         return;
       }
       p.segmentStart=segment.start_ms;
+      if(continuation?.resume?.start===p.segmentStart && continuation.resume.at<segment.end_ms)
+        p.resume=continuation.resume.at;
       p.base=p.flat?windowStart(segment,p.target):p.segmentStart;
+      if(p.resume)p.base=Math.max(p.base,p.resume);
+      if(p.resume&&ui.seek<p.base){
+        // Keep the later picture hidden even while the decoder warms up.
+        video.style.opacity='0';
+        p.clearGap=()=>{video.style.opacity='';indicator('');p.clearGap=null;};
+      }
       p.end=p.flat?Math.min(segment.end_ms,p.base+12000):segment.end_ms;
       for(const event of ['loadedmetadata','loadeddata','canplay','seeked'])video.addEventListener(event,position);
       // WebKit can leave a paused seek at HAVE_METADATA indefinitely. Decode
@@ -943,6 +969,14 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
 }
 // Let WebKit decode a keyframe before presenting a non-keyframe seek.
 const windowStart=(segment,at)=>Math.max(segment.start_ms,at-3000);
+async function recoveryPoint(p,failed){
+  const query=new URLSearchParams({cam:p.c.id,start:p.segmentStart,failed});
+  const res=await fetch('/api/playback?'+query,{signal:p.lookup.signal,mode:'same-origin',cache:'no-store'});
+  if(!res.ok)return null;
+  const at=(await res.json()).resume_ms;
+  return Number.isSafeInteger(at)&&at>p.segmentStart&&at>=failed-3000&&at<=failed+6500
+    ?{at,start:p.segmentStart}:null;
+}
 // WebKit may turn its clock while still showing the first frame of a long
 // fragmented file. Fetch a complete, independently seekable window once.
 async function loadRecording(p,video,segment,at){
@@ -950,7 +984,7 @@ async function loadRecording(p,video,segment,at){
   const url='/api/playback.mp4?';
   if(!p.flat){video.src=url+query;return;}
   query.set('format','flat');
-  query.set('at',windowStart(segment,at));
+  query.set('at',video===p.video?p.base:windowStart(segment,at));
   const res=await fetch(url+query,{signal:p.lookup.signal,mode:'same-origin',cache:'no-store'});
   if(!res.ok||!res.headers.get('Content-Type')?.startsWith('video/mp4'))throw Error('Recording unavailable');
   const blob=await res.blob();
@@ -1011,6 +1045,7 @@ function syncPlayback(p) {
     if(!v.paused)v.pause();
     return;
   }
+  p.clearGap?.();
   if(ui.seek>=p.end||v.ended||goal>=v.duration){
     if(ui.playing){
       const at=Math.max(ui.seek,p.end);
@@ -1037,12 +1072,12 @@ function syncPlayback(p) {
   if(ui.playing && v.paused)playRecording(p);
   else if(!ui.playing && !v.paused)v.pause();
 }
-function restartRecording(p,at,tries=0,next=null){
+function restartRecording(p,at,tries=0,next=null,resume=null){
   if(p.dead||!p.media.isConnected||ui.seek===null)return;
   disposePlayer(p);
   players=players.filter(x=>x!==p);
   p.media.replaceChildren();
-  mountVideo(p.media,p.c,p.quality,{tries},{next,at:next?p.end:at,flat:p.flat,segment:next?p.nextSegment:null});
+  mountVideo(p.media,p.c,p.quality,{tries},{next,at:next?p.end:at,flat:p.flat,segment:next?p.nextSegment:null,resume});
 }
 function tick() {
   const stamp=performance.now();
@@ -1101,7 +1136,7 @@ function saveFrame(id) {
   const a=document.createElement('a');
   const c=cam(id), p=players.find(p=>p.c.id===id);
   if(demo) a.href=snap(c);
-  else if(p?.video.videoWidth && !p.finished && !p.error) {
+  else if(p?.video.videoWidth && !p.finished && !p.error && !p.clearGap) {
     const canvas=document.createElement('canvas');
     canvas.width=p.video.videoWidth;canvas.height=p.video.videoHeight;
     canvas.getContext('2d').drawImage(p.video,0,0);
