@@ -1,11 +1,13 @@
 """Exercise the production handlers and retention using an isolated database."""
+import os
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from nvr import api, common as C, protection, storage
+from nvr import ai_worker, api, common as C, event_video, protection, storage
+from testlab.test_ai_vision import header
 
 
 class EventHolds(unittest.TestCase):
@@ -17,7 +19,8 @@ class EventHolds(unittest.TestCase):
         db.row_factory = sqlite3.Row
         self.addCleanup(db.close)
         override = patch.multiple(C, db=lambda: db, now_ms=Mock(return_value=1_800_000_000_000),
-                                  log=Mock())
+                                  log=Mock(), LIVE_DIR=str(self.root/'live'), ALLOWED_ROOTS=[str(self.root)])
+        (self.root/'live').mkdir()
         override.start()
         self.addCleanup(override.stop)
         C.init_db()
@@ -52,6 +55,102 @@ class EventHolds(unittest.TestCase):
 
     def events(self, locked=False):
         return api.Handler.api_get(self.handler, '/api/events', {'protected': [str(int(locked))]})
+
+    def pending(self):
+        start = C.now_ms()-5000
+        event, photo = self.event(start, start+4000)
+        job = ai_worker.Event(labels={'car'}, best=header(), best_ms=start+2000,
+                              subject={'label':'car', 'box':[.3,.4,.2,.2]})
+        with patch.object(event_video, 'save_reference', side_effect=AssertionError('read-only web')):
+            self.assertTrue(job.store((event, 'door', start)))
+        self.assertEqual(photo.read_bytes(), b'thumbnail')
+        self.assertNotIn('frame_ms',self.events()[0])
+        self.assertEqual(self.events()[0]['ai']['labels'],['car'])
+        inbox = Path(C.LIVE_DIR)/event_video._INBOX
+        return event, photo, next(inbox.glob('*.ready'))
+
+    def test_independent_preview_writer_selects_one_photo_and_keeps_recording(self):
+        media = self.segment(C.now_ms()-10000)
+        event, photo, ready = self.pending()
+        data = ready.read_bytes()
+        self.assertNotIn(str(self.root).encode(),data)
+        self.assertEqual(ready.stat().st_mode & 0o777, 0o600)
+        event_video.collect_references()
+        self.assertFalse(ready.exists())
+        self.assertEqual(photo.read_bytes(),header())
+        self.assertEqual(self.events()[0]['frame_ms'],C.now_ms()-3000)
+        self.assertEqual(self.events()[0]['region'],[.3,.4,.2,.2])
+        ready.write_bytes(data.replace(header(),header(640,480)))
+        ready.chmod(0o600)
+        event_video.collect_references()
+        self.assertEqual(photo.read_bytes(),header())
+        self.assertEqual(media.read_bytes(),b'video')
+        self.assertFalse(ready.exists())
+
+    def test_expired_invalid_and_retired_samples_are_discarded(self):
+        event, photo, ready = self.pending()
+        data = ready.read_bytes()
+        os.utime(ready,(1,1))
+        event_video.collect_references()
+        self.assertFalse(ready.exists())
+        for altered in (b'none', b'[]\n'+header(), data.replace(b'door',b'../x'),
+                        data.replace(header(),b'bad'), data.replace(header(),header(960,540)),
+                        data.replace(b'0.3',b'NaN'), data.replace(b'0.3',b'0.95'),
+                        b'x'*(event_video._MAX_FRAME+1024)):
+            ready.write_bytes(altered)
+            ready.chmod(0o600)
+            event_video.collect_references()
+            self.assertFalse(ready.exists())
+            self.assertEqual(photo.read_bytes(),b'thumbnail')
+        ready.symlink_to(photo)
+        event_video.collect_references()
+        self.assertFalse(ready.is_symlink())
+        self.assertEqual(photo.read_bytes(),b'thumbnail')
+        C.db().execute('DELETE FROM events WHERE id=?',(event,))
+        new_id,other = self.event(C.now_ms()-4500,C.now_ms()-1000)
+        self.assertEqual(event,new_id)
+        ready.write_bytes(data)
+        ready.chmod(0o600)
+        event_video.collect_references()
+        self.assertFalse(ready.exists())
+        self.assertEqual(other.read_bytes(),b'thumbnail')
+        self.assertNotIn('frame_ms',self.events()[0])
+
+    def test_preview_inbox_rejects_symlink_full_disk_and_queue(self):
+        args = ((1,'door',1000),header(),2500,[.2,.2,.2,.2])
+        directory = Path(C.LIVE_DIR)/event_video._INBOX
+        directory.symlink_to(self.root)
+        self.assertFalse(event_video.offer_reference(*args))
+        directory.unlink()
+        with patch.object(C,'disk_usage',return_value=(100,1,99)):
+            self.assertFalse(event_video.offer_reference(*args))
+        for _ in range(event_video._CAPACITY):
+            self.assertTrue(event_video.offer_reference(*args))
+        self.assertFalse(event_video.offer_reference(*args))
+        event_video.collect_references()
+        self.assertFalse(list(directory.iterdir()))
+
+    def test_late_vehicle_alert_includes_earlier_pass_and_protects_it(self):
+        self.segment(10000, 19950)
+        self.segment(30000, 60000)
+        event, _ = self.event(43500,47000)
+        key = (event,'door',43500)
+        def plan():
+            return event_video.window(*key,api._clip_interval)
+        self.assertEqual(plan()['start_ms'],38500)
+        with patch.object(C, 'now_ms', return_value=50000):
+            C.set_setting('ai_enabled','1')
+            self.assertEqual(plan()['start_ms'],23500)
+        self.assertTrue(ai_worker.Event(labels={'car'}).store(key))
+        self.assertEqual(plan(),dict(start_ms=23500,dur_ms=43500,focus_ms=43500))
+        self.hold(event)
+        self.assertEqual(C.db().execute('SELECT start_ms,end_ms FROM event_protection').fetchone()[:],
+                         (23500,67000))
+        C.db().execute("INSERT INTO gaps(cam,start_ms,end_ms) VALUES('door',24900,30400)")
+        self.assertEqual(plan()['start_ms'],30400)
+        C.db().execute('DELETE FROM gaps')
+        C.db().execute('UPDATE segments SET dur_ms=18000 WHERE start_ms=10000')
+        self.assertEqual(plan()['start_ms'],30000)
 
     def test_reference_and_archive_window_with_pre_roll_across_segment_boundary(self):
         from nvr import event_video

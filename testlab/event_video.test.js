@@ -62,12 +62,61 @@ test('do not present a match based on one corrupt frame or a short sample',()=>{
   assert.equal(app.similarMoment([{at:1,score:2}]),null);
 });
 
+test('a fast crossing has to improve on its surroundings in more than one frame',()=>{
+  const samples=Array.from({length:90},(_,i)=>({at:i/20,score:i===30?12:i===31?31:53}));
+  assert.equal(app.similarMoment(samples,true),1.5);
+  samples[31].score=48;
+  assert.equal(app.similarMoment(samples,true),null);
+});
+
+test('explicit search waits for video, restores speed on pause, stop and close, and releases controls',()=>{
+  const ctx={drawImage(){},getImageData:()=>({data:blank})};
+  const c=vm.createContext({document:{createElement:()=>({getContext:()=>ctx})},t:x=>x});
+  vm.runInContext(readFileSync(join(__dirname,'../web/event-video.js'),'utf8'),c);
+  const find={hidden:true}, note={}, listeners=new Map();
+  const replay={hidden:true,dataset:{},parentNode:{querySelector:q=>q==='#findPhoto'?find:null}};
+  const photo={naturalWidth:320,complete:true,closest:()=>({querySelector:()=>({setAttribute(){}})})};
+  let cancelled;
+  const video={isConnected:true,readyState:0,currentTime:50,playbackRate:1.25,
+    requestVideoFrameCallback(){return 7;},cancelVideoFrameCallback(id){cancelled=id;},
+    closest:()=>({classList:{remove(){}}}),addEventListener(k,f){listeners.set(k,f);},
+    removeEventListener(k,f){if(listeners.get(k)===f)listeners.delete(k);},
+    play(){return Promise.resolve();},pause(){listeners.get('pause')?.();}};
+  c.compareEvent(video,photo,{context:true},{focus_ms:34000,start_ms:3000},replay,note);
+  assert.equal(find.disabled,true);
+  find.onclick();
+  assert.equal(video.currentTime,50);
+  video.readyState=3;
+  listeners.get('loadedmetadata')();
+  assert.equal(find.disabled,false);
+  for(const stop of [()=>find.onclick(),()=>video.pause(),()=>video.stopComparison()]){
+    find.onclick();
+    assert.equal(video.currentTime,7);
+    assert.equal(video.playbackRate,1.75);
+    assert.equal(find.textContent,'Stop search');
+    stop();
+    assert.equal(video.playbackRate,1.25);
+  }
+  assert.equal(find.onclick,null);
+  assert.equal(find.hidden,true);
+  assert.equal(cancelled,7);
+  assert.equal(listeners.size,0);
+});
+
+test('an unmarked motion photo needs a unique moment, not the empty road',()=>{
+  const road=Array.from({length:120},(_,i)=>({at:i/10,score:i>=32&&i<50?60:7+i%2}));
+  assert.equal(app.similarMoment(road,true),null);
+  const passing=road.map(p=>({...p,score:Math.abs(p.at-7)<.2?7:60}));
+  assert.ok(Math.abs(app.similarMoment(passing,true)-7)<.21);
+  assert.equal(app.similarMoment(passing.map(p=>p.at<.4?{...p,score:8}:p),true),null);
+});
+
 test('pause uses the matching video time, replay provides context, and stale buttons cannot seek',()=>{
   let data, tick;
   const ctx={drawImage(){},getImageData:()=>({data})};
   const c=vm.createContext({document:{createElement:()=>({getContext:()=>ctx})},timeOf:String,t:x=>x});
   vm.runInContext(readFileSync(join(__dirname,'../web/event-video.js'),'utf8'),c);
-  const freeze={hidden:true}, replay={hidden:true,dataset:{},parentNode:{querySelector:()=>freeze}};
+  const freeze={hidden:true}, replay={hidden:true,dataset:{},parentNode:{querySelector:q=>q==='#freezeMoment'?freeze:null}};
   const photo={naturalWidth:320,complete:true,closest:()=>({querySelector:()=>({setAttribute(){}})})};
   const video={isConnected:true,readyState:4,requestVideoFrameCallback(fn){tick=fn;},
     closest:()=>({classList:{remove(){}}}),addEventListener(){},removeEventListener(){},

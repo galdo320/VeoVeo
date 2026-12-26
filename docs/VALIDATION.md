@@ -1,5 +1,12 @@
 # VeoVeo preview validation
 
+## 0.9.11 Alert timing and independent picture writer
+
+1. Use separate web and motion services with the same scratch volume. Keep recordings read-only on web. In the disposable CI projects, check that the selected JPEG and its timestamp arrive through the motion service. Run `python3 -B -m unittest testlab.test_protection` for stale events, low space, invalid packets and file boundaries.
+2. Capture a passing vehicle in a local test recording. Place alerts 9 to 15 seconds after the crossing. Compare the old five-second lead-in with the new available 20 seconds. Test a known interruption before the alert. Protect an event and verify that cleanup preserves the earlier segment.
+3. In both WebKit and Chromium, compare the actual paused frame with the motion photo and independently decoded video. Try **Find photo**, cancellation, replay and opening the same time on the grid. Repeat with an empty photo. If a match cannot be confirmed, keep the full recording accessible.
+4. Check a delayed thumbnail update on its own poll, after the label and description have already arrived. Verify the dashboard, archive and open alert without resetting playback.
+
 ## 0.9.10 Live video, alert photos and local AI
 
 Run `node --test testlab/*.test.js` and `python3 -B -m unittest discover -s testlab`. Use disposable local recordings and accounts throughout. Keep camera images and diagnostics outside the source tree and downloads.

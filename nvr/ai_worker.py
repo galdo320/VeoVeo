@@ -82,12 +82,12 @@ class Event:
         def priority(d):
             person = d['label'] == 'person'
             score = d.get('score', 0)
-            if person and d.get('box'):
-                # Prefer a similarly confident, complete view to a person
-                # entering or leaving the frame at the edge of the image.
+            vehicle = d['label'] in ai.LABELS['vehicle']
+            if (person or vehicle) and d.get('box'):
+                # Prefer a complete view to a person or a bumper at the edge.
                 x, y, w, h = d['box']
                 if min(x, y, 1-x-w, 1-y-h) < .01:
-                    score -= .10
+                    score -= .20 if vehicle else .10
             return (person, d['label'] in ai.LABELS['animal'], score)
 
         rank = priority(self.subject) if self.subject else ()
@@ -115,11 +115,8 @@ class Event:
             "SELECT id,?,?,'',?,?,? FROM events WHERE id=? AND cam=? AND start_ms=?",
             (json.dumps(sorted(self.labels)),json.dumps(matches),*flags,event_id,cam,start)).rowcount
         if added and self.best_ms:
-            from .event_video import save_reference
-            try:
-                save_reference(key, self.best, self.best_ms, self.subject.get('box'))
-            except (ValueError, sqlite3.Error):
-                pass
+            from .event_video import offer_reference
+            offer_reference(key, self.best, self.best_ms, self.subject.get('box'))
         return added
 
     @property

@@ -50,13 +50,14 @@ function aiEventDetail(ev) {
 function refreshAIDetail(){
   const fresh=events.find(ev=>ev.id===openedEvent?.id&&ev.cam===openedEvent.cam&&ev.start_ms===openedEvent.start_ms);
   if(!fresh)return;
+  const changed=JSON.stringify(fresh.ai)!==JSON.stringify(openedEvent.ai);
+  if(changed)openedEvent.ai=fresh.ai;
   if(fresh.frame_ms&&fresh.frame_ms!==openedEvent.frame_ms){
     Object.assign(openedEvent,{frame_ms:fresh.frame_ms,region:fresh.region,thumb:fresh.thumb});
     updateEventPhoto(openedEvent,$('.eventMovie video',modal));
   }
-  if(JSON.stringify(fresh.ai)===JSON.stringify(openedEvent.ai))return;
+  if(!changed)return;
   // Late analysis must not remount or seek the clip being watched.
-  openedEvent.ai=fresh.ai;
   openedEvent.kind=fresh.kind;
   const [kind,sym]=aiEventTitle(fresh);
   $('.detailLine',modal).className='row spread detailLine '+fresh.kind;

@@ -10,8 +10,9 @@ from . import common as C
 
 HOLD_MS = 60 * 86400 * 1000
 PRE_ROLL_MS = 5000
-# Motion runs on an independent preview. The full-resolution recorder can
-# receive the corresponding frames later, especially after a stream delay.
+# Independent feeds can arrive in either order. An AI alert may be late
+# enough to miss a passing vehicle even when the archive is continuous.
+ANALYSIS_PRE_ROLL_MS = 20000
 POST_ROLL_MS = 20000
 
 # Separate table so an existing database can be upgraded by any worker.
@@ -43,6 +44,13 @@ _UNHELD = """NOT EXISTS (
 )"""
 
 
+def lead_ms(event_id, start):
+    row = C.db().execute('SELECT person OR vehicle OR animal FROM event_ai '
+                         'WHERE event_id=?', (event_id,)).fetchone()
+    pending = not row and C.setting('ai_enabled') == '1' and 0 <= C.now_ms()-start <= 900000
+    return ANALYSIS_PRE_ROLL_MS if pending or (row and row[0]) else PRE_ROLL_MS
+
+
 def patch(handler, event_id, data):
     if not isinstance(data, dict) or not isinstance(data.get('protected'), bool):
         return handler.send_error_json(400, 'protected must be true or false')
@@ -55,7 +63,7 @@ def patch(handler, event_id, data):
             until = C.now_ms() + HOLD_MS
             db.execute('INSERT OR REPLACE INTO event_protection '
                        '(event_id, cam, start_ms, end_ms, until_ms) VALUES (?, ?, ?, ?, ?)',
-                       (event_id, event['cam'], event['start_ms'] - PRE_ROLL_MS,
+                       (event_id, event['cam'], event['start_ms'] - lead_ms(event_id, event['start_ms']),
                         (event['end_ms'] or event['start_ms']) + POST_ROLL_MS, until))
         elif event:
             db.execute('DELETE FROM event_protection WHERE event_id=?', (event_id,))

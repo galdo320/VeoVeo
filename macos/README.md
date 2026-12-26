@@ -1,6 +1,6 @@
-# VeoVeo 0.9.10 para Mac
+# VeoVeo 0.9.11 para Mac
 
-**Abre `VeoVeo.app`.** Si recibiste el archivo `VeoVeo-0.9.10-macOS-universal.zip`, haz doble clic para descomprimirlo y mueve la app a **Aplicaciones**. La misma app sirve para Mac Intel y Apple silicon. Incluye el grabador, el reproductor y el motor de IA. Puedes usar las cámaras sin descargar modelos, instalar Docker ni abrir Terminal.
+**Abre `VeoVeo.app`.** Si recibiste el archivo `VeoVeo-0.9.11-macOS-universal.zip`, haz doble clic para descomprimirlo y mueve la app a **Aplicaciones**. La misma app sirve para Mac Intel y Apple silicon. Incluye el grabador, el reproductor y el motor de IA. Puedes usar las cámaras sin descargar modelos, instalar Docker ni abrir Terminal.
 
 Esta versión de prueba tiene una firma local. Aún no tiene firma de distribución Developer ID ni notarización de Apple. Si macOS bloquea la copia en otra Mac, conserva las protecciones de seguridad y espera una versión notarizada. El ZIP de fuentes multimedia es solo para desarrollo.
 

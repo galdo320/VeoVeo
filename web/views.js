@@ -89,7 +89,7 @@ function renderActivity() {
   const previousTop=$('.eventList',el)?.scrollTop||0;
   const filtered=ui.activityFilter!=='all';
   const signature=JSON.stringify([lang,ui.activityFilter,recorderZone(),timeFormat(),
-    events.map(ev=>[ev.id,ev.cam,ev.kind,ev.ai,ev.start_ms,ev.thumb,isLocked(ev),ago(ev.start_ms)])]);
+    events.map(ev=>[ev.id,ev.cam,ev.kind,ev.ai,ev.start_ms,ev.thumb,ev.frame_ms,isLocked(ev),ago(ev.start_ms)])]);
   if(el.eventSignature===signature)return;
   const {opened,restore}=eventViewState(el);
   const groups=[...eventGroups(events,true)].slice(0,12);
@@ -192,7 +192,7 @@ function renderEventList() {
   const today=dateOf(now()),grouped=$('.archiveGrouping').getAttribute('aria-pressed')==='true';
   // Keep focus, image loads and scroll position intact on unchanged background polls.
   const signature=JSON.stringify([today,grouped,recorderZone(),state.settings?.time_format,
-    events.map(ev=>[ev.id,ev.cam,ev.kind,ev.ai,ev.start_ms,ev.dur,ev.thumb,isLocked(ev)])]);
+    events.map(ev=>[ev.id,ev.cam,ev.kind,ev.ai,ev.start_ms,ev.dur,ev.thumb,ev.frame_ms,isLocked(ev)])]);
   if(archive.eventSignature===signature)return;
   const {opened,restore}=eventViewState(archive);
   const days=new Map(),groups=new Map();
@@ -240,6 +240,7 @@ function eventDetail(ev) {
       <span>${t('Alert photo','Foto del aviso')}</span><span>${t('Back to video','Volver al video')}</span>
     </button>
     <small>${t('Comparing with the video…','Comparando con el video…')}</small>
+    <button class="btn" id="findPhoto" type="button" hidden>${t('Find photo','Buscar foto')}</button>
     <button class="btn" id="freezeMoment" type="button" hidden>${icon('pause',14)}
       ${t('Pause on match','Pausar en la coincidencia')}</button>
     <button class="btn" id="showMoment" type="button" hidden>${icon('play',14)}

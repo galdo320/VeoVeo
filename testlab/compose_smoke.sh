@@ -163,3 +163,7 @@ else:
     raise SystemExit('Expected MediaMTX listener and forwarded UDP peer were not ready.')
 print('RTSP, WHEP and the published UDP path to the local media listener passed.')
 PY
+
+for role in motion web; do
+    compose exec -T -e VEO_DISPOSABLE=preview "$role" python3 -B - "$role" < "$root/testlab/preview_bridge.py"
+done

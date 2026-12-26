@@ -13,7 +13,7 @@ def collect(binary):
     runtime = info['GoVersion']
     yield 'VeoVeo | Offline update verifier | linux/amd64'
     yield 'Third-party license notices for the distributed executable.'
-    yield 'https://github.com/galdo320/VeoVeo/tree/v0.9.10/tsverify'
+    yield 'https://github.com/galdo320/VeoVeo/tree/v0.9.11/tsverify'
     yield from notices('Go ' + runtime.removeprefix('go'), Path(go('env', 'GOROOT')),
                        'https://go.dev/dl/' + runtime + '.src.tar.gz')
     cache = Path(go('env', 'GOMODCACHE'))

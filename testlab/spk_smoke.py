@@ -280,6 +280,11 @@ def exercise(folder, image, secret):
                 initial = digest
             assert digest == initial
             print(f'PASS {step}, nine services, instance readiness, login, updater, RTSP, WHEP, UDP and recovery')
+            if step == 'restart':
+                for role in ('motion', 'web'):
+                    compose('exec', '-T', '-e', 'VEO_DISPOSABLE=preview', role, 'python3', '-B', '-', role,
+                            data=(ROOT/'testlab/preview_bridge.py').read_bytes())
+                print('PASS selected alert photo with read-only web and running motion service')
             if step == 'fresh enrollment':
                 compose('down', '--timeout', '12')
     finally:

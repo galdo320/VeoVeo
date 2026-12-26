@@ -13,7 +13,7 @@ recording is untouched.
 """
 import os, select, shutil, subprocess, threading, time
 import numpy as np
-from . import common as C, record_health
+from . import common as C, event_video, record_health
 from .record import clear_playlist, end_process, fresh_playlist, hls_output
 
 W, H, FPS = 320, 180, 4
@@ -338,4 +338,5 @@ def main():
                 workers.pop(cid)
                 config.pop(cid, None)
                 C.set_worker_state(cid, 'motion', 'stopped')
+        event_video.collect_references()
         time.sleep(2)

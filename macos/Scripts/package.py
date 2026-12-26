@@ -200,7 +200,7 @@ def frontend():
     info = dict(CFBundleDevelopmentRegion='en', CFBundleExecutable='VeoVeo', CFBundleName='VeoVeo',
         CFBundleIdentifier='com.veoveo.recorder.mac', CFBundleLocalizations=['en','es'],
         CFBundleIconFile='VeoVeo.icns', CFBundleInfoDictionaryVersion='6.0', CFBundlePackageType='APPL',
-        CFBundleShortVersionString=VERSION, CFBundleVersion='910', LSMinimumSystemVersion=target,
+        CFBundleShortVersionString=VERSION, CFBundleVersion='911', LSMinimumSystemVersion=target,
         NSAppTransportSecurity={'NSAllowsLocalNetworking':True}, NSHighResolutionCapable=True,
         NSLocalNetworkUsageDescription='VeoVeo connects to cameras and recorders on your local network.',
         NSPrincipalClass='NSApplication', LSApplicationCategoryType='public.app-category.utilities')
