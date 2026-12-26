@@ -31,7 +31,8 @@ def run(folder):
     (folder / 'web').symlink_to(ROOT / 'web', target_is_directory=True)
     api = folder / 'nvr/api.py'
     code = api.read_text()
-    bind = "ThreadingHTTPServer(('0.0.0.0', C.PORT), Handler)"
+    bind = ("host = '127.0.0.1' if native.BUNDLED else '0.0.0.0'\n"
+            "    srv = (_LoopbackServer if native.BUNDLED else ThreadingHTTPServer)((host, C.PORT), Handler)")
     if code.count(bind) != 1:
         raise RuntimeError('Review listener binding before running the local test')
     api.write_text(code.replace(bind, bind.replace('0.0.0.0', '127.0.0.1')))

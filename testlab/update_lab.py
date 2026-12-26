@@ -39,7 +39,8 @@ def fixture(work, fail_worker):
                         ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store'))
     api = base / 'nvr/api.py'
     source = api.read_text()
-    binding = "ThreadingHTTPServer(('0.0.0.0', C.PORT), Handler)"
+    binding = ("host = '127.0.0.1' if native.BUNDLED else '0.0.0.0'\n"
+               "    srv = (_LoopbackServer if native.BUNDLED else ThreadingHTTPServer)((host, C.PORT), Handler)")
     if source.count(binding) != 1:
         raise RuntimeError('Review the web server binding before running this lab.')
     local = source.replace('0.0.0.0', '127.0.0.1')
