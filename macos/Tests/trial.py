@@ -17,7 +17,8 @@ if app.name != "VeoVeo.app" or not app.is_dir():
 if options.library and not options.model:
     parser.error("--library requires --model")
 sp.run(["/usr/bin/codesign","--verify","--strict","--deep","--all-architectures",app], check=True)
-cmd = ["/usr/bin/arch","-"+options.cpu,app/"Contents/MacOS/VeoVeo","--run-trial"]
+cmd = ["/usr/bin/arch","-"+options.cpu,app/"Contents/MacOS/VeoVeo","--run-trial",
+       "-ApplePersistenceIgnoreState","YES","-NSQuitAlwaysKeepsWindows","NO"]
 env = {"HOME":str(Path.home()), "PATH":"/usr/bin:/bin", "LANG":"en_US.UTF-8"}
 if options.model:
     cmd.append("--"+options.model)

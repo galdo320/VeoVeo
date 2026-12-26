@@ -71,6 +71,25 @@ def check(core):
     return dict(clips=sum(bool(g) for g in good), playback=0)
 
 
+class TrialLoad:
+    """Pause like the DVR on transient pressure, without extending the UI trial indefinitely."""
+
+    def __init__(self, analysis, cameras):
+        self.analysis = analysis
+        self.cameras = cameras
+        self.deadline = time.monotonic() + 145
+        self.reason = ''
+
+    def cancel(self):
+        # The engine calls cancel before pause, including every suspended poll.
+        # Sample once per poll so the two callbacks see the same health state.
+        self.reason = self.analysis.pressure(self.cameras)
+        return self.reason == 'memory' or time.monotonic() >= self.deadline
+
+    def pause(self):
+        return bool(self.reason)
+
+
 def test_caption(service, model, library):
     """One offline opt-in workload. Do not read an account, camera or user image."""
     from nvr import ai_assets, ai_gemma, ai_worker, native
@@ -93,12 +112,11 @@ def test_caption(service, model, library):
             return 'error', 0
         check = ai_worker.Analysis(None, model=model)
         cameras = [dict(id=f'sample{i}', recording=True) for i in range(4)]
-        if check.pressure(cameras):
-            return 'busy', 0
+        load = TrialLoad(check, cameras)
         start = time.monotonic()
         text = ai_gemma.describe(encoded.tobytes(), library, model=model, language='es-PR',
                   timeout=120, executable=native.executable('llama-mtmd-cli'),
-                  cancel=lambda: bool(check.pressure(cameras)))
+                  cancel=load.cancel, pause=load.pause)
         if text:
             return 'passed', round((time.monotonic()-start)*1000)
     except ai_gemma.GemmaError as exc:
