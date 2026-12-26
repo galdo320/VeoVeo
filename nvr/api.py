@@ -11,7 +11,7 @@ from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import TCPServer
 from urllib.parse import parse_qs, urlparse
-from . import common as C, first_run, tailnet, ai, passkeys, native
+from . import common as C, first_run, tailnet, ai, passkeys, native, filmstrip
 from . import protection, storage, onboarding, update_client, monitor, bookmarks, record_health, preview, realtime
 
 VERSION = '0.9.10'
@@ -292,7 +292,6 @@ def _playback_segment(cam, at, exact):
 
 
 def _clip_interval(cam, at):
-    from . import filmstrip
     row = _playback_segment(cam, at, False)
     if row is None:
         return None
@@ -307,7 +306,6 @@ def _clip_interval(cam, at):
 
 def _timing(fd, indexed_ms):
     """Reuse only validated fragment metadata across byte ranges, never media."""
-    from . import filmstrip
     st = os.fstat(fd)
     key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size, indexed_ms)
     with _timing_lock:
@@ -320,35 +318,6 @@ def _timing(fd, indexed_ms):
         if len(_timing_cache) > 128:
             _timing_cache.popitem(last=False)
     return fix
-
-
-def _overlay(chunk, offset, patches):
-    """Apply just the bytes intersecting a response, even mid-integer."""
-    end = offset + len(chunk)
-    result = None
-    for pos, data in patches:
-        if pos >= end:
-            break
-        a, b = max(pos, offset), min(pos + len(data), end)
-        if b > a:
-            if result is None:
-                result = bytearray(chunk)
-            result[a-offset:b-offset] = data[a-pos:b-pos]
-    return chunk if result is None else bytes(result)
-
-
-def _copy_timed(fd, dest, fix):
-    # FFmpeg needs a seekable input. Keep this copy in the private, bounded
-    # cache and discard it as soon as the remux finishes.
-    size = os.fstat(fd).st_size
-    pos = 0
-    while pos < size:
-        part = os.pread(fd, min(size-pos, 512*1024), pos)
-        if not part:
-            raise OSError('Incomplete video')
-        dest.write(_overlay(part, pos, fix.patches))
-        pos += len(part)
-    dest.seek(0)
 
 
 def _flat_window(stack, fd, offset_ms, duration_ms, fix=None):
@@ -364,7 +333,7 @@ def _flat_window(stack, fd, offset_ms, duration_ms, fix=None):
     with tempfile.TemporaryDirectory(dir=C.CACHE_DIR) as tmp, ExitStack() as inputs:
         if fix:
             copy = inputs.enter_context(tempfile.TemporaryFile(dir=tmp))
-            _copy_timed(fd, copy, fix)
+            filmstrip.copy_timed(fd, copy, fix)
             fd = copy.fileno()
         output = os.path.join(tmp, 'window.mp4')
         # Preserve negative preroll for the edit list. The browser can decode
@@ -410,7 +379,6 @@ def build_clip(cam, start_ms, dur_ms):
 
 
 def _remux(cam,start_ms,dur_ms):
-    from . import filmstrip
     # An inflated old duration can overlap many later files. Start from the
     # same file as the grid, not the oldest apparent overlap in the archive.
     candidates = C.db().execute("""
@@ -445,7 +413,10 @@ def _remux(cam,start_ms,dur_ms):
         return None
     # Include the actual extent so a near-live clip can grow as more segments close.
     dur_ms = min(dur_ms, end - start_ms)
-    key = hashlib.sha256(('seek3|%s|%d|%d' % (cam, start_ms, dur_ms)).encode()).hexdigest()[:20]
+    # Correcting an old start time can change the picture selected for a
+    # given timestamp even when the length of the export stays the same.
+    inputs = [(r['path'], r['start_ms'], r['dur_ms'], r['inode'], r['mtime_ns']) for r in rows]
+    key = hashlib.sha256(repr(('seek4', cam, start_ms, dur_ms, inputs)).encode()).hexdigest()[:20]
     out = os.path.join(C.CACHE_DIR, 'clip_%s.mp4' % key)
     try:
         if os.path.isfile(out) and os.path.getsize(out):
@@ -471,7 +442,7 @@ def _remux(cam,start_ms,dur_ms):
                     if r['fix']:
                         source = os.path.join(tmp, 'input-%d.mp4' % i)
                         with filmstrip._open(r) as (fd, _), open(source, 'xb') as copy:
-                            _copy_timed(fd, copy, r['fix'])
+                            filmstrip.copy_timed(fd, copy, r['fix'])
                     f.write("file '%s'\n" % os.path.abspath(source).replace("'", "'\\''"))
                     # Seek the first MP4 directly. The concat demuxer itself
                     # may not be seekable and can drop the first keyframe.
@@ -693,7 +664,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 break
             if patches:
-                chunk = _overlay(chunk, start + length - left, patches)
+                chunk = filmstrip.overlay(chunk, start + length - left, patches)
             self.wfile.write(chunk)
             left -= len(chunk)
 
@@ -789,7 +760,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'error': str(exc), 'code': str(exc)}, exc.code)
 
     def playback(self, query, media):
-        from . import filmstrip
         flat = media and query.get('format') == ['flat']
         keys = {'cam', 'start', 'format', 'at'} if flat else {'cam', 'start'}
         if (set(query) != keys or any(len(v) != 1 for v in query.values())
@@ -876,7 +846,6 @@ class Handler(BaseHTTPRequestHandler):
                     info['dsm_console'] = 'image' if WEB_DIR == '/app/web' else VERSION
             return self.send_json(info)
         if path == '/api/filmstrip':
-            from . import filmstrip
             return filmstrip.serve(self, q)
         if path in ('/api/playback', '/api/playback.mp4'):
             return self.playback(q, media=path.endswith('.mp4'))

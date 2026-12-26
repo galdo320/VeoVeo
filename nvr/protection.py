@@ -28,12 +28,18 @@ BEGIN DELETE FROM event_protection WHERE event_id = OLD.id; END;
 
 # Evaluate against segment bounds so holds also cover footage indexed later.
 # A hold on one camera never protects simultaneous recordings elsewhere.
+# Preserve holds and active exports made against the old time of a repaired
+# file as well. Never let an index correction shorten an existing hold.
 _UNHELD = """NOT EXISTS (
     SELECT 1 FROM event_protection p WHERE p.cam = s.cam AND p.until_ms > :now
-    AND p.end_ms > s.start_ms AND p.start_ms < s.start_ms + s.dur_ms
+    AND ((p.end_ms > s.start_ms AND p.start_ms < s.start_ms + s.dur_ms) OR EXISTS (
+        SELECT 1 FROM recording_clock c WHERE c.segment_id=s.id
+        AND p.end_ms > c.old_start_ms AND p.start_ms < c.old_start_ms + c.old_dur_ms))
 ) AND NOT EXISTS (
     SELECT 1 FROM segment_readers r WHERE r.cam = s.cam AND r.until_ms > :now
-    AND r.end_ms > s.start_ms AND r.start_ms < s.start_ms + s.dur_ms
+    AND ((r.end_ms > s.start_ms AND r.start_ms < s.start_ms + s.dur_ms) OR EXISTS (
+        SELECT 1 FROM recording_clock c WHERE c.segment_id=s.id
+        AND r.end_ms > c.old_start_ms AND r.start_ms < c.old_start_ms + c.old_dur_ms))
 )"""
 
 

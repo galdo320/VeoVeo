@@ -199,9 +199,11 @@ function recordingReport(result) {
   const summary=g=>g.count?g.count+' · '+(g.total_ms/1000).toFixed(1)+' s':'0';
   const rows=[row(t('Indexed files · past 24 h','Archivos indexados · últimas 24 h'),result.segments),
     row(t('First file in period','Primer archivo del periodo'),stamp(result.start_ms)),
-    row(t('Latest file ends','Fin del último archivo'),stamp(result.end_ms)),
+    row(t('Indexed through','El índice llega hasta'),stamp(result.end_ms)),
     row(t('Gaps between files ≥ 3 s','Huecos entre archivos ≥ 3 s'),summary(result.gaps)),
     row(t('Recorder interruptions','Interrupciones del grabador'),summary(result.recorder_gaps))];
+  if(result.corrected_files>0)
+    rows.push(row(t('Files with corrected playback times','Archivos con tiempos de reproducción corregidos'),result.corrected_files));
   if(result.gaps.count){
     const duration=ms=>(ms/1000).toFixed(1)+' s';
     rows.push(row(t('Last gap','Último hueco'),stamp(result.gaps.last_start_ms)+

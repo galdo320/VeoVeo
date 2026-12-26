@@ -740,7 +740,7 @@ class Recorder(threading.Thread):
         return not self.is_alive()
 
 
-def movie_duration(path, timeout=8):
+def _movie_timing(path, timeout=8):
     info = C.probe(os.fspath(path), timeout=timeout, rtsp=False)
     video = next((s for s in info.get('streams', []) if s.get('codec_type') == 'video'), None)
     if not video or not video.get('width') or not video.get('height'):
@@ -756,7 +756,56 @@ def movie_duration(path, timeout=8):
         fix = filmstrip.timing_fix(fd, duration)
     finally:
         os.close(fd)
-    return fix.duration_ms if fix else duration
+    return (fix.duration_ms if fix else duration, duration if fix and fix.rebuilt else None)
+
+
+def movie_duration(path, timeout=8):
+    return _movie_timing(path, timeout)[0]
+
+
+def _clock_start(original, raw, duration, mtime_ns):
+    # The RTSP segmenter subtracts the broken duration from the close time.
+    # A pinned, local last write survives both timestamp jumps and clamping
+    # to the previous start. Reject implausible times (e.g. imported files).
+    closed = mtime_ns // 1000000
+    if closed > C.now_ms() + 1000 or abs(closed-original) > max(raw + 5000, 180000):
+        return None
+    return closed - duration
+
+
+def _restore_index(row):
+    """Adjust only the index. Validate identity before reading and at commit."""
+    from . import filmstrip
+    if (C.recording_root() not in C.ALLOWED_ROOTS or not C.SAFE_ID.fullmatch(row['cam'])
+            or not CLOSED.fullmatch(os.path.basename(row['path']))):
+        return False
+    with filmstrip._open(row) as (fd, info):
+        fix = filmstrip.timing_fix(fd, row['dur_ms'])
+        if not fix or not fix.rebuilt:
+            return False
+        start = _clock_start(row['start_ms'], row['dur_ms'], fix.duration_ms, info.st_mtime_ns)
+        if start is None:
+            return False
+        db = C.db()
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            current = os.stat(row['path'], follow_symlinks=False)
+            if (not os.path.samestat(info, current) or current.st_nlink != 1 or
+                    (current.st_size, current.st_mtime_ns) != (info.st_size, info.st_mtime_ns)):
+                return False
+            changed = db.execute("""UPDATE segments SET start_ms=?,dur_ms=?
+                WHERE id=? AND cam=? AND path=? AND start_ms=? AND dur_ms=? AND size=?
+                AND NOT EXISTS(SELECT 1 FROM segments WHERE cam=? AND start_ms=? AND id<>?)
+                AND NOT EXISTS(SELECT 1 FROM recording_clock WHERE segment_id=?)
+                AND EXISTS(SELECT 1 FROM recording_identity WHERE path=? AND inode=? AND mtime_ns=?)""",
+                (start, fix.duration_ms, row['id'], row['cam'], row['path'], row['start_ms'],
+                 row['dur_ms'], info.st_size, row['cam'], start, row['id'], row['id'],
+                 row['path'], info.st_ino, info.st_mtime_ns))
+            if not changed.rowcount:
+                return False
+            db.execute('INSERT INTO recording_clock VALUES(?,?,?)',
+                       (row['id'], row['start_ms'], row['dur_ms']))
+    return True
 
 
 class Indexer(threading.Thread):
@@ -767,6 +816,7 @@ class Indexer(threading.Thread):
         self.stop_flag = threading.Event()
         self.last_scan = None
         self.history = iter(())
+        self.clock_history = iter(())
         self.retry_after = {}
         self.backlog = None
 
@@ -786,6 +836,9 @@ class Indexer(threading.Thread):
                 try:
                     cam_id, path = _closed.get(timeout=.8)
                 except queue.Empty:
+                    # Run the metadata-only backfill in idle slices, never
+                    # on the writer thread or ahead of a close notification.
+                    self.repair_idle()
                     continue
                 try:
                     self.index_one({'id': cam_id}, path)
@@ -794,6 +847,39 @@ class Indexer(threading.Thread):
             except Exception as exc:
                 C.log('indexer', 'Index pass failed', type(exc).__name__, 'warn')
                 self.stop_flag.wait(1)
+
+    def _clock_candidates(self):
+        # Newest first. Bound each query even if no file needs a correction.
+        db = C.db()
+        before = db.execute('SELECT MAX(id) FROM segments').fetchone()[0]
+        while before:
+            rows = db.execute("""SELECT id, dur_ms FROM segments
+                WHERE id<=? ORDER BY id DESC LIMIT 256""", (before,)).fetchall()
+            if not rows:
+                break
+            before = rows[-1][0] - 1
+            for ident, duration in rows:
+                if duration and abs(duration - C.SEGMENT_SECONDS*1000) > 1000:
+                    yield ident
+            yield None
+
+    def repair_idle(self):
+        deadline = time.monotonic() + .045
+        for _ in range(12):
+            if not _closed.empty() or self.stop_flag.is_set() or time.monotonic() >= deadline:
+                return
+            ident = next(self.clock_history, None)
+            if ident is None:
+                return
+            row = C.db().execute("""SELECT s.*,i.inode,i.mtime_ns FROM segments s
+                JOIN cameras cam ON cam.id=s.cam JOIN recording_identity i ON i.path=s.path
+                WHERE s.id=? AND NOT EXISTS (SELECT 1 FROM recording_clock WHERE segment_id=s.id)""",
+                (ident,)).fetchone()
+            if row and row['inode'] and C.SAFE_ID.fullmatch(row['cam']):
+                try:
+                    _restore_index(row)
+                except (OSError, ValueError):
+                    pass  # Evicted, replaced or unreadable. Leave its index alone.
 
     def historical(self, cams):
         # One hour at a time. Never hold a year's filenames or an open SQL
@@ -817,6 +903,7 @@ class Indexer(threading.Thread):
         cams = C.db().execute('SELECT id FROM cameras').fetchall()
         if self.last_scan is None or self.last_scan[0] != root:
             self.history = self.historical(cams)
+            self.clock_history = self._clock_candidates()
             self.last_scan = today
             self.backlog = None
         for cam in cams:
@@ -912,7 +999,10 @@ class Indexer(threading.Thread):
             if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or not st.st_size:
                 self.defer(cam, path, ValueError('Invalid recording file'))
                 return
-            dur = movie_duration(path)
+            dur, raw = _movie_timing(path)
+            original = start
+            if raw is not None:
+                start = _clock_start(original, raw, dur, st.st_mtime_ns) or original
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 current = path.stat(follow_symlinks=False)
@@ -928,6 +1018,8 @@ class Indexer(threading.Thread):
                                  (cam['id'], os.fspath(path), start, dur, st.st_size))
                 if row.rowcount:
                     storage.remember_file(path)
+                    if raw is not None:
+                        db.execute('INSERT INTO recording_clock VALUES(?,?,?)', (row.lastrowid, original, raw))
         except FileNotFoundError:
             pass
         except (OSError, RuntimeError, subprocess.TimeoutExpired, KeyError, ValueError) as exc:

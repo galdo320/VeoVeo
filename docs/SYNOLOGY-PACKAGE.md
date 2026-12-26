@@ -70,7 +70,7 @@ DSM displays **VeoVeo** under package ID `VeoVeoNVR`. Data lives under `/var/pac
 
 The release includes the SPK, a detached RSA signature, the publisher's public key and SHA-256 checksums. The [offline verifier](https://github.com/galdo320/VeoVeo/releases/download/v0.9.10/Verify-VeoVeo.html) includes instructions for an optional OpenSSL check.
 
-- SPK SHA-256 `0c94e24bf75d0814409e170b110fcb25ff12804066eb77c714a17c93acd04f5a`
+- SPK SHA-256 `3b7b980acda3eb18081e69efac3691b196e8d7ac304461ebfd16038a87959681`
 - Public key file SHA-256 `cba60f9dbf626463dd968e754eaaa20691e325cf6bab7219b836c2c65e4a17c5`
 
 The optional [third-party archive](https://github.com/galdo320/VeoVeo/releases/download/v0.9.10/VeoVeo-Synology-Sources-0.9.10.tar) contains Debian source packages, CPython, NumPy, MediaMTX, hls.js and notices. See the included README and manifests for build references, versions and upstream links.

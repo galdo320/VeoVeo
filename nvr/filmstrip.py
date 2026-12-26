@@ -1,5 +1,6 @@
 """Small, on-demand previews from closed, indexed recordings only."""
 from collections import OrderedDict
+from bisect import bisect_left
 from contextlib import contextmanager
 import os
 import re
@@ -7,6 +8,7 @@ import stat
 from statistics import median_low
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 from typing import NamedTuple
@@ -28,6 +30,7 @@ class TimingFix(NamedTuple):
     duration_ms: int
     patches: tuple[tuple[int, bytes], ...]
     shift_ms: int
+    rebuilt: bool = False
 
 
 def _metadata(fd):
@@ -125,7 +128,7 @@ def _run(traf, origin):
 
 
 def _random_access(index, origin, video, times):
-    """Only adjust v1 video seek entries that agree with their fragment."""
+    """Only adjust v1 seek entries that agree with their fragment."""
     seen = set()
     for kind, pos, table in _boxes(index, origin):
         if kind == b'mfro':
@@ -146,8 +149,99 @@ def _random_access(index, origin, video, times):
                 yield pos+entry, stamp
 
 
+def _descriptor(data, tag):
+    """Read a single MPEG-4 descriptor, including FFmpeg's padded sizes."""
+    if data[0] != tag:
+        raise ValueError
+    size = 0
+    for i in range(1, 5):
+        size = size * 128 + (data[i] & 127)
+        if not data[i] & 128:
+            if not size or i+1+size > len(data):
+                raise ValueError
+            return data[i+1:i+1+size]
+    raise ValueError
+
+
+def _aac_clock(movie, scale):
+    """Require AVC and AAC-LC with 1024 samples per packet, at the track rate."""
+    entries = {}
+    for name, _, track in _boxes(movie):
+        if name != b'trak':
+            continue
+        mdia = _box(track, b'mdia')[1]
+        kind = _box(mdia, b'hdlr')[1][8:12]
+        table = _box(_box(mdia, b'minf')[1], b'stbl')[1]
+        desc = _box(table, b'stsd')[1]
+        if struct.unpack_from('>II', desc) != (0, 1):
+            return False
+        (entry,) = _boxes(desc[8:])
+        entries[kind] = entry
+    if entries[b'vide'][0] != b'avc1' or entries[b'soun'][0] != b'mp4a':
+        return False
+    sound = entries[b'soun'][2]
+    if sound[8:10] != b'\0\0' or struct.unpack_from('>I', sound, 24)[0] != scale << 16:
+        return False
+    stream = _descriptor(_box(sound[28:], b'esds')[1][4:], 3)
+    if stream[2] & 0xe0:
+        return False
+    decoder = _descriptor(stream[3:], 4)
+    if decoder[0] != 0x40:
+        return False
+    config, = struct.unpack_from('>H', _descriptor(decoder[13:], 5))
+    rates = (96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
+    return config >> 11 == 2 and not config & 7 and rates[(config >> 7) & 15] == scale
+
+
+def _restore_tracks(movie, video, scale, audio, audio_scale, runs, footer, indexed_ms):
+    """Recover only a verifiable collapse of both clocks in a complete segment.
+
+    Some RTSP clocks force FFmpeg to write most pictures one tick apart
+    and stretch an audio packet by minutes. The final picture still has
+    its nominal duration. Require the independent AAC packet count and
+    the remaining audio clock to agree before changing a single timestamp.
+    """
+    if not audio or scale < 1000 or not _aac_clock(movie, audio_scale):
+        return None
+    frames = [n for _, track, _, samples, *_ in runs if track == video for n in samples]
+    sound = [n for _, track, _, samples, *_ in runs if track == audio for n in samples]
+    if len(frames) < 120 or len(sound) < 120 or frames.count(1) * 2 < len(frames):
+        return None
+    nominal = frames[-1]
+    if not 2*nominal <= scale <= 120*nominal or sound[0] < 3*audio_scale:
+        return None
+    corrected = round(len(frames)*nominal*1000 / scale)
+    raw = round(sum(frames)*1000 / scale)
+    audio_ms = round(len(sound)*1024*1000 / audio_scale)
+    rest_ms = round((sum(sound[1:])+1024)*1000 / audio_scale)
+    if (not 5000 <= corrected <= 180000 or abs(corrected-audio_ms) > 650
+            or abs(rest_ms-audio_ms) > 1000 or min(abs(indexed_ms-raw), abs(indexed_ms-corrected)) > 1000):
+        return None
+    patches = []
+    for target, step in ((video, nominal), (audio, 1024)):
+        times, rebased = {}, {}
+        elapsed = 0
+        value = struct.pack('>I', step)
+        for pos, track, base, samples, default, tfdt, trun, stride in runs:
+            if track != target:
+                continue
+            times[pos] = base
+            rebased[base] = elapsed
+            if base != elapsed:
+                patches.append((tfdt, struct.pack('>Q', elapsed)))
+            if samples[0] != step:
+                patches.append((default, value))
+            if trun is not None:
+                patches.extend((trun+i*stride, value) for i, n in enumerate(samples) if n != step)
+            elapsed += len(samples)*step
+        if footer:
+            for offset, stamp in _random_access(*footer, target, times):
+                patches.append((offset, struct.pack('>Q', rebased[stamp])))
+    return TimingFix(corrected, tuple(sorted(patches)), 0, True)
+
+
 def timing_fix(fd, indexed_ms):
-    """Describe a virtual correction of one stretched first picture, never modify the file.
+    """Describe a virtual correction of recording clocks, never modify the file.
 
     The affected FFmpeg recordings have a long first video sample followed
     by normal cadence. The independently timed audio still spans the minute.
@@ -159,9 +253,12 @@ def timing_fix(fd, indexed_ms):
         stamps = []
         frames = []
         first = None
+        runs, footer = [], None
+        collapsed = False
         sample_budget = 65536
         for kind, pos, length, body in _metadata(fd):
             if kind == b'moov':
+                movie = body
                 (video, scale), (audio, audio_scale) = _tracks(body)
                 tracks[video] = 0
                 if audio:
@@ -170,7 +267,10 @@ def timing_fix(fd, indexed_ms):
                 if length != payload+8:
                     return None
             elif kind == b'mfra':
-                stamps.extend(_random_access(body, pos+8, video, times))
+                if collapsed:
+                    footer = body, pos+8
+                else:
+                    stamps.extend(_random_access(body, pos+8, video, times))
             elif kind == b'moof':
                 payload = 0
                 seen = set()
@@ -185,10 +285,14 @@ def timing_fix(fd, indexed_ms):
                     seen.add(track)
                     payload += chunk
                     tracks[track] += sum(samples)
+                    if not frames or collapsed:
+                        flags, = struct.unpack_from('>I', _box(traf, b'trun')[1])
+                        runs.append((pos, track, base, samples, default, tfdt, trun, 8 if flags & 0x200 else 4))
                     if track != video:
                         continue
                     if not frames:
-                        if trun is None or samples[0] < scale:
+                        collapsed = samples.count(1)*2 >= len(samples)
+                        if not collapsed and (trun is None or samples[0] < scale):
                             return None
                         first = default, trun
                     else:
@@ -197,6 +301,8 @@ def timing_fix(fd, indexed_ms):
                     frames.extend(samples)
                 if not payload:
                     return None
+        if collapsed:
+            return _restore_tracks(movie, video, scale, audio, audio_scale, runs, footer, indexed_ms)
         if not first or len(frames) < 32:
             return None
         nominal = median_low(frames[1:])
@@ -217,8 +323,41 @@ def timing_fix(fd, indexed_ms):
         patches = [(offset, struct.pack('>I', nominal)) for offset in first]
         patches.extend((offset, struct.pack('>Q', stamp-excess)) for offset, stamp in stamps)
         return TimingFix(corrected, tuple(sorted(patches)), raw_ms-corrected)
-    except (OSError, ValueError, IndexError, struct.error, TypeError):
+    except (OSError, ValueError, IndexError, KeyError, struct.error, TypeError):
         return None
+
+
+def overlay(chunk, offset, patches):
+    """Apply just the bytes intersecting a response, even mid-integer."""
+    end = offset + len(chunk)
+    result = None
+    # Sorted non-overlapping patches may straddle a range boundary. Avoid
+    # walking every audio packet for every chunk of a multi-camera seek.
+    first = max(0, bisect_left(patches, (offset,)) - 1)
+    for i in range(first, len(patches)):
+        pos, data = patches[i]
+        if pos >= end:
+            break
+        a, b = max(pos, offset), min(pos + len(data), end)
+        if b > a:
+            if result is None:
+                result = bytearray(chunk)
+            result[a-offset:b-offset] = data[a-pos:b-pos]
+    return chunk if result is None else bytes(result)
+
+
+def copy_timed(fd, dest, fix):
+    # FFmpeg needs a seekable input. Keep this copy in the private, bounded
+    # cache and discard it as soon as the remux finishes.
+    size = os.fstat(fd).st_size
+    pos = 0
+    while pos < size:
+        part = os.pread(fd, min(size-pos, 512*1024), pos)
+        if not part:
+            raise OSError('Incomplete video')
+        dest.write(overlay(part, pos, fix.patches))
+        pos += len(part)
+    dest.seek(0)
 
 
 def _segment(cam, at):
@@ -311,7 +450,15 @@ def _frame(row, sample):
             fix = timing_fix(fd, row['dur_ms'])
             if fix and 0 < offset < fix.duration_ms:
                 offset += fix.shift_ms
-            data = _decode(fd, offset)
+            if fix and fix.rebuilt:
+                if (offset >= fix.duration_ms or info.st_size > 96 * 1024**2 or
+                        C.disk_usage(C.CACHE_DIR)[1] < info.st_size + 96 * 1024**2):
+                    return None
+                with tempfile.TemporaryFile(dir=C.CACHE_DIR) as copy:
+                    copy_timed(fd, copy, fix)
+                    data = _decode(copy.fileno(), offset)
+            else:
+                data = _decode(fd, offset)
             with _lock:
                 _cache[key] = (time.monotonic() + 120, data)
                 _cache.move_to_end(key)

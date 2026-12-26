@@ -46,10 +46,30 @@ def needs_arrival_clock(cam_id):
         if C.recording_root() not in C.ALLOWED_ROOTS:
             return False
         db = C.db()
+        cutoff = C.now_ms() - 86400000
+        # A collapsed video track can be shorter than a second, while its
+        # audio extends several minutes. No matching gap/overlap is needed
+        # when both sample tables prove that the media clock collapsed.
+        if db.execute("""SELECT 1 FROM segments s JOIN recording_clock c ON c.segment_id=s.id
+                         WHERE s.cam=? AND s.start_ms>=? LIMIT 1""", (cam_id, cutoff)).fetchone():
+            return True
+        budget = 3
+        suspect = db.execute("""SELECT s.*,i.inode,i.mtime_ns FROM segments s
+            JOIN recording_identity i ON i.path=s.path WHERE s.cam=? AND s.start_ms>=?
+            AND abs(s.dur_ms - ?) > 3000 ORDER BY s.start_ms DESC LIMIT 2""",
+            (cam_id, cutoff, C.SEGMENT_SECONDS*1000)).fetchall()
+        for row in suspect:
+            try:
+                with filmstrip._open(row) as (fd, _):
+                    fix = filmstrip.timing_fix(fd, row['dur_ms'])
+                    if fix and fix.rebuilt:
+                        return True
+            except (OSError, ValueError):
+                pass
+            budget -= 1
         rows = db.execute("""SELECT id,start_ms,dur_ms,path FROM segments
             WHERE cam=? AND start_ms>=? AND dur_ms>0 ORDER BY start_ms DESC LIMIT 1500""",
-            (cam_id, C.now_ms() - 86400000)).fetchall()
-        budget = 3
+            (cam_id, cutoff)).fetchall()
         for newer, middle, older in zip(rows, rows[1:], rows[2:]):
             gap = newer['start_ms'] - middle['start_ms'] - middle['dur_ms']
             overlap = older['start_ms'] + older['dur_ms'] - middle['start_ms']
@@ -184,9 +204,11 @@ def check(cam_id):
     row = db.execute("""SELECT s.*,i.inode,i.mtime_ns FROM segments s
         JOIN cameras c ON s.cam=c.id LEFT JOIN recording_identity i ON i.path=s.path
         WHERE s.cam=? AND s.id=?""", (cam_id, latest)).fetchone()
+    repaired = db.execute("""SELECT COUNT(*) FROM segments s JOIN recording_clock c
+        ON c.segment_id=s.id WHERE s.cam=? AND s.start_ms>=?""", (cam_id, cutoff)).fetchone()[0]
     return dict(now_ms=now, start_ms=first, end_ms=end, ahead_ms=max(0, (end or 0) - now),
                 overlap_after_last_gap_ms=overlap_ms, overlap_before_last_gap_ms=before_gap,
-                segments=count, gaps=gaps, recorder_gaps=reported, sample=_sample(row))
+                segments=count, corrected_files=repaired, gaps=gaps, recorder_gaps=reported, sample=_sample(row))
 
 
 # One temporary RTSP reader for the whole panel. A read-only comparison

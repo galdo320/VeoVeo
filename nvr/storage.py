@@ -30,6 +30,11 @@ CREATE TRIGGER IF NOT EXISTS clear_recording_deferral AFTER DELETE ON segments B
     DELETE FROM recording_deferred WHERE id=OLD.id;
 END;
 CREATE TABLE IF NOT EXISTS recording_identity(path TEXT PRIMARY KEY, inode INTEGER, mtime_ns INTEGER);
+CREATE TABLE IF NOT EXISTS recording_clock(
+    segment_id INTEGER PRIMARY KEY, old_start_ms INTEGER NOT NULL, old_dur_ms INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS forget_recording_clock AFTER DELETE ON segments BEGIN
+    DELETE FROM recording_clock WHERE segment_id=OLD.id;
+END;
 CREATE TRIGGER IF NOT EXISTS recording_added AFTER INSERT ON segments BEGIN
     INSERT INTO recording_totals(cam,count,bytes) VALUES(NEW.cam,1,COALESCE(NEW.size,0))
     ON CONFLICT(cam) DO UPDATE SET count=count+1,bytes=bytes+COALESCE(NEW.size,0);
