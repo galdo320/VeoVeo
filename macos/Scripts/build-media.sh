@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build limited, LGPL FFmpeg command-line tools. Must run in a private build tree.
 set -euo pipefail
+scripts="$(cd "$(dirname "$0")" && pwd)"
 sources="$(cd "$1" && pwd)"
 mkdir -p "$2"
 cd "$2"
@@ -12,8 +13,14 @@ jobs="${JOBS:-6}"
 for src in pkgconf-2.5.1 nasm-2.16.03 opus-1.6.1 ffmpeg-8.1.4; do
   ext=xz
   if [[ "$src" == opus-* ]]; then ext=gz; fi
-  if ! test -d "$src"; then tar xf "$sources/$src.tar.$ext"; fi
+  if ! test -d "$src"; then
+    tar xf "$sources/$src.tar.$ext"
+    if [[ "$src" = ffmpeg-* ]]; then
+      (cd "$src" && patch -p1 < "$scripts/ffmpeg-8.1.4-rtsp.patch")
+    fi
+  fi
 done
+grep -q 'drain_rtsp_enabled' ffmpeg-8.1.4/fftools/ffmpeg.c
 for tool in pkgconf-2.5.1 nasm-2.16.03; do
   if test ! -x "$base/host/bin/${tool%%-*}"; then
     (cd "$tool" && ./configure --prefix="$base/host" --disable-shared && make -j"$jobs" && make install)

@@ -2,9 +2,10 @@
 import io
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, call
 
 from nvr import common as C, record, record_health
 
@@ -68,6 +69,33 @@ class ClosedFileTiming(unittest.TestCase):
         self.report(192700, 192700)
         self.assertEqual(self.starts, [0, 72700, 132700])
 
+    def test_delayed_final_flush_does_not_move_the_whole_clip(self):
+        self.report(60000, 60000)
+        w = self.writer
+        w.stalled_tail = (w.pending, w.epoch, self.epoch + 120600)
+        self.report(130800, 130800)
+        self.assertEqual(self.starts, [0, 60000])
+        self.report(190800, 190800)
+        self.assertEqual(self.starts[-1], 130800)
+
+    def test_unrelated_or_stale_tail_cannot_adjust_the_clock(self):
+        w = self.writer
+        for path, epoch, progress, reported in (
+                (w.pending.with_name('other.part'), w.epoch, 60000, 70000),
+                (w.pending, w.epoch - 20, 60000, 70000),
+                (w.pending, w.epoch, 56000, 70000),
+                (w.pending, w.epoch, 64000, 70000),
+                (w.pending, w.epoch, 60000, 90000),
+                (w.pending, w.epoch, -1, 70000)):
+            w.stalled_tail = path, epoch, self.epoch + progress
+            self.assertFalse(w._tail_clock_matches(self.epoch + 60000, self.epoch + reported))
+
+    def test_matching_input_cannot_excuse_an_end_in_the_future(self):
+        w = self.writer
+        w.stalled_tail = w.pending, w.epoch, self.epoch + 60000
+        self.report(52000, 52000)
+        self.assertEqual(self.starts, [-8000])
+
     def test_unrelated_or_unavailable_mtime_cannot_override_drift(self):
         self.report(60000, 60000)
         self.report(132700, 108000)
@@ -76,7 +104,89 @@ class ClosedFileTiming(unittest.TestCase):
         self.assertEqual(self.starts, [0, 72700, 146000])
 
 
+class WriterShutdown(unittest.TestCase):
+    def child(self, waits):
+        child = Mock()
+        child.poll.return_value = None
+        child.wait.side_effect = waits
+        return child
+
+    def test_normal_exit_keeps_one_termination_and_full_grace(self):
+        child = self.child([0])
+        record.end_process(child)
+        child.terminate.assert_called_once_with()
+        child.wait.assert_called_once_with(timeout=4)
+        child.kill.assert_not_called()
+
+    def test_finished_writer_is_not_signaled(self):
+        child = self.child([])
+        child.poll.return_value = 0
+        record.end_process(child, stalled_input=True)
+        child.terminate.assert_not_called()
+        child.kill.assert_not_called()
+
+    def test_delayed_but_responsive_input_needs_only_one_request(self):
+        child = self.child([255])
+        record.end_process(child, stalled_input=True)
+        child.terminate.assert_called_once_with()
+        child.wait.assert_called_once_with(timeout=.5)
+        child.kill.assert_not_called()
+
+    def test_writer_exiting_at_boundary_is_not_signaled_twice(self):
+        child = self.child([subprocess.TimeoutExpired('ffmpeg', .5)])
+        child.poll.side_effect = [None, 0]
+        record.end_process(child, stalled_input=True)
+        child.terminate.assert_called_once_with()
+        child.kill.assert_not_called()
+
+    def test_blocked_read_can_exit_without_a_forced_kill(self):
+        child = self.child([subprocess.TimeoutExpired('ffmpeg', .5), 255])
+        record.end_process(child, stalled_input=True)
+        self.assertEqual(child.terminate.call_count, 2)
+        self.assertEqual(child.wait.call_args_list, [call(timeout=.5), call(timeout=3.5)])
+        child.kill.assert_not_called()
+
+    def test_unresponsive_input_keeps_the_original_bound_and_is_reaped(self):
+        for stalled in (True, False):
+            durations = [.5, 3.5] if stalled else [4]
+            child = self.child([subprocess.TimeoutExpired('ffmpeg', t) for t in durations] + [-9])
+            record.end_process(child, stalled_input=stalled)
+            self.assertEqual(child.terminate.call_count, len(durations))
+            child.kill.assert_called_once_with()
+            self.assertEqual(child.wait.call_args_list, [call(timeout=t) for t in durations] + [call()])
+
+
 class WriterRecovery(unittest.TestCase):
+    def test_only_established_monitored_stalls_expedite_shutdown(self):
+        stall = 'Camera timestamps or video frames stopped advancing'
+        for verified, monitor, reason, quitting, expected in (
+                (True, True, stall, False, True),
+                (False, True, stall, False, False),
+                (True, False, stall, False, False),
+                (True, True, 'Video connection ended', False, False),
+                (True, True, 'Recording file stopped advancing', False, False),
+                (True, True, stall, True, False)):
+            w = record.Recorder(self.camera)
+            w.cam = lambda: self.camera
+            w.flush_gap = Mock()
+            w.build_cmd = Mock(return_value=[])
+            proc = Mock(stdout=io.BytesIO(), stderr=io.BytesIO(), returncode=255)
+
+            def watch(*args):
+                w.verified = verified
+                w.stats['rtp_monitor'] = monitor
+                if quitting:
+                    w.service_stop.set()
+                return reason
+
+            w.watchdog = watch
+            w.stop_flag.wait = lambda delay: w.stop_flag.set()
+            with patch.object(record.LiveTap, 'open', return_value=None), \
+                 patch.object(record, 'clear_playlist'), patch.object(C, 'spawn', return_value=proc), \
+                 patch.object(C, 'log'), patch.object(record, 'end_process') as end:
+                w.supervise()
+            self.assertEqual(end.call_args_list, [call(proc, stalled_input=True) if expected else call(proc)])
+
     def test_input_rtp_gaps_are_diagnostic_only(self):
         w = self.writer
         w.progress('RTP: missed 15 packets')
@@ -148,6 +258,30 @@ class WriterRecovery(unittest.TestCase):
         self.assertEqual(self.writer.last_progress, 100)
         self.assertEqual(self.writer.stats['last_frame_ms'], 0)
         self.assertEqual(self.writer.epoch, 0)
+
+    def test_only_regular_verified_camera_progress_shortens_silence_limit(self):
+        w = self.writer
+        w.verified = False
+        w.stats['rtp_monitor'] = True
+        w.last_frames = w.frames = 0
+        w.last_pts = -1
+        w.epoch = w.last_progress = self.now
+        for i in range(1,7):
+            self.now += 1
+            w.progress(f'frame={i*20}')
+            w.progress(f'out_time_us={i*1000000}')
+        self.assertEqual(w.silence_limit(), 15)
+        w.verified = True
+        self.assertEqual(w.silence_limit(), 7.2)
+        w.stats['rtp_monitor'] = False
+        self.assertEqual(w.silence_limit(), 10)
+        w.stats['rtp_monitor'] = True
+        self.now += 5
+        w.progress('frame=121')
+        w.progress('out_time_us=11000000')
+        self.assertEqual(w.silence_limit(), 10)
+        self.assertEqual(w.last_progress, self.now)
+        self.assertGreater(w.stats['last_frame_ms'], 0)
 
     def test_one_frame_and_continued_audio_still_time_out(self):
         reason = self.run_reports([f'frame=1\nout_time_us={i*1000000}\n'.encode() for i in range(20)])

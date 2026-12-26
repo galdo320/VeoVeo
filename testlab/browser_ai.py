@@ -28,7 +28,7 @@ def main():
         now = int(time()*1000)
         me = dict(user='fixture', admin=True)
         cam = dict(id='cam', name='Camera', status='offline', recording=False, live={}, motion=dict(zones=[]))
-        state = dict(now=now, version='0.9.11', cameras=[cam], health=dict(ok=True, system={}),
+        state = dict(now=now, version='0.9.12', cameras=[cam], health=dict(ok=True, system={}),
                      storage=dict(available=False), settings=dict(timezone='UTC'))
         data = dict(caption_regions=list(REGIONS),caption_locale="",caption_effective="es-PR",enabled=False, faces=False, gemma=False, local=True, status='off', people=[],
                     analyzed=0, last_ms=0, vision_status='missing', gemma_status='missing')

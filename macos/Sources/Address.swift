@@ -5,7 +5,7 @@ func vv(_ es: String,_ en: String) -> String {
     Locale.preferredLanguages.first?.hasPrefix("es") == true ? es : en
 }
 func recorderAddress(_ entered: String, requireTLS: Bool = false) -> URL? {
-    let text=entered.trimmingCharacters(in:.whitespacesAndNewlines)
+    let text=requireTLS ? entered.trimmingCharacters(in:.whitespacesAndNewlines) : LocalRecorder.expand(entered)
     guard !text.isEmpty, !text.contains("\\"),
           text.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
           var c=URLComponents(string:text.contains("://") ? text : "https://"+text),

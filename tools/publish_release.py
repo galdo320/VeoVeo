@@ -16,6 +16,7 @@ if not __package__:
 
 from nvr.ai_assets import _RUNNER as GEMMA_RUNTIME
 from nvr.release_feed import asset_names
+from nvr.writer_assets import PINS as WRITER_PINS, asset as writer_name, expand as verify_writer
 from tools import release, synology_spk
 from tools.privacy_archives import MAX_CONTAINER
 from tools.privacy_git import check_history
@@ -48,6 +49,8 @@ def inventory():
         files.append(f'VeoVeo-{platform}-{version}.zip')
     for component in ('TSVerify', 'Tailscale', 'GemmaRuntime'):
         files.extend([f'VeoVeo-{component}-{version}-linux-amd64.gz', f'VeoVeo-{component}-Notices.txt'])
+    files.append('VeoVeo-Writer-Notices.txt')
+    files.extend(writer_name(arch) for arch in WRITER_PINS)
     return sorted(files), app, spk, pem
 
 
@@ -91,6 +94,14 @@ def _integrity(stage, hashes, app, spk, pem):
     runtime = f'VeoVeo-GemmaRuntime-{release.VERSION}-linux-amd64.gz'
     if hashes.get(runtime) != GEMMA_RUNTIME[2] or (stage/runtime).stat().st_size != GEMMA_RUNTIME[1]:
         raise Blocked('Gemma runtime does not match the verified downloader.')
+    for arch, (size, digest, _, _) in WRITER_PINS.items():
+        name = writer_name(arch)
+        if hashes.get(name) != digest or (stage/name).stat().st_size != size:
+            raise Blocked('RTSP writer does not match the verified downloader.')
+        try:
+            verify_writer((stage/name).read_bytes(), arch)
+        except (OSError, ValueError, EOFError):
+            raise Blocked('Unexpected RTSP writer contents.') from None
     for payload in (app, spk):
         if (stage / (payload + '.sig')).stat().st_size != 384:
             raise Blocked('Invalid signature size.')

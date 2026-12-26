@@ -76,7 +76,7 @@ _FORBIDDEN = re.compile(
 # Known network constants, never whole subnets.
 _EXAMPLES = {b'10.0.0.0', b'172.16.0.0', b'192.168.0.0', b'100.64.0.0', b'100.100.100.100'}
 _MEDIA = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.icns', '.woff2', '.pdf', '.tiff'}
-_SOURCE = {'.css', '.html', '.js', '.py', '.txt', '.go', '.mod', '.sum', '.sh', '.cmd', '.command',
+_SOURCE = {'.css', '.html', '.js', '.py', '.txt', '.go', '.mod', '.sum', '.sh', '.cmd', '.command', '.patch',
            '.md', '.yml', '.yaml', '.json', '.webmanifest', '.svg', '.toml', '.rs', '.ps1', '.swift', '.c'}
 _SPECIAL = {'Dockerfile', '.gitignore', '.gitattributes', '.dockerignore', 'pre-commit', 'pre-push', 'LICENSE'}
 _MAX_TEXT = 16 << 20

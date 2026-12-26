@@ -52,7 +52,7 @@ Spanish for Puerto Rico uses *carro*, Spain uses *coche*, and Argentina uses *au
 
 YOLOX-Nano supplies the labels. Gemma receives a cropped image for a short description. People take priority, followed by animals and moving vehicles. For vehicles Gemma is asked for type and color. A text check rejects common references to parked vehicles and vehicle mentions when the subject is a person or animal. A rejected description leaves the event labels intact. A caption may suggest a delivery. It cannot confirm that a package arrived or establish someone's occupation or intentions. It may miss details or invent them. Labels can appear before the caption.
 
-## Manage model storage in 0.9.11
+## Manage model storage in 0.9.12
 
 Open **Settings → Local AI** on the recorder or its trusted local network. **On disk** shows actual sizes. Downloading E4B keeps E2B available. Together they need about 10.05 GB for the weights and vision projectors. To reclaim space, activate the model you want to keep or turn descriptions off. Pick the unused model, click **Delete** and confirm **Delete model**. Removal is unavailable during downloads. This keeps recordings, the shared runtime, other models, detection tools and saved descriptions.
 
@@ -106,6 +106,6 @@ Gemma processes one event at a time, with at most four waiting. Queued images ex
 The recorder downloads only requested components and verifies their sizes and SHA-256 digests. Inference runs locally. The download requests contain no camera frames, names or face templates. Download services receive ordinary network requests, including the source IP address.
 
 - **Vision** uses [YOLOX-Nano, YuNet and SFace](../nvr/ai_vision.py) from GitHub. The Mac app includes OpenCV. Linux recorders also download [OpenCV 4.13.0.92](../nvr/ai_assets.py) from Python's package hosting service. The face models ship with the vision download. Using them requires turning on face matching.
-- **Descriptions** use [Gemma 4 E2B or E4B with the matching vision projector](../nvr/ai_gemma.py) from Hugging Face. The Mac app includes llama.cpp b9430. The Linux x86-64 recorder downloads the [runtime for 0.9.11](https://github.com/galdo320/VeoVeo/releases/download/v0.9.11/VeoVeo-GemmaRuntime-0.9.11-linux-amd64.gz) from GitHub. [Runtime notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.11/VeoVeo-GemmaRuntime-Notices.txt) list the upstream software.
+- **Descriptions** use [Gemma 4 E2B or E4B with the matching vision projector](../nvr/ai_gemma.py) from Hugging Face. The Mac app includes llama.cpp b9430. The Linux x86-64 recorder downloads the [runtime for 0.9.12](https://github.com/galdo320/VeoVeo/releases/download/v0.9.12/VeoVeo-GemmaRuntime-0.9.12-linux-amd64.gz) from GitHub. [Runtime notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.12/VeoVeo-GemmaRuntime-Notices.txt) list the upstream software.
 
 The recorder keeps the models and encrypted face registry in its configuration volume under `local-ai`. The event database stores labels, match IDs and descriptions. Deleting an event removes its analysis from the live database. See [application updates and rollback](UPDATES.md#optional-local-ai-components) for what happens to this data when versions change.

@@ -30,6 +30,10 @@ class ReleaseGate(unittest.TestCase):
         self.execute.side_effect = self.simulate
         self.runtime = next(name for name in self.names if 'GemmaRuntime-' in name and name.endswith('.gz'))
         self.replace('GEMMA_RUNTIME', ('',len(self.runtime),sha256(self.runtime.encode()).hexdigest()))
+        self.replace('WRITER_PINS', {
+            arch: (len(name), sha256(name.encode()).hexdigest(), 0, '')
+            for arch in release.WRITER_PINS for name in [release.writer_name(arch)]})
+        self.verify_writer = self.replace('verify_writer')
         self.replace('PIN', sha256(self.pem.encode()).hexdigest())
         self.head = self.target = b'c' * 40
         self.oid = self.remote = b'd' * 40
@@ -87,7 +91,8 @@ class ReleaseGate(unittest.TestCase):
         release.review(self.assets, self.notes)
         self.history.assert_called_once_with('HEAD')
         self.assertEqual(self.github, [])
-        self.assertEqual(len(self.names), 22)
+        self.assertEqual(len(self.names), 25)
+        self.assertEqual(self.verify_writer.call_count, 2)
         for kind in ('universal', 'media-sources'):
             self.assertIn(f'VeoVeo-{release.release.VERSION}-macOS-{kind}.zip', self.names)
         self.assertEqual(self.verifications, [self.app, self.spk])
@@ -115,6 +120,19 @@ class ReleaseGate(unittest.TestCase):
         self.update_checksums()
         with self.assertRaisesRegex(release.Blocked,'Gemma'):
             release.review(self.assets,self.notes)
+
+    def test_mismatched_camera_writer_even_with_consistent_checksums(self):
+        for arch in release.WRITER_PINS:
+            name = release.writer_name(arch)
+            (self.assets/name).write_bytes(b'X'*len(name))
+            self.update_checksums()
+            with self.assertRaisesRegex(release.Blocked,'writer'):
+                release.review(self.assets, self.notes)
+            (self.assets/name).write_bytes(name.encode())
+        self.update_checksums()
+        self.verify_writer.side_effect = ValueError()
+        with self.assertRaisesRegex(release.Blocked,'writer'):
+            release.review(self.assets, self.notes)
 
     def test_extra_missing_and_linked_inputs(self):
         extra = self.assets / '.extra'

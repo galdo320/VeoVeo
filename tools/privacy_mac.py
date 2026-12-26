@@ -59,6 +59,7 @@ def _bundle(entries):
         if key == 'Info.plist':
             info = plistlib.loads(data)
             require(info.get('CFBundleShortVersionString') == release.VERSION and
+                    info.get('CFBundleVersion') == release.mac_build() and
                     info.get('CFBundleIdentifier') == 'com.veoveo.recorder.mac' and
                     info.get('CFBundleExecutable') == 'VeoVeo', 'unexpected Mac package identity')
         review_payload(key, data, manifests, terms)
@@ -69,7 +70,8 @@ def _bundle(entries):
 def _sources(entries):
     deps = json.loads((HERE/'dependencies.json').read_bytes())
     expected = {'Media/downloads/'+name:deps[name][1] for name in MEDIA}
-    for name, source in [('build-media.sh', 'build-media.sh'), ('README.md', 'MEDIA.md')]:
+    for name, source in [('build-media.sh', 'build-media.sh'), ('README.md', 'MEDIA.md'),
+                         ('ffmpeg-8.1.4-rtsp.patch', 'ffmpeg-8.1.4-rtsp.patch')]:
         body = (HERE/source).read_bytes()
         guard.inspect_source('macos/Scripts/'+source, body)
         expected['Media/'+name] = sha256(body).hexdigest()

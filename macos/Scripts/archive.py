@@ -41,6 +41,7 @@ def add(z, filename, path):
 
 def media_sources(path, depot):
     members = {"build-media.sh": HERE / "build-media.sh", "README.md": HERE / "MEDIA.md"}
+    members["ffmpeg-8.1.4-rtsp.patch"] = HERE / "ffmpeg-8.1.4-rtsp.patch"
     for name in MEDIA:
         src = depot / name
         require(src.is_file() and not src.is_symlink() and digest(src) == DEPS[name][1],

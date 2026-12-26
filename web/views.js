@@ -4,6 +4,7 @@ const cameraSelect = (id,value,all=true) => `<select id="${id}" aria-label="${pa
   ...(all?[['all',t('All cameras','Todas las cámaras')]]:[]),...layoutCameras().map(c=>[c.id,camName(c)])
 ],value)}</select>`;
 function welcome() {
+  if(state?.viewer)return `<div class="welcome card">${icon('cctv',39)}<h2>${t('No cameras available','No hay cámaras disponibles')}</h2></div>`;
   return `<div class="welcome card"><span class="welcomeLens">${icon('cctv',39)}</span>
     <h2>${t('Connect your first camera','Conecta tu primera cámara')}</h2>
     <p>${t('Discover cameras on your local network or connect a stream with its RTSP URL.','Busca cámaras en la red local o conecta un flujo con su enlace RTSP.')}</p>
@@ -28,7 +29,7 @@ function eventRow(ev,archive=false) {
           <span class="when"><small>${timeOf(ev.start_ms,true)}</small></span>
         </span>
       </button>
-      ${btn('lock:'+ev.id,action,locked?'lock':'lock-open','icon eventLock'+(locked?' blue':''),'',17)}
+      ${state?.viewer?'':btn('lock:'+ev.id,action,locked?'lock':'lock-open','icon eventLock'+(locked?' blue':''),'',17)}
     </div>`;
   }
   return `<div class="event ${ev.kind}">
@@ -253,9 +254,9 @@ function eventDetail(ev) {
     ${demo?'':evidence}
     <div class="hint" id="clipHint">${demo?t('Sample image · Simulated event','Imagen de muestra · Evento simulado'):t('Opening video…','Abriendo video…')}</div>
     ${demo?'':'<div id="aiDetail">'+aiEventDetail(ev)+'</div>'}
-    <div class="hint">${locked?t('Protected until ','Protegido hasta ')+expiry:t('Protect available footage against automatic cleanup for 60 days.','Protege el video disponible de la limpieza automática por 60 días.')}</div>
+    ${state?.viewer?'':`<div class="hint">${locked?t('Protected until ','Protegido hasta ')+expiry:t('Protect available footage against automatic cleanup for 60 days.','Protege el video disponible de la limpieza automática por 60 días.')}</div>`}
     <div class="actions">
-      ${pill('hold',locked?t('Unlock','Desbloquear'):t('Protect 60 days','Proteger 60 días'),locked?'lock-open':'lock')}
+      ${state?.viewer?'':pill('hold',locked?t('Unlock','Desbloquear'):t('Protect 60 days','Proteger 60 días'),locked?'lock-open':'lock')}
       ${demo?btn('snapshot:'+c.id,t('Save snapshot','Guardar captura'),'camera','btn square'):`<a class="btn eventDownload" hidden download>${icon('download',16)}${t('Save MP4','Guardar MP4')}</a>`}
       ${pill('jump',t('See all at this time','Ver todas a esta hora'),'history','btn primary')}
     </div>`,true);
@@ -275,6 +276,12 @@ function renderHealth() {
   const el=$('#health');
   if(!el)return;
   const {system,ok}=state.health, s=state.storage;
+  if(state.viewer){
+    el.innerHTML=`<div class="system linkedInfo"><strong>${icon('monitor',18)} ${t('Linked screen','Pantalla vinculada')}</strong>
+      <p>${t('Live view, activity and recordings','En vivo, actividad y grabaciones')}</p>
+      ${pill('settings',t('Settings','Ajustes'),'settings')}</div>`;
+    return;
+  }
   const ratio=s.total?100*(s.total-s.free)/s.total:0;
   const stat=(label,value)=>{
     const percent=value==null?null:Math.min(100,Math.max(0,Math.round(value)));

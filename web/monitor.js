@@ -385,6 +385,8 @@ function drawDiagnostics(panel) {
     ${adviceMarkup(cameraAdvice(c,active,failure,audioTrack))}
     <div class="diagCols"><section><h3>${t('Recorder','Grabador')}</h3>
     ${row(t('Configured stream','Flujo configurado'),describeStream(c.streams?.main||c))}
+    ${health.rtp_monitor&&typeof health.drain_writer==='boolean'?row(t('Recording mode','Modo de grabación'),
+      health.drain_writer?t('Extra protection on disconnect','Protección adicional al desconectarse'):t('Standard','Estándar')):''}
     ${health.arrival_clock?row(t('Recording clock','Reloj de grabación'),t('Recorder · packet arrival','Grabador · llegada de paquetes')):''}
     ${health.rtp_monitor?row(t('Missing input RTP packets · total','Paquetes RTP faltantes en la entrada · total'),health.rtp_missing??0):''}
     ${health.rtp_monitor&&health.rtp_last_missing_ms?row(t('Last input RTP gap','Último salto RTP en la entrada'),

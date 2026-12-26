@@ -1,6 +1,6 @@
-# VeoVeo 0.9.11 para Mac
+# VeoVeo 0.9.12 para Mac
 
-**Abre `VeoVeo.app`.** Si recibiste el archivo `VeoVeo-0.9.11-macOS-universal.zip`, haz doble clic para descomprimirlo y mueve la app a **Aplicaciones**. La misma app sirve para Mac Intel y Apple silicon. Incluye el grabador, el reproductor y el motor de IA. Puedes usar las cámaras sin descargar modelos, instalar Docker ni abrir Terminal.
+**Abre `VeoVeo.app`.** Si recibiste el archivo `VeoVeo-0.9.12-macOS-universal.zip`, haz doble clic para descomprimirlo y mueve la app a **Aplicaciones**. La misma app sirve para Mac Intel y Apple silicon. Incluye el grabador, el reproductor y el motor de IA. Puedes usar las cámaras sin descargar modelos, instalar Docker ni abrir Terminal.
 
 Esta versión de prueba tiene una firma local. Aún no tiene firma de distribución Developer ID ni notarización de Apple. Si macOS bloquea la copia en otra Mac, conserva las protecciones de seguridad y espera una versión notarizada. El ZIP de fuentes multimedia es solo para desarrollo.
 
@@ -31,7 +31,9 @@ La prueba es breve. Antes de depender de esta Mac para grabar día y noche, veri
 
 ### Quiero ver las cámaras de un Synology u otro grabador
 
-Elige **Otro grabador**. Escribe la dirección completa de VeoVeo que usas en Safari. Inicia sesión con la cuenta de VeoVeo de ese equipo. Usa HTTPS fuera de tu red. Las direcciones HTTP se admiten solo para equipos locales o de la red privada.
+1. Elige **Otro grabador** y permite el acceso a la red local. Selecciona el equipo que reconoces y pulsa **Conectar**. Si no aparece, escribe la IP del NAS o la dirección completa. Usa HTTP solo en una red de confianza. Fuera de casa, usa la dirección HTTPS del grabador.
+2. Para ver las cámaras sin escribir la contraseña en la Mac, elige **Entrar con otro dispositivo**. Escanea el código con el teléfono. También puedes abrir **Ajustes → Vincular un dispositivo** en el equipo donde ya iniciaste sesión y escribir los ocho dígitos.
+3. Compara el código en ambas pantallas antes de elegir **Permitir acceso**. La pantalla puede ver, escuchar y guardar grabaciones durante 30 días. En **Ajustes → Vincular un dispositivo → Quitar** puedes retirarle el acceso. Para administrar el grabador, usa tu cuenta en lugar del código.
 
 El grabador original sigue guardando los videos. La app muestra su panel y sus funciones. Abrir el panel desde la Mac no cambia la versión del NAS ni copia su cuenta, cámaras, grabaciones o modelos.
 

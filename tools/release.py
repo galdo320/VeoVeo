@@ -20,6 +20,13 @@ from tools.privacy_guard import check_assets
 VERSION = api_version((ROOT / 'nvr/api.py').read_bytes())
 
 
+def mac_build():
+    major, minor, patch = map(int, VERSION.split('.'))
+    if not (0 <= minor < 100 and 0 <= patch < 100):
+        raise ValueError('Check Mac build number before publishing')
+    return str(major * 10000 + minor * 100 + patch)
+
+
 @contextmanager
 def _checked_output(name):
     """Only promote the exact bytes that passed inspection."""

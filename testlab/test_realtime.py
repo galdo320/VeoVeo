@@ -112,14 +112,14 @@ class RealtimeTests(unittest.TestCase):
             preview = rt.Source(row, 'lab', ['-i', 'index.m3u8']).command
             self.db.execute('UPDATE cameras SET audio=0')
             silent = rt.Source(self.db.execute('SELECT * FROM cameras').fetchone(), 'lab').command
-        for cmd in (normal, preview):
-            self.assertNotIn('setts', cmd[cmd.index('-bsf:v')+1])
-            self.assertNotIn('-af', cmd)
-        for cmd in (live, silent):
+        self.assertNotIn('setts', preview[preview.index('-bsf:v')+1])
+        self.assertNotIn('-af', preview)
+        for cmd in (normal, live, silent):
             self.assertIn('setts', cmd[cmd.index('-bsf:v')+1])
             self.assertEqual(cmd[cmd.index('-c:v')+1], 'copy')
             self.assertNotIn('-re', cmd)
         self.assertIn('libopus', live)
+        self.assertIn('-af', normal)
         self.assertIn('-af', live)
         self.assertIn('-an', silent)
         self.assertNotIn('-af', silent)

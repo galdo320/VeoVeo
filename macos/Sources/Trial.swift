@@ -89,7 +89,14 @@ extension Panel {
           visible:document.visibilityState,rtc:!!window.RTCPeerConnection,
           tiles:typeof players==='undefined' ? []:players.map(p=>[
             !!p.c?.recording,p.video?.videoHeight,p.video?.readyState,!!p.ready,
-            p.ice?.source==='tap',!!p.audioPackets,p.audioCodec==='Opus',p.video?.__trial,!!p.error])
+            p.ice?.source==='tap',!!p.audioPackets,p.audioCodec==='Opus',p.video?.__trial,!!p.error,
+            p.ice?.source==='recorder',p.ice?.video?.freezeCount,p.recentBufferMs,
+            p.ice?.video?.framesDecoded,p.audioPackets,
+            !!p.video?.paused,!!p.video?.seeking,Math.round(p.video?.currentTime*10),
+            typeof rtcFailures==='undefined' ? null : [
+              'Video stalled','Audio stalled','Video ended','WebRTC connection failed',
+              'WebRTC session ended','WebRTC disconnected','Audio ended','First frame timeout'
+            ].indexOf(rtcFailures.get(p.c.id)?.reason)])
         }))()
         """#
         if let info=try? await web.evaluateJavaScript(probe) as? String {
@@ -151,7 +158,7 @@ extension Panel {
             try? await Task.sleep(nanoseconds:400_000_000)
             guard !Task.isCancelled, dvr.trial, web === view, web.url==dvr.localURL else { return }
             if Recorder.automatedTrial && ProcessInfo.processInfo.systemUptime >= diagnosticAt {
-                diagnosticAt = ProcessInfo.processInfo.systemUptime + 6
+                diagnosticAt = ProcessInfo.processInfo.systemUptime + 2
                 await trialProgress(web)
             }
             guard let s=await stats(web), s.ready, s.recording, playing==s.past, playing || s.live else {

@@ -15,12 +15,13 @@ import socket
 import stat
 import struct
 import sys
+import threading
 import time
 import uuid
 import xml.etree.ElementTree as ET
 from urllib.parse import unquote, urlsplit
 
-from . import camera_mdns, native
+from . import bonjour, camera_mdns, native
 
 
 _GROUP = ('239.255.255.250', 3702)
@@ -46,7 +47,7 @@ def _private(address):
 
 
 def _interfaces():
-    """Get active multicast LAN links only when a user opens Discovery."""
+    """Active multicast LAN links for an explicit camera scan or listener lease."""
     if native.BUNDLED:
         import veoveo_native
         links = (ipaddress.IPv4Interface(value) for value in veoveo_native.lan_addresses())
@@ -258,12 +259,31 @@ def discover():
 class _Responder:
     """Serialize requests and reuse results briefly when multiple clients open the dialog."""
     def __init__(self):
+        self.publisher = bonjour.Publisher()
         self.valid_until = 0
         self.reply = b''
 
     def handle(self, client):
         client.settimeout(1)
-        if client.recv(1) != b'D':
+        kind = client.recv(1)
+        if kind == b'A':
+            # A stream socket may split even a six-byte lease. Bound the
+            # whole read so that camera discovery can't be held up.
+            deadline = time.monotonic() + 1
+            data = b''
+            while len(data) < 6:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                client.settimeout(remaining)
+                chunk = client.recv(6 - len(data))
+                if not chunk:
+                    return
+                data += chunk
+            self.publisher.renew(data)
+            client.sendall(b'1')
+            return
+        if kind != b'D':
             return
         if self.valid_until <= time.monotonic():
             try:
@@ -289,6 +309,7 @@ def main():
         listener.listen(4)
         from . import update_client
         update_client.ready()
+        threading.Thread(target=responder.publisher.run, name='lan-announcer', daemon=True).start()
         print('VeoVeo DNS-SD + ONVIF camera helper ready', flush=True)
         while True:
             client, _ = listener.accept()

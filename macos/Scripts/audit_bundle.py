@@ -131,6 +131,7 @@ def audit(app, review=False):
     content = app/'Contents'
     info = plistlib.loads((content/'Info.plist').read_bytes())
     require(info['CFBundleShortVersionString'] == release.VERSION and
+            info['CFBundleVersion'] == release.mac_build() and
             info['CFBundleIdentifier'] == 'com.veoveo.recorder.mac' and
             info['LSMinimumSystemVersion'] == '12.0', 'version or identity mismatch')
     require({p.name for p in (content/'MacOS').iterdir()} == EXECUTABLES, 'unexpected tool')

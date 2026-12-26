@@ -63,6 +63,9 @@ CREATE TABLE IF NOT EXISTS users (name TEXT PRIMARY KEY, hash BLOB, salt BLOB, c
 CREATE TABLE IF NOT EXISTS log (
   id INTEGER PRIMARY KEY, ts_ms INT, source TEXT, message TEXT, detail TEXT, level TEXT);
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user TEXT, expires_ms INT);
+CREATE TABLE IF NOT EXISTS viewer_links (
+  id TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL, origin TEXT NOT NULL,
+  kind TEXT NOT NULL, created_ms INT NOT NULL, expires_ms INT NOT NULL, family TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS worker_state (
   cam TEXT, role TEXT, state TEXT, since_ms INT, detail TEXT, PRIMARY KEY (cam, role));
 """

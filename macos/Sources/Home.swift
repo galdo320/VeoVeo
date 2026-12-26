@@ -19,6 +19,7 @@ struct Home: View {
     let visit: (URL)->Void
     @State private var existing = false
     @State private var address = ""
+    @StateObject private var finder = RecorderFinder()
     @State private var error = ""
     @State private var disclosure = false
     @AppStorage("lastRecorder") private var previous = ""
@@ -50,8 +51,34 @@ struct Home: View {
             }.pickerStyle(.segmented).controlSize(.large).labelsHidden().disabled(disabled)
             if existing {
                 Text(vv("Conecta tu grabador","Connect your recorder")).font(.title2.weight(.semibold))
-                Text(vv("Usa la dirección que abres en Safari para ver tus cámaras y grabaciones.",
-                        "Use the address you open in Safari to see your cameras and recordings."))
+                HStack {
+                    Text(finder.searching ? vv("Buscando en tu red…","Looking on your network…") :
+                         finder.addresses.isEmpty ? vv("No encontramos grabadores","No recorders found") :
+                         vv("En tu red","On your network")).font(.headline)
+                    Spacer()
+                    if finder.searching { ProgressView().controlSize(.small) }
+                    else {
+                        Button { finder.start() } label: { Image(systemName:"arrow.clockwise") }
+                            .accessibilityLabel(vv("Buscar otra vez","Search again"))
+                    }
+                }
+                ForEach(finder.addresses,id:\.self) { origin in
+                    Button {
+                        address=origin
+                        error=""
+                    } label: {
+                        HStack {
+                            Image(systemName:"externaldrive.connected.to.line.below").foregroundStyle(tint)
+                            Text(origin.dropFirst(7)).fontWeight(.medium)
+                            Spacer()
+                            Image(systemName:address == origin ? "checkmark.circle.fill" : "circle")
+                        }.padding(8).contentShape(Rectangle())
+                    }.buttonStyle(.bordered)
+                }
+                Text(finder.unavailable ?
+                    vv("Permite el acceso a la red local o escribe la dirección.","Allow local network access or enter the address.") :
+                    vv("Elige el que reconoces o escribe su dirección. Para un NAS en casa basta su IP.",
+                       "Choose a recorder you recognize or enter its address. At home, just its IP works."))
                     .foregroundStyle(secondary).fixedSize(horizontal:false,vertical:true)
                 HStack {
                     Image(systemName:"link").foregroundStyle(tint)
@@ -60,7 +87,7 @@ struct Home: View {
                         .textFieldStyle(.plain).disableAutocorrection(true).onSubmit(enter)
                 }.padding(13).background(.black.opacity(0.35),in:RoundedRectangle(cornerRadius:12))
                     .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(.white.opacity(0.18)))
-                if address.trimmingCharacters(in:.whitespacesAndNewlines).lowercased().hasPrefix("http://") {
+                if recorderAddress(address)?.scheme == "http" {
                     Text(vv("Esta conexión local no está cifrada. Usa HTTPS si está disponible.",
                             "This local connection is unencrypted. Use HTTPS if available."))
                         .font(.callout).foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
@@ -132,8 +159,8 @@ struct Home: View {
                             HStack(alignment:.top,spacing:9) {
                                 Image(systemName:"lock.shield").foregroundStyle(tint)
                                 Text(existing ?
-                                    vv("Inicia sesión con tu cuenta de VeoVeo. Tu contraseña del NAS no hace falta.",
-                                       "Sign in with your VeoVeo account. You won’t need your NAS password.") :
+                                    vv("Vincula esta pantalla con tu teléfono o entra con tu cuenta de VeoVeo.",
+                                       "Link this screen with your phone or use your VeoVeo account.") :
                                     vv("Para seguir grabando, deja la Mac encendida y la tapa abierta. Puedes cerrar la ventana.",
                                        "Keep the Mac on with the lid open to record. You can close the window."))
                                     .font(.callout).foregroundStyle(secondary).fixedSize(horizontal:false,vertical:true)
@@ -147,6 +174,8 @@ struct Home: View {
                 }
             }
         }.onAppear { address=previous }
+        .onChange(of:existing) { if $0 { finder.start() } else { finder.stop() } }
+        .onDisappear { finder.stop() }
         .alert(vv("¿Cómo funciona la prueba?","How does the test work?"),isPresented:$disclosure) {
             Button(vv("Cancelar","Cancel"),role:.cancel) {}
             Button(vv("Probar video y audio","Test video and audio")) { start(true,nil) }

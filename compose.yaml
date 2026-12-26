@@ -30,6 +30,8 @@ services:
       <<: *clock
       VEO_WEBRTC: "1"
       VEO_SETUP_DIR: /setup
+      VEO_ANNOUNCE_IP: "${VEOVEO_BIND:-127.0.0.1}"
+      VEO_ANNOUNCE_PORT: "${VEOVEO_PORT:-8099}"
     ports:
       - "${VEOVEO_BIND:-127.0.0.1}:${VEOVEO_PORT:-8099}:8099/tcp"
       - "${VEO_LAN_IP:-127.0.0.1}:8189:18189/udp"

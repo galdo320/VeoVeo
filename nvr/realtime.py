@@ -117,7 +117,7 @@ def _publish(args, path, audio, *, arrival_clock=False):
                 '-application','lowdelay','-frame_duration','20']
         if arrival_clock:
             # Keep Opus on its sample clock through short AAC arrival bursts.
-            cmd += ['-af', 'aresample=48000:async=1000:min_hard_comp=0.25']
+            cmd += ['-af', 'aresample=48000:async=4800:min_hard_comp=0.18:comp_duration=1']
     else:
         cmd += ['-an']
     return cmd + ['-f','rtsp','-rtsp_transport','tcp','-muxdelay','0.05',
@@ -152,8 +152,7 @@ class Source(threading.Thread):
         self.proc = None
         args = preview or tap
         if args:
-            arrival = bool(tap and record_health.read(self.cid).get('arrival_clock'))
-            self.command = _publish(args, self.path, self.audio, arrival_clock=arrival)
+            self.command = _publish(args, self.path, self.audio, arrival_clock=bool(tap))
         else:
             self.command = _command(row, self.path)
 

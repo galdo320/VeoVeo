@@ -1,0 +1,69 @@
+--- a/fftools/ffmpeg.c
++++ b/fftools/ffmpeg.c
+@@ -320,6 +320,25 @@
+ }
+ 
+ const AVIOInterruptCB int_cb = { decode_interrupt_cb, NULL };
++
++/* A VeoVeo writer with one RTSP input can finish its pending output
++ * packets even when the camera keeps an idle TCP connection open.
++ * Only the input reacts early. SIGTERM repeated still interrupts all I/O.
++ * The parent keeps a bounded grace period and a hard shutdown limit. */
++static atomic_int drain_rtsp_enabled = 0;
++
++static int drain_requested(void)
++{
++    return received_sigterm == SIGTERM && received_nb_signals == 1 &&
++           atomic_load(&drain_rtsp_enabled);
++}
++
++static int interrupt_rtsp_input(void *ctx)
++{
++    return drain_requested() || decode_interrupt_cb(ctx);
++}
++
++const AVIOInterruptCB drain_rtsp_cb = { interrupt_rtsp_input, NULL };
+ 
+ static void ffmpeg_cleanup(int ret)
+ {
+@@ -903,6 +922,9 @@
+ 
+     atomic_store(&transcode_init_done, 1);
+ 
++    if (!stdin_interaction && nb_input_files == 1 &&
++        input_files[0]->ctx->interrupt_callback.callback == interrupt_rtsp_input)
++        atomic_store(&drain_rtsp_enabled, 1);
+     ret = sch_start(sch);
+     if (ret < 0)
+         return ret;
+@@ -916,7 +938,7 @@
+     while (!sch_wait(sch, stats_period, &transcode_ts)) {
+         int64_t cur_time= av_gettime_relative();
+ 
+-        if (received_nb_signals)
++        if (received_nb_signals && !drain_requested())
+             break;
+ 
+         /* if 'q' pressed, exits */
+--- a/fftools/ffmpeg.h
++++ b/fftools/ffmpeg.h
+@@ -789,6 +789,7 @@
+ extern int auto_conversion_filters;
+ 
+ extern const AVIOInterruptCB int_cb;
++extern const AVIOInterruptCB drain_rtsp_cb;
+ 
+ extern const OptionDef options[];
+ extern HWDevice *filter_hw_device;
+--- a/fftools/ffmpeg_demux.c
++++ b/fftools/ffmpeg_demux.c
+@@ -2022,6 +2022,9 @@
+     if (o->bitexact)
+         ic->flags |= AVFMT_FLAG_BITEXACT;
+     ic->interrupt_callback = int_cb;
++    if (!o->loop && (!strncmp(filename, "rtsp://", 7) || !strncmp(filename, "rtsps://", 8)) &&
++        getenv("VEOVEO_RTSP_DRAIN") && !strcmp(getenv("VEOVEO_RTSP_DRAIN"), "1"))
++        ic->interrupt_callback = drain_rtsp_cb;
+ 
+     if (!av_dict_get(o->g->format_opts, "scan_all_pmts", NULL, AV_DICT_MATCH_CASE)) {
+         av_dict_set(&o->g->format_opts, "scan_all_pmts", "1", AV_DICT_DONT_OVERWRITE);

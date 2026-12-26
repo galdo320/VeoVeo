@@ -8,6 +8,9 @@ function settings() {
     </div>
     <label>${t('Language','Idioma')}<select id="lang">${optionsHtml([['en','English'],['es','Español']],lang)}</select></label>
     ${demo?timeFormatPicker():transportSetting()}
+    ${state?.viewer?`<p>${t('Linked for viewing only. Sign out to remove access on this screen.',
+      'Esta pantalla solo puede ver las cámaras y las grabaciones. Cierra sesión para quitarle el acceso.')}</p>
+      ${pill('logout',t('Sign out','Cerrar sesión'),'log-out')}`:`
     <label class="row spread">${t('Show exclusion zones','Mostrar zonas de exclusión')}<input type="checkbox" id="zones" ${ui.zones?'checked':''}></label>
     ${demo?`<label class="row spread">${t('Show sample detections','Mostrar detecciones de ejemplo')}<input type="checkbox" id="boxes" ${ui.boxes?'checked':''}></label>
     <p>${t('Demo images, detections, times and system data are simulated. Language and appearance stay on this device. Demo data resets on reload.','Las imágenes, detecciones, horas y datos del sistema de la demo son simulados. El idioma y el aspecto se guardan en este dispositivo. Los datos de muestra se reinician al recargar.')}</p>
@@ -20,9 +23,9 @@ function settings() {
     ${canSaveRecovery()?pill('recoveryFile',t('Download recovery file','Descargar archivo de recuperación'),'download'):''}
     ${state.mac_recorder?'':pill('updates',t('Updates','Actualizaciones'),'refresh-cw')}
     ${pill('logs',t('System log','Registro del sistema'),'activity')}${pill('logout',t('Sign out','Cerrar sesión'),'log-out')}`}
-    </div>`);
-  if(!demo)loadAccountButton($('#accountSlot'));
-  else $('#appSettings [name=time_format]').onchange=e=>{
+    `}</div>`);
+  if(!demo&&!state?.viewer)loadAccountButton($('#accountSlot'));
+  if(demo)$('#appSettings [name=time_format]').onchange=e=>{
     state.settings.time_format=e.target.value;
     if($('#timeline')){
       paintTracks();
@@ -69,6 +72,8 @@ async function dispatch(el) {
     case 'nav':return navigate(id);
     case 'recordings':return navigate('recordings');
     case 'close':return modal.close();
+    case 'linkHere':if(!authenticated&&!demo)return linkHere();return;
+    case 'devices':if(authenticated&&!demo&&!state.viewer)return linkedDevices();return;
     case 'language':return dropdown(el,[['lang:en','English','',lang==='en'],['lang:es','Español','',lang==='es']]);
     case 'lang':return changeLanguage(id);
     case 'sidebar':{
@@ -141,7 +146,12 @@ async function dispatch(el) {
       if(ui.sound!==id)ui.sound='';
       if(ui.mode==='focus'&&id!==ui.primary){ui.primary=id;return render();}
       ui.primary=id;ui.mode=ui.mode==='grid'?'single':'grid';return render();
-    case 'more':return dropdown(el,[
+    case 'more':return dropdown(el,state?.viewer?[
+      ['watch:'+id,t('Live view','En vivo'),'radio'],
+      ['history:'+id,t('View events','Ver eventos'),'history'],
+      ['export:'+id,t('Export clip','Exportar clip'),'download'],
+      ...(ui.seek===null?[['retryLive:'+id,t('Reconnect viewer','Reconectar visor'),'refresh-cw']]:[])
+    ]:[
       ...(!demo&&ui.seek!==null&&ui.page==='live'?[[ 'protectVideo:'+id,
         tracks[id]?.holds?.some(([a,b])=>a<=ui.seek&&ui.seek<b)?t('Release segment','Quitar protección'):t('Protect segment · 60 days','Proteger segmento · 60 días'),'lock']]:[]),
       ...(!demo?[['diagnose:'+id,t('Diagnostics','Diagnóstico'),'activity']]:[]),

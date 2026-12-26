@@ -1,0 +1,28 @@
+.linkPanel,.linkPanel form,.screenList,.addressPanel,.linkConfirm{display:grid;gap:14px;min-width:0}
+.linkPanel .btn,#login [data-do=linkHere]{min-height:44px;justify-content:center}
+.linkPanel h3{font-size:16px;letter-spacing:-.02em;margin:0}
+.linkPanel .error:empty{display:none}
+.linkRequest,.linkConfirm,.addressPanel,.linkedRow{
+  padding:16px;border:1px solid var(--line);border-radius:18px;
+  background:var(--panel);background:color-mix(in srgb,var(--control) 64%,transparent)
+}
+.linkRequest,.linkedRow{display:flex;align-items:center;justify-content:space-evenly;gap:15px;flex-wrap:wrap}
+.linkRequest,.linkConfirm{text-align:center}
+.linkConfirm{justify-items:center}
+.linkConfirm>svg{color:var(--blue)}
+.linkedRow{justify-content:space-between}
+.linkedRow .btn{flex:0 1 auto}
+.linkQR{width:164px;height:auto;max-width:100%;display:block;border-radius:9px;margin:auto}
+.linkRequest .linkQR{margin:0}
+.addressPanel details[open] .linkQR{margin:14px auto}
+.addressPanel summary{cursor:pointer;color:var(--blue)}
+.screenAddress{overflow-wrap:anywhere;user-select:text;color:var(--blue)}
+.pairDigits,#linkPin{font-variant-numeric:tabular-nums;letter-spacing:.055em;text-align:center;font-weight:650}
+#linkPin{min-height:54px;font-size:22px}
+.pairDigits{display:block;font-size:clamp(24px,5vw,32px);white-space:nowrap}
+.linkCountdown{display:block;color:var(--low);font-variant-numeric:tabular-nums}
+.linkedView .system.linkedInfo{display:grid;gap:8px;justify-items:start;cursor:default}
+.linkedInfo strong{display:flex;align-items:center;gap:8px}
+@media(max-width:780px){
+  .linkedView .mobileNav{grid-template-columns:repeat(3,1fr)}
+}

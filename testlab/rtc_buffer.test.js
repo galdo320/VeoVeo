@@ -66,3 +66,17 @@ test('counter changes, invalid measurements and wake-up cannot trigger recovery'
     assert.equal(player.recentBufferMs,null);
   }
 });
+
+test('probe before a full second of backlog, never for a short spike',()=>{
+  const {sample,player,context:c,probes}=setup();
+  let seconds=0;
+  const periods=[90,720,730,450,680,690,700];
+  for(let i=0;i<periods.length;i++){
+    seconds+=40*periods[i]/1000;
+    const stamp=2000*(i+1);
+    sample(stamp,40*(i+1),seconds);
+    c.tryFresherRTC(player,stamp+50,()=>{});
+    assert.equal(probes.length,i===periods.length-1?1:0);
+  }
+  assert.deepEqual(probes,[[player,true]]);
+});

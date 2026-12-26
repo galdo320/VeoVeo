@@ -1,5 +1,15 @@
 # VeoVeo preview validation
 
+## 0.9.12 Connections, playback delay and recovery
+
+Use isolated accounts, test media and throwaway recording folders. Keep all private camera data outside source control.
+
+1. Run `python3 -B -m unittest discover -s testlab` and `node --test testlab/*.test.js`. Exercise the DNS-SD records, competing names, first launch, opt-out and lease expiry. Test the address fallback with multicast off. A recorder must be selected explicitly.
+2. Request a code on a new screen. Use an administrator in a separate browser profile to check it. Test denial, an expired code, wrong origin, repeated approval and a second attempt to redeem. Verify live, audio and recordings after approval. Try changing settings as the viewer, revoke the screen from the original session and check that playback and further requests stop.
+3. Play four independent 2688 × 1520 H.264 streams with audio. Compare a time marker at the source and on rendered frames using a common clock. Record median, 95th percentile, maximum, audio packets and freezes for each stream. Repeat with clock drift and local AI. Do not substitute first-frame time, the camera's whole-second display or the player's queue for end-to-end latency.
+4. Stop video mid-recording with audio still arriving. Check the last complete keyframes against the input and verify the reconnected segment. A healthy slow source must stay connected. Repeat on Linux and Mac, with an unavailable writer and with a rejected download. Confirm unsupported inputs use the existing media tools.
+5. Run the signed upgrade and rollback tests. Recheck recording and new event photos independently after the update. Verify that changing how a viewer plays a live feed leaves recorded timestamps unchanged.
+
 ## 0.9.11 Alert timing and independent picture writer
 
 1. Use separate web and motion services with the same scratch volume. Keep recordings read-only on web. In the disposable CI projects, check that the selected JPEG and its timestamp arrive through the motion service. Run `python3 -B -m unittest testlab.test_protection` for stale events, low space, invalid packets and file boundaries.

@@ -1,0 +1,65 @@
+--- a/fftools/ffmpeg.h
++++ b/fftools/ffmpeg.h
+@@ -652,6 +652,7 @@
+ extern int auto_conversion_filters;
+ 
+ extern const AVIOInterruptCB int_cb;
++extern const AVIOInterruptCB drain_rtsp_cb;
+ 
+ extern const OptionDef options[];
+ #if CONFIG_QSV
+--- a/fftools/ffmpeg.c
++++ b/fftools/ffmpeg.c
+@@ -511,6 +511,24 @@
+ }
+ 
+ const AVIOInterruptCB int_cb = { decode_interrupt_cb, NULL };
++
++/* VeoVeo RTSP writer. Let the first TERM wake only the network input.
++ * A second request still interrupts every operation. Keep the regular
++ * trailer and output callbacks while draining the demuxer's pending data. */
++static atomic_int drain_rtsp_enabled = ATOMIC_VAR_INIT(0);
++
++static int drain_requested(void)
++{
++    return received_sigterm == SIGTERM && received_nb_signals == 1 &&
++           atomic_load(&drain_rtsp_enabled);
++}
++
++static int interrupt_rtsp_input(void *ctx)
++{
++    return drain_requested() || decode_interrupt_cb(ctx);
++}
++
++const AVIOInterruptCB drain_rtsp_cb = { interrupt_rtsp_input, NULL };
+ 
+ static void ffmpeg_cleanup(int ret)
+ {
+@@ -4348,11 +4366,14 @@
+     timer_start = av_gettime_relative();
+ 
+ #if HAVE_THREADS
++    if (!stdin_interaction && nb_input_files == 1 && !input_files[0]->loop &&
++        input_files[0]->ctx->interrupt_callback.callback == interrupt_rtsp_input)
++        atomic_store(&drain_rtsp_enabled, 1);
+     if ((ret = init_input_threads()) < 0)
+         goto fail;
+ #endif
+ 
+-    while (!received_sigterm) {
++    while (!received_sigterm || drain_requested()) {
+         int64_t cur_time= av_gettime_relative();
+ 
+         /* if 'q' pressed, exits */
+--- a/fftools/ffmpeg_opt.c
++++ b/fftools/ffmpeg_opt.c
+@@ -1260,6 +1260,9 @@
+     if (o->bitexact)
+         ic->flags |= AVFMT_FLAG_BITEXACT;
+     ic->interrupt_callback = int_cb;
++    if ((!strncmp(filename, "rtsp://", 7) || !strncmp(filename, "rtsps://", 8)) &&
++        getenv("VEOVEO_RTSP_DRAIN") && !strcmp(getenv("VEOVEO_RTSP_DRAIN"), "1"))
++        ic->interrupt_callback = drain_rtsp_cb;
+ 
+     if (!av_dict_get(o->g->format_opts, "scan_all_pmts", NULL, AV_DICT_MATCH_CASE)) {
+         av_dict_set(&o->g->format_opts, "scan_all_pmts", "1", AV_DICT_DONT_OVERWRITE);

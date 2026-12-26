@@ -34,6 +34,9 @@ ROLES = {'web', 'recorder', 'motion', 'storage', 'updater', 'discovery',
 
 def verify_images(path):
     expected = {p for p in spk.release.runtime_files() if p.startswith(('web/', 'nvr/'))}
+    writer = spk.writer_assets
+    bundled = (writer.BUNDLED / writer.asset('amd64')).as_posix().lstrip('/')
+    found_writer = False
     tags = []
     with tarfile.open(path, 'r:') as images:
         entries = ['manifest.json']
@@ -69,12 +72,18 @@ def verify_images(path):
                         if member.isdir():
                             assert member.name in {'app','app/nvr','app/web','app/web/vendor','app/web/demo'}
                             continue
+                        if i == 7 and member.name == bundled:
+                            assert not found_writer and member.isfile()
+                            assert member.size == writer.PINS['amd64'][0]
+                            writer.expand(layer.extractfile(member).read(), 'amd64')
+                            found_writer = True
+                            continue
                         assert member.isfile() and member.name.startswith('app/nvr/' if i == 7 else 'app/web/')
                         rel = member.name[4:]
                         assert rel in expected
                         expected.remove(rel)
                         assert layer.extractfile(member).read() == (ROOT / rel).read_bytes(), rel
-        assert not expected and sorted(entries) == sorted(images.getnames())
+        assert found_writer and not expected and sorted(entries) == sorted(images.getnames())
     return tags
 
 

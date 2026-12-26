@@ -29,6 +29,8 @@ class EventHolds(unittest.TestCase):
         for cam in ('door', 'gate'):
             db.execute('INSERT INTO cameras (id, name) VALUES (?, ?)', (cam, cam))
         self.handler = Mock()
+        self.handler.command = 'PATCH'
+        self.handler.session.return_value = {'user': 'admin'}
         self.handler.send_json.side_effect = lambda result: result
         self.handler.send_error_json.side_effect = lambda status, message: status
 
@@ -226,6 +228,9 @@ class EventHolds(unittest.TestCase):
         self.assertEqual(self.hold(999), 404)
         self.handler.session.return_value = None
         self.assertEqual(self.hold(event), 401)
+        self.handler.session.return_value = {'user': 'viewer', 'viewer': True}
+        self.assertEqual(self.hold(event), 403)
+        self.assertFalse(C.db().execute('SELECT 1 FROM event_protection').fetchone())
         self.handler.session.return_value = {'user': 'admin'}
         expires = C.now_ms() + 60 * 86400000
         self.assertEqual(self.hold(event)['protected_until_ms'], expires)

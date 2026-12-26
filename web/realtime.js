@@ -71,7 +71,9 @@ function sampleRTCBuffer(p,report,stamp){
   if(stamp-prior.stamp<1100){p.bufferWindow=prior;return;}
   const ms=Math.round((seconds-prior.seconds)*1000/(count-prior.count));
   p.recentBufferMs=ms;
-  p.slowWindows=ms>=1200 ? Math.min(3,(p.slowWindows||0)+1) : 0;
+  // A decoder holding 650 ms leaves very little time for capture,
+  // forwarding and presentation. Require sustained delay, not one burst.
+  p.slowWindows=ms>=650 ? Math.min(3,(p.slowWindows||0)+1) : 0;
 }
 let checkingLatency=null;
 function tryFresherRTC(p,stamp,adopt){
@@ -139,8 +141,8 @@ function probeRTC(current,adopt,latency=false){
         if(latency){
           if(!current.slowWindows)return cancel();
           // Keep playing until the new peer proves lower delay and real audio.
-          if(p.recentBufferMs==null||p.recentBufferMs>800||
-             p.recentBufferMs+350>=current.recentBufferMs||
+          if(p.recentBufferMs==null||p.recentBufferMs>475||
+             p.recentBufferMs+250>=current.recentBufferMs||
              video.videoHeight<current.video.videoHeight||video.videoWidth<current.video.videoWidth||
              (p.c.audio&&p.c.audio_codec&&
                (!p.audioAdvancedAt||performance.now()-p.audioAdvancedAt>2500))){

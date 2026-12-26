@@ -14,7 +14,9 @@ from urllib.parse import parse_qs, urlparse
 from . import common as C, first_run, tailnet, ai, passkeys, native, filmstrip
 from . import protection, storage, onboarding, update_client, monitor, bookmarks, record_health, preview, realtime
 
-VERSION = '0.9.11'
+from . import bonjour, screens
+
+VERSION = '0.9.12'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
 _account_lock = threading.RLock()
@@ -47,8 +49,11 @@ def _authenticated_change(method):
         global _active_changes
         data = self.body_json()
         with _account_lock:
-            if not self.session():
+            actor = self.session()
+            if not actor:
                 return self.send_error_json(401, 'sign in required')
+            if actor.get('viewer') and not screens.allowed(self.command, urlparse(self.path).path):
+                return self.send_error_json(403, 'This screen can only view cameras.')
             _active_changes += 1
         try:
             return method(self, *args, data)
@@ -561,6 +566,8 @@ def revoke_access(message):
     _session_epoch += 1
     SESSIONS.clear()
     passkeys.pending.clear()
+    screens.pending.clear()
+    C.db().execute('DELETE FROM viewer_links')
     realtime.shutdown()
     preview.shutdown()
     C.log('web', message)
@@ -660,6 +667,11 @@ class Handler(BaseHTTPRequestHandler):
             return None
         token = m.group(1)
         s = SESSIONS.get(token)
+        if token.startswith(screens.PREFIX) and len(token) == 47:
+            linked = screens.lookup(token, s, self.headers.get('Host', ''), self.via_tls)
+            if linked:
+                SESSIONS[token] = linked
+            return linked
         if not verify and s and s['expires'] > time.time():
             return s
         row = C.db().execute('SELECT user, expires_ms FROM sessions WHERE token=?',
@@ -707,6 +719,13 @@ class Handler(BaseHTTPRequestHandler):
         length = max(0, end - start + 1)
         self.send_response(code)
         self.send_header('Content-Type', ctype)
+        if ctype.startswith('text/html'):
+            self.send_header('X-Frame-Options', 'DENY')
+            self.send_header('Content-Security-Policy', "frame-ancestors 'none'")
+            # WebKit also strips the Origin from same-origin POSTs under
+            # no-referrer, including viewer renewals in the Mac app. Keep
+            # local requests verifiable without sending referrers off-site.
+            self.send_header('Referrer-Policy', 'same-origin')
         self.send_header('Content-Length', str(length))
         self.send_header('Accept-Ranges', 'bytes')
         self.send_header('Cache-Control', cache)
@@ -719,8 +738,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         f.seek(start)
         left = length
+        viewer = getattr(self, '_stream_viewer', None)
         while left > 0:
-            if getattr(self, '_stream_epoch', None) not in (None, _session_epoch):
+            if (getattr(self, '_stream_epoch', None) not in (None, _session_epoch)
+                    or (viewer and (viewer.get('revoked') or viewer['expires'] <= time.time()))):
                 self.close_connection = True
                 return
             chunk = f.read(min(65536, left))
@@ -737,6 +758,21 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         path, q = u.path, parse_qs(u.query)
         self._stream_epoch = None
+        self._stream_viewer = None
+        if path == '/.well-known/veoveo-viewer':
+            return self.send_json({'service': 'VeoVeo', 'viewer': 1})
+        if (self.path == '/' and not self.via_tls and not native.BUNDLED
+                and not any(k in self.headers for k in ('X-Forwarded-Proto', 'X-VeoVeo-Remote', 'X-VeoVeo-Startup'))
+                and len(self.headers.get_all('Host') or ()) == 1):
+            destination = bonjour.shortcut_url(self.headers['Host'])
+            if destination:
+                self.send_response(302)
+                self.send_header('Location', destination)
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Referrer-Policy', 'no-referrer')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
         # Package Center must not declare a web-only startup successful.
         # The local relay sends this probe through the same path as the UI.
         # A regular browser can still sign in during a worker interruption.
@@ -749,7 +785,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error_json(503, 'Recorder services are starting.')
         if path.startswith('/api/') or path.startswith('/live/'):
             self._stream_epoch = _session_epoch
-            if path != '/api/login' and not self.session():
+            session = self.session() if path != '/api/login' else None
+            if path != '/api/login' and not session:
                 if path == '/api/state' and first_run.pending():
                     return self.send_json({'error': 'sign in required', 'setup_required': True}, 401)
                 if path == '/api/state' and first_run.recovery_available():
@@ -760,6 +797,10 @@ class Handler(BaseHTTPRequestHandler):
                         flags['dsm_console'] = 'image' if WEB_DIR == '/app/web' else VERSION
                     return self.send_json(flags, 401)
                 return self.send_error_json(401, 'sign in required')
+            if session and session.get('viewer'):
+                if not screens.allowed(self.command, path):
+                    return self.send_error_json(403, 'This screen can only view cameras.')
+                self._stream_viewer = session
             return self.api_get(path, q)
         return self.static(path)
 
@@ -886,6 +927,8 @@ class Handler(BaseHTTPRequestHandler):
         one = lambda k, d=None: (q.get(k) or [d])[0]
         if path == '/api/state':
             state = full_state()
+            if getattr(self, '_stream_viewer', None):
+                return self.send_json(screens.public_state(state))
             recovery = first_run.recovery_available()
             available = update_client.notices.available
             if recovery or available:
@@ -1165,6 +1208,8 @@ class Handler(BaseHTTPRequestHandler):
         path = u.path
         if path == '/api/passkeys':
             return passkeys.serve(self)
+        if path == '/api/link':
+            return screens.serve(self)
         if path in ('/api/setup', '/api/recover', '/api/recovery-file', '/api/account'):
             return self.setup_account(path.split('/')[-1])
         if path == '/api/login':
@@ -1218,7 +1263,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(result if status==200 else {'ok':False,'code':result}, status)
         if path == '/api/logout':
             with _account_lock:
-                realtime.logout(self.session())
+                session = self.session()
+                if session and session.get('viewer'):
+                    screens.revoke(session['id'])
+                else:
+                    realtime.logout(session)
                 m = self.session_cookie()
                 if m:
                     SESSIONS.pop(m.group(1), None)
@@ -1435,8 +1484,11 @@ def main(*, local_ready=None):
     update_client.ready()
     C.log('web', 'Web interface started', 'Local recorder' if native.BUNDLED else 'http://0.0.0.0:%d · UI %s' % (C.PORT, WEB_DIR))
     monitor.start(camera_states, storage)
+    stopped = threading.Event()
     try:
         if not native.BUNDLED:
+            if bonjour.endpoint():
+                threading.Thread(target=bonjour.announce, args=(stopped,), name='lan-lease', daemon=True).start()
             update_client.notices.start(VERSION)
             tailnet.node.resume()
         ai.service.start()
@@ -1444,6 +1496,8 @@ def main(*, local_ready=None):
             local_ready(C.PORT)
         srv.serve_forever()
     finally:
+        stopped.set()
+        bonjour.WAKE.set()
         ai.service.stop()
         update_client.notices.stop()
         tailnet.node.shutdown()

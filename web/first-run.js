@@ -89,6 +89,8 @@ async function loadAccountButton(slot){
   try{
     const me=await api('me');
     if(!slot.isConnected||!authenticated||!modal.open||!me.admin||!me.user)return;
+    if(!state.mac_recorder&&canLinkHere())slot.insertAdjacentHTML('beforebegin',
+      pill('devices',t('Link a device','Vincular un dispositivo'),'monitor','btn primary'));
     slot.insertAdjacentHTML('beforebegin',pill('localAI',t('Local AI','IA local'),'scan-line'));
     if(!state.mac_recorder)slot.insertAdjacentHTML('beforebegin',pill('remoteAccess',t('Remote access','Acceso remoto'),'shield'));
     slot.insertAdjacentHTML('afterend',pill('account',t('Username and password','Usuario y contraseña'),'user'));

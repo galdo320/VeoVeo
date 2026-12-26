@@ -19,7 +19,7 @@ import subprocess
 import threading
 import time
 
-from . import common as C, record_health as health
+from . import common as C, native, record_health as health, writer_assets
 from .live_tap import LiveTap, tap_output
 
 LEGACY = re.compile(r'(\d{4})-(\d{2})-(\d{2})/(\d{2})/(\d{2})(\d{2})\.mp4$')
@@ -33,6 +33,7 @@ _writers_lock = threading.Lock()
 # for the other track. Bound both waits well below the recorder watchdog.
 INTERLEAVE_US = '500000'
 SEGMENT_STALL = 'Recording segment did not close'
+SILENT_INPUT = 'Camera timestamps or video frames stopped advancing'
 RTP_MISSED = re.compile(r'RTP: missed ([1-9][0-9]{0,4}) packets?$')
 
 
@@ -128,12 +129,24 @@ def fresh_playlist(cam_id, quality='main'):
         return False
 
 
-def end_process(proc):
+def end_process(proc, *, stalled_input=False):
     if not proc or proc.poll() is not None:
         return
     proc.terminate()
+    if stalled_input:
+        # FFmpeg 5's input interrupt callback needs two termination
+        # requests after initialization. Give it time to finish normally
+        # first. Then wake a blocked RTSP read, keeping the original
+        # four-second grace period for the MP4 trailer.
+        try:
+            proc.wait(timeout=.5)
+            return
+        except subprocess.TimeoutExpired:
+            if proc.poll() is not None:
+                return
+            proc.terminate()
     try:
-        proc.wait(timeout=4)
+        proc.wait(timeout=3.5 if stalled_input else 4)
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
@@ -268,6 +281,11 @@ class Recorder(threading.Thread):
         self.recovering_since = None
         self.prefix = None
         self.pending = None
+        self.epoch = 0
+        self.stalled_tail = None
+        self.system_writer = False
+        self.last_progress = 0
+        self.regular_reports = 0
         self.frames = 0
         self.input_issue = ''
         self.arrival_clock = False
@@ -316,6 +334,8 @@ class Recorder(threading.Thread):
         if cam['video_codec'] == 'hevc':
             tracks += ['-tag:v', 'hvc1']
         acodec = (cam['audio_codec'] or '').lower()
+        self.stats['drain_writer'] = bool(observe and (native.BUNDLED or
+            (not self.system_writer and writer_assets.supported(url, acodec if cam['audio'] else ''))))
         if cam['audio'] and acodec:
             tracks += ['-map', '0:a:0?']
             tracks += ['-c:a', 'copy'] if acodec == 'aac' else ['-c:a', 'aac', '-b:a', '64k']
@@ -346,7 +366,7 @@ class Recorder(threading.Thread):
             picture = False
         if picture:
             if tap_fd is not None:
-                cmd += tracks + ['-max_interleave_delta', INTERLEAVE_US] + tap_output(tap_fd)
+                cmd += tracks + tap_output(tap_fd, bool(cam['audio'] and acodec))
             cmd += ['-map', '0:v:0', '-c:v', 'copy', '-bsf:v', 'h264_mp4toannexb']
             if cam['audio'] and acodec:
                 cmd += ['-map', '0:a:0?', '-af', 'aresample=48000:async=1000',
@@ -444,8 +464,13 @@ class Recorder(threading.Thread):
                 self.stats.update(started_ms=C.now_ms(), pending_bytes=0, fps=0, bitrate_bps=0)
                 self.publish('blocked' if blocked else 'starting',
                              'Recording folder unavailable' if blocked else '')
+                # Only the dedicated RTSP writer can opt into input-only
+                # shutdown. Unmodified copies of FFmpeg ignore this hint.
+                env = dict(os.environ, VEOVEO_RTSP_DRAIN='1') if self.stats.get('rtp_monitor') else None
+                if env and self.stats.get('drain_writer') and not native.BUNDLED:
+                    env['VEOVEO_USE_WRITER'] = '1'
                 self.proc = C.spawn(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
-                                    pass_fds=(tap.write_fd,) if tap else ())
+                                    pass_fds=(tap.write_fd,) if tap else (), env=env)
                 if tap:
                     tap.handed_off()
                     self.tap = tap
@@ -456,7 +481,16 @@ class Recorder(threading.Thread):
                 ended = time.monotonic()
                 ended_ms = C.now_ms()
                 if self.proc:
-                    end_process(self.proc)
+                    if (reason == SILENT_INPUT
+                            and self.verified and self.stats.get('rtp_monitor')
+                            and not self.stop_flag.is_set() and not self.service_stop.is_set()):
+                        # The last progress messages generated during shutdown
+                        # can arrive several seconds after capture. Keep the
+                        # last pre-stop evidence for this exact part only.
+                        self.stalled_tail = (self.pending, self.epoch, self.stats['last_frame_ms'])
+                        end_process(self.proc, stalled_input=True)
+                    else:
+                        end_process(self.proc)
                 if tap:
                     self.tap = None
                     tap.close()
@@ -465,6 +499,8 @@ class Recorder(threading.Thread):
                         self.drain_reports()
                     except (OSError, ValueError):
                         pass  # The independent orphan scan will retry.
+                    finally:
+                        self.stalled_tail = None
                     self.proc.stdout.close()
                     self.proc.stderr.close()
                 with _writers_lock:
@@ -483,6 +519,11 @@ class Recorder(threading.Thread):
             # A transient input outage must not permanently disable the shared
             # live feed or send later viewers directly to the camera.
             startup_error = not self.proc or (reason == 'Video connection ended' and self.proc.returncode)
+            if (self.stats.get('drain_writer') and not native.BUNDLED and not self.verified and not self.input_issue
+                    and (startup_error or reason == SILENT_INPUT)):
+                # Prefer the full codec set on the next connection. The
+                # recording does not depend on optional component support.
+                self.system_writer = True
             # Some cameras close without an RTSP error just as we connect.
             # Retry once before blaming the optional live output. Still drop
             # it promptly on repeated failures so recording takes priority.
@@ -515,7 +556,7 @@ class Recorder(threading.Thread):
             if self.verified:
                 backoff = .25
             elif not blocked and ended - started >= 5 and reason in (
-                    'Camera timestamps or video frames stopped advancing',
+                    SILENT_INPUT,
                     'Camera connection timed out', 'Video connection ended'):
                 # A timed-out read already spent seconds waiting on the
                 # camera. Don't add up to 30 s before trying again. Keep
@@ -534,6 +575,16 @@ class Recorder(threading.Thread):
             self.stop_flag.wait(0 if clean_end else backoff)
             backoff = min(backoff * 2, 30)
 
+    def _tail_clock_matches(self, expected_ms, reported_ms):
+        """Bound the delayed final flush using progress seen before SIGTERM."""
+        if not self.stalled_tail:
+            return False
+        path, epoch, last_frame = self.stalled_tail
+        return (path == self.pending and self.epoch == epoch and epoch > 0
+                and last_frame >= self.stats['started_ms'] > 0
+                and abs(reported_ms - last_frame - health.FRAME_MS) <= 5000
+                and abs(expected_ms - last_frame) <= 2500)
+
     def complete(self, line):
         name, begin, end = line.split(',')
         if (not self.pending or self.pending.name != name or not math.isfinite(float(begin))
@@ -547,7 +598,8 @@ class Recorder(threading.Thread):
             # A delayed CSV read can contain multiple on-time closes. Keep
             # the existing clock only when this file confirms it. A real
             # input delay, unreadable timestamp or forward jump still rebases.
-            if not (delay > 0 and self.epoch and _closed_on_time(self.pending, expected_ms)):
+            if not (delay > 0 and self.epoch and (self._tail_clock_matches(expected_ms, reported_ms)
+                                                 or _closed_on_time(self.pending, expected_ms))):
                 self.epoch = reported_ms - end_ms
         start_ms = max(self.epoch + round(float(begin) * 1000), self.last_start + 1)
         path = finish_segment(self.cam_id, self.pending, start_ms)
@@ -583,12 +635,22 @@ class Recorder(threading.Thread):
             # a new complete MP4 fragment AND an advancing video counter.
             # Credit the time of that frame, never the later disk flush.
             if advanced and self.frame_report > self.last_progress:
-                self.last_progress = self.frame_report
-                self.stats['last_frame_ms'] = self.frame_report_ms
+                self.credit_video()
         if now - self.rate_start >= 3:
             self.stats['bitrate_bps'] = round(self.byte_count * 8 / (now - self.rate_start))
             self.rate_start = now
             self.byte_count = 0
+
+    def credit_video(self):
+        # Both the media clock and a complete fragment may confirm video.
+        # Count a frame report only once, even if both arrive in one poll.
+        span = self.frame_report - self.last_progress
+        if span > 2.6:
+            self.regular_reports = 0
+        elif span >= .35:
+            self.regular_reports = min(8, self.regular_reports + 1)
+        self.last_progress = self.frame_report
+        self.stats['last_frame_ms'] = self.frame_report_ms
 
     def progress(self, line):
         key, _, value = line.partition('=')
@@ -616,8 +678,7 @@ class Recorder(threading.Thread):
                 if self.last_pts >= 0 and timestamp - self.last_pts >= 250000:
                     self.stats['fps'] = round((self.frames - self.last_frames) * 1000000 /
                                               (timestamp - self.last_pts), 1)
-                self.last_progress = self.frame_report
-                self.stats['last_frame_ms'] = self.frame_report_ms
+                self.credit_video()
                 self.last_frames, self.last_pts = self.frames, timestamp
         elif not key.isidentifier():
             # The RTSP demuxer reports both audio and video here. A gap
@@ -664,10 +725,21 @@ class Recorder(threading.Thread):
             # for newer frames before the watchdog acts on the pre-sync age.
             drain(self.proc.stderr, self.progress)
 
+    def silence_limit(self):
+        if not self.verified:
+            return 15
+        # Allow transient dropouts, a pair of long keyframe intervals and
+        # a late progress poll. Retain the conservative threshold during
+        # startup and for irregular, low-rate or unsupported streams.
+        if self.stats.get('rtp_monitor') and self.regular_reports >= 5:
+            return 7.2
+        return health.FRAME_MS / 1000
+
     def watchdog(self, recording, blocked):
         start = time.monotonic()
         self.last_progress = self.last_write = self.last_close = self.rate_start = start
         self.frame_report = self.frame_report_ms = 0
+        self.regular_reports = 0
         self.last_pts, self.last_frames = -1, 0
         self.frames = self.fragment = self.byte_count = self.epoch = self.last_start = 0
         self.verified, self.next_verify = False, 0
@@ -728,10 +800,8 @@ class Recorder(threading.Thread):
                 else:
                     self.publish(self.state)
                 heartbeat = now
-            # Allow initial probing. Once verified, restart a silent input
-            # when the same frame-age limit used by the health check expires.
-            if now - self.last_progress > (health.FRAME_MS / 1000 if self.verified else 15):
-                return 'Camera timestamps or video frames stopped advancing'
+            if now - self.last_progress > self.silence_limit():
+                return SILENT_INPUT
         return 'Video connection ended'
 
     def stop(self, timeout=8):
@@ -1042,6 +1112,7 @@ def main():
 
 
 def supervise(stopping):
+    writer_assets.prepare()
     stale = C.kill_stale(os.path.join(C.LIVE_DIR, 'live'), 'main')
     if stale:
         C.log('recorder', 'Cleaned up %d leftover ffmpeg processes' % stale)

@@ -3,3 +3,6 @@
 *.jpg binary
 *.png binary
 *.woff2 binary
+# Unified diffs prefix an empty line of context with one literal space.
+tools/ffmpeg-5.1.9-rtsp.patch whitespace=-blank-at-eol
+macos/Scripts/ffmpeg-8.1.4-rtsp.patch whitespace=-blank-at-eol

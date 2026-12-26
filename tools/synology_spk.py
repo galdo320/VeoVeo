@@ -20,11 +20,12 @@ import yaml
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import release
+from nvr import writer_assets
 from tools.privacy_guard import check_assets
 
 ROOT = release.ROOT
 VERSION = release.VERSION
-BUILD = '0035'
+BUILD = '0036'
 PACKAGE = 'VeoVeoNVR'
 DATA = f'/var/packages/{PACKAGE}/var/recorder'
 MEDIA_CONFIG = '342dc7a774f94783fd4414e8b04b665f2013e90ab9f8520896be707485465c51'
@@ -135,6 +136,8 @@ def read_image(archive, media):
     check(len(layers) == len(diff_ids) > 0, 'Invalid layer count')
     expected = {p for p in release.runtime_files() if p.startswith(('web/', 'nvr/'))}
     found = set()
+    writer = (writer_assets.BUNDLED / writer_assets.asset('amd64')).as_posix().lstrip('/')
+    seen_writer = False
     for name, digest in zip(layers, diff_ids):
         member = archive.getmember(name)
         check(member.isfile() and re.fullmatch(r'[a-f0-9]{64}/layer.tar|blobs/sha256/[a-f0-9]{64}', name),
@@ -146,6 +149,11 @@ def read_image(archive, media):
         with tarfile.open(fileobj=archive.extractfile(name), mode='r:') as layer:
             for entry in layer:
                 path = entry.name.removeprefix('./').lstrip('/')
+                if path.startswith('usr/local/share/veoveo/') and not entry.isdir():
+                    check(not seen_writer and path == writer and entry.isfile() and
+                          entry.size == writer_assets.PINS['amd64'][0], 'Unexpected recording helper')
+                    writer_assets.expand(layer.extractfile(entry).read(), 'amd64')
+                    seen_writer = True
                 check(path.split('/')[0] not in {'config','recordings','setup','control','updates','live'},
                       'Unexpected installation data in image')
                 if path.startswith('app/') and not entry.isdir():

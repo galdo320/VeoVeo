@@ -19,14 +19,23 @@ def tap_path(cid):
     return os.path.join(C.live_dir(cid, 'picture'), 'feed.sock')
 
 
-def tap_output(fd):
+def tap_output(fd, audio=False):
+    # A camera and its microphone can have unrelated clocks. Even small
+    # differences accumulate behind the TS interleaver. Stamp only this
+    # lossy live output, before the FIFO, against a shared local origin.
+    # Keep decoding order and the composition offset of B pictures.
+    tick = f"max(if(gt(N,0),PREV_OUTDTS+1,0),(time(0)-{int(time.time())})/TB)"
+    stamp = f"setts=ts='{tick}'"
+    video = stamp + f":pts='{tick}+if(eq(DTS,PTS),0,max(0,PTS-DTS))'"
     # Emit PAT and PMT immediately before each video frame. Repeat the H.264
     # parameter sets at IDRs for readers joining an already running camera.
-    return ['-bsf:v', 'h264_mp4toannexb,dump_extra=freq=keyframe',
+    return ['-bsf:v', 'h264_mp4toannexb,dump_extra=freq=keyframe,' + video,
+            *(['-bsf:a', stamp] if audio else []),
+            '-max_interleave_delta', '70000',
             '-f', 'fifo', '-fifo_format', 'mpegts', '-queue_size', '48',
             '-drop_pkts_on_overflow', '1', '-restart_with_keyframe', '1',
             '-attempt_recovery', '1', '-recover_any_error', '1', '-recovery_wait_time', '1',
-            '-format_opts', 'flush_packets=1:mpegts_flags=+pat_pmt_at_frames:pes_payload_size=0:max_interleave_delta=150000',
+            '-format_opts', 'flush_packets=1:mpegts_flags=+pat_pmt_at_frames:pes_payload_size=0:max_interleave_delta=60000',
             'pipe:' + str(fd)]
 
 

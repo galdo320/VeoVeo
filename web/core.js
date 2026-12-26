@@ -128,7 +128,7 @@ function seedDemo() {
     ({entrance:'person',drive:'vehicle',patio:'pet',side:'motion'})[id],
     start_ms:base-minutes[i]*60000-(9*i%50)*1000,dur:8+(i*13)%35,thumb:true,
     protected_until_ms:i===3?base+59*day:0}));
-  state = {cameras,version:'0.9.11',storage:{
+  state = {cameras,version:'0.9.12',storage:{
     available:true,total:55.8*1024*GiB,free:43.2*1024*GiB,recordings:10.9*1024*GiB,other:1.7*1024*GiB,
     per_day:243*GiB,oldest_ms:base-45*day,root:'/recordings'},
     settings:{retention_mode:'free',retention_days:30,retention_free_gb:500,root:'/recordings',roots:['/recordings']},
@@ -221,9 +221,9 @@ const appearancePanel=(labels=false)=>`<div class="themePicker" role="group" ari
     aria-pressed="${appearance.mode===key}">${icon(symbol,17)}${labels?title:''}</button>`).join('')}
 </div>`;
 const themeButton=()=>btn('themes',themeTitle(),'appearance','icon themeButton','',19);
-const orderButton = () => cams().length>1?btn('reorder',t('Reorder cameras','Reordenar cámaras'),'sortCameras',
+const orderButton = () => !state?.viewer&&cams().length>1?btn('reorder',t('Reorder cameras','Reordenar cámaras'),'sortCameras',
   'btn reorderCameras','<span>'+t('Reorder','Reordenar')+'</span>'):'';
-const addCam = () => btn('add',t('Add camera','Añadir cámara'),'plus','btn primary add','<span>'+t('Add camera','Añadir cámara')+'</span>',18);
+const addCam = () => state?.viewer?'':btn('add',t('Add camera','Añadir cámara'),'plus','btn primary add','<span>'+t('Add camera','Añadir cámara')+'</span>',18);
 // Shortcuts never request additional camera streams or thumbnails.
 function refreshShortcuts() {
   const group=$('#shortcuts');
@@ -273,9 +273,10 @@ function shell() {
   document.documentElement.lang=lang;
   document.title='VeoVeo · '+pages()[ui.page][0];
   app.className=ui.wall?'wall':'';
+  app.classList.toggle('linkedView',!!state?.viewer);
   app.innerHTML=`<header>
     <div class="brandRow">${brand()}${btn('sidebar',sidebarLabel(false),'panel-left','icon','',19)}</div>
-    <nav class="mobileNav" aria-label="${t('Main navigation','Navegación principal')}">${Object.entries(pages()).map(([key,[name,sym]])=>
+    <nav class="mobileNav" aria-label="${t('Main navigation','Navegación principal')}">${Object.entries(pages()).filter(([key])=>!state?.viewer||['live','events'].includes(key)).map(([key,[name,sym]])=>
       btn('nav:'+key,name,sym,ui.page===key?'active':'',`<span>${name}</span>`,20)+(key==='events'?
       btn('recordings',t('Recordings','Grabaciones'),'history','',`<span>${t('Recordings','Grabaciones')}</span>`,20):'')).join('')}</nav>
     <div id="shortcuts"></div>
@@ -313,6 +314,7 @@ function loginView({recover=false,reset=false,updatedUser=''}={}) {
     <label>${t('Username','Usuario')}<input name="user" value="${recoveryAvailable?'':'admin'}" required autocomplete="username" autocapitalize="off" spellcheck="false"></label>
     <label>${t('Password','Contraseña')}<input name="password" type="password" required autocomplete="current-password"></label>
     <div class="error" role="alert"></div><button class="btn primary" type="submit">${t('Sign in','Entrar')}</button>
+    ${!demo&&canLinkHere()?pill('linkHere',t('Use another device','Entrar con otro dispositivo'),'monitor'):''}
     ${recoveryAvailable?`<button id="forgotPassword" class="link" type="button">${t('Forgot password?','¿Olvidaste tu contraseña?')}</button>`:''}
     ${dsmConsole?`<button id="useDSM" class="link" type="button">${t('Recover through DSM','Recuperar mediante DSM')}</button>`:''}
     <div class="row spread"><a href="?demo" class="link">${t('Explore demo','Explorar la demo')}</a><div class="row">${themeButton()}${language()}</div></div></form>`;
@@ -374,6 +376,7 @@ async function refresh(full=false) {
       if(request!==requestId)return;
       offset=fresh.now-sampled;
       state=fresh;
+      if(fresh.viewer && !['events','live'].includes(ui.page))ui.page='live';
       recoveryAvailable=fresh.recovery_available===true;
       if(!recoveryAvailable||fresh.recovery_saved)$('#recoveryReminder')?.remove();
       if(activity)events=activity.map(classifyEvent);
@@ -393,6 +396,7 @@ async function refresh(full=false) {
     } else if(ui.page==='events') renderEventList();
     else if(ui.page==='storage') storageStats();
     if(!demo){
+      if(full&&!state.viewer)offerPendingScreen();
       if(!rebuild)refreshUpdateNotice();
       refreshMonitor();refreshShortcuts();
     }
@@ -458,6 +462,7 @@ function showRecordings(){
   return refresh();
 }
 function navigate(page) {
+  if(state?.viewer&&!['live','recordings','events'].includes(page))return;
   const past=page==='recordings';
   if(past)page='live';
   clearAIAlert();
