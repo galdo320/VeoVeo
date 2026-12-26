@@ -16,7 +16,7 @@ from . import protection, storage, onboarding, update_client, monitor, bookmarks
 
 from . import bonjour, screens
 
-VERSION = '0.9.14'
+VERSION = '0.9.15'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
 _account_lock = threading.RLock()
@@ -346,7 +346,7 @@ def _resume_point(fd, offset_ms, duration_ms, fix):
                    '-f', 'mov', '-protocol_whitelist', 'file', '-read_intervals',
                    '%.3f%%+#320' % (max(0, offset_ms - 3000) / 1000), '-show_frames',
                    '-show_packets', '-show_entries', 'stream=codec_name:frame=pts_time,key_frame:packet=pts_time,flags',
-                   '-of', 'csv', '/dev/fd/%d' % fd]
+                   '-of', 'csv', C.media_fd(fd)]
             out = subprocess.run(cmd, pass_fds=(fd,), stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=True)
             return _resume_after_damage(out.stdout, offset_ms, duration_ms)
@@ -408,7 +408,7 @@ def _flat_window(stack, fd, offset_ms, duration_ms, fix=None):
         # Preserve negative preroll for the edit list. The browser can decode
         # from the preceding keyframe while presenting the requested time.
         cmd = [C.FFMPEG, '-nostdin', '-v', 'error', '-ss', '%.3f' % (offset_ms / 1000),
-               '-threads', '1', '-protocol_whitelist', 'file', '-f', 'mov', '-i', '/dev/fd/%d' % fd,
+               '-threads', '1', '-protocol_whitelist', 'file', '-f', 'mov', '-i', C.media_fd(fd),
                '-map', '0:v:0', '-map', '0:a:0?', '-map_metadata', '-1', '-map_chapters', '-1',
                '-t', '%.3f' % (min(duration_ms, 12000) / 1000), '-fs', str(_FLAT_LIMIT),
                '-c', 'copy', '-avoid_negative_ts', 'disabled', '-use_editlist', '1',
@@ -866,18 +866,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def playback(self, query, media):
         flat = media and query.get('format') == ['flat']
+        pictures = media and query.get('format') == ['pictures']
         recovery = not media and 'failed' in query
-        keys = {'cam', 'start', 'format', 'at'} if flat else {'cam', 'start'}
+        keys = {'cam', 'start', 'format', 'at'} if flat or pictures else {'cam', 'start'}
+        if pictures:
+            if (self.command != 'GET' or self.headers.get('X-VeoVeo-Playback') != '1' or
+                    self.headers.get('Sec-Fetch-Site', 'same-origin') not in ('same-origin', 'none')):
+                return self.send_error_json(403, 'Use the VeoVeo player.')
+            keys.add('rate')
         if recovery:
             keys.add('failed')
         if (set(query) != keys or any(len(v) != 1 for v in query.values())
                 or not C.SAFE_ID.fullmatch(query['cam'][0])
                 or not re.fullmatch(r'[0-9]{1,15}', query['start'][0])
-                or (flat and not re.fullmatch(r'[0-9]{1,15}', query['at'][0]))
+                or ((flat or pictures) and not re.fullmatch(r'[0-9]{1,15}', query['at'][0]))
+                or (pictures and query['rate'][0] not in ('0.5','1','1.5','2','2.5','3','4'))
                 or (recovery and not re.fullmatch(r'[0-9]{1,15}', query['failed'][0]))):
             return self.send_error_json(400, 'Choose a camera and a recording time.')
         cam, start = query['cam'][0], int(query['start'][0])
-        at = int(query['at'][0]) if flat else int(query['failed'][0]) if recovery else start
+        at = int(query['at'][0]) if flat or pictures else int(query['failed'][0]) if recovery else start
         if not 0 < start <= at <= C.now_ms():
             return self.send_error_json(400, 'Invalid recording time.')
         with ExitStack() as stack:
@@ -909,6 +916,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({'start_ms': None, 'end_ms': None})
             if not media:
                 return self.send_json({'start_ms': row['start_ms'], 'end_ms': row['start_ms'] + duration})
+            if pictures:
+                # Only a single known, pinned recording. Never decode the
+                # wrong timeline if the original needs timestamp repairs.
+                if fix or at >= start+duration:
+                    return self.send_error_json(409, 'Preview unavailable.')
+                from . import live_recovery
+                return live_recovery.recorded(self, cam, fd, at-start, duration, float(query['rate'][0]))
             if flat:
                 remaining = start + duration - at
                 if remaining <= 0:
@@ -1259,6 +1273,9 @@ class Handler(BaseHTTPRequestHandler):
             if (self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json'
                     or self.headers.get('Sec-Fetch-Site', 'same-origin') not in ('same-origin', 'none')):
                 return self.send_error_json(403, 'Use the VeoVeo player.')
+            if data.get('action') == 'recover-picture':
+                from . import live_recovery
+                return live_recovery.serve(self, rtc[1], self.session(), data.get('viewer'))
             status, result = realtime.request(rtc[1], self.session(), data)
             return self.send_json(result if status==200 else {'ok':False,'code':result}, status)
         if path == '/api/logout':

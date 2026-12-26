@@ -70,7 +70,7 @@ test('counter changes, invalid measurements and wake-up cannot trigger recovery'
 test('probe before a full second of backlog, never for a short spike',()=>{
   const {sample,player,context:c,probes}=setup();
   let seconds=0;
-  const periods=[90,720,730,450,680,690,700];
+  const periods=[90,720,730,490,510,535,540];
   for(let i=0;i<periods.length;i++){
     seconds+=40*periods[i]/1000;
     const stamp=2000*(i+1);

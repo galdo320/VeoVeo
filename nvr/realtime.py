@@ -124,8 +124,10 @@ def _publish(args, path, audio, *, arrival_clock=False):
             cmd += ['-af', 'aresample=48000:async=4800:min_hard_comp=0.18:comp_duration=1']
     else:
         cmd += ['-an']
-    return cmd + ['-f','rtsp','-rtsp_transport','tcp','-muxdelay','0.05',
-                  '-max_interleave_delta','100000','-flush_packets','1',
+    # Do not queue multiple video frames behind the next audio block.
+    # This applies only to the local publisher fed by the live tap.
+    return cmd + ['-f','rtsp','-rtsp_transport','tcp','-muxdelay','0.01' if arrival_clock else '0.05',
+                  '-max_interleave_delta','10000' if arrival_clock else '100000','-flush_packets','1',
                   f'rtsp://127.0.0.1:{PUBLISH_PORT}/{path}']
 
 

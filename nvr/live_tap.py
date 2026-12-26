@@ -7,6 +7,7 @@ import os
 import selectors
 import socket
 import stat
+import struct
 import threading
 import time
 
@@ -17,6 +18,10 @@ def tap_path(cid):
     if not C.SAFE_ID.fullmatch(cid):
         raise ValueError('Invalid camera ID')
     return os.path.join(C.live_dir(cid, 'picture'), 'feed.sock')
+
+
+def recovery_path(cid):
+    return os.path.join(os.path.dirname(tap_path(cid)), 'heal.sock')
 
 
 def tap_output(fd, audio=False):
@@ -36,11 +41,11 @@ def tap_output(fd, audio=False):
     return ['-time_base:v', '1:90000',
             '-bsf:v', 'h264_mp4toannexb,dump_extra=freq=keyframe,' + video,
             *(['-bsf:a', stamp] if audio else []),
-            '-max_interleave_delta', '70000',
+            '-max_interleave_delta', '10000',
             '-f', 'fifo', '-fifo_format', 'mpegts', '-queue_size', '48',
             '-drop_pkts_on_overflow', '1', '-restart_with_keyframe', '1',
             '-attempt_recovery', '1', '-recover_any_error', '1', '-recovery_wait_time', '1',
-            '-format_opts', 'flush_packets=1:mpegts_flags=+pat_pmt_at_frames:pes_payload_size=0:max_interleave_delta=60000',
+            '-format_opts', 'flush_packets=1:mpegts_flags=+pat_pmt_at_frames:pes_payload_size=0:max_interleave_delta=10000',
             'pipe:' + str(fd)]
 
 
@@ -64,6 +69,20 @@ def _join_point(data):
                 and data[i-TS:i-TS+3] == b'\x47\x50\x00'):
             return data[i-2*TS:]
     return None
+
+
+def _primer(group):
+    # Only used by the optional decoder. We need one picture for error
+    # concealment, not two seconds of delta frames. This muxer repeats
+    # PAT and PMT immediately before every video PES. Match all three
+    # headers on TS boundaries (never cut on bytes in the H.264 payload).
+    i = 3*TS
+    while (i := group.find(b'\x47\x40\x00', i)) >= 0:
+        if (i % TS == 0 and group[i+TS:i+TS+3] == b'\x47\x50\x00'
+                and group[i+2*TS:i+2*TS+3] == b'\x47\x41\x00'):
+            return group[:i]
+        i += 1
+    return group
 
 
 class LiveTap:
@@ -93,6 +112,7 @@ class LiveTap:
             tap.poll = selectors.DefaultSelector()
             tap.poll.register(tap.read_fd, selectors.EVENT_READ)
             tap.poll.register(tap.listener, selectors.EVENT_READ)
+            tap.open_recovery(cid)
             tap.thread = threading.Thread(target=tap.run, name='tap-' + cid, daemon=True)
             tap.thread.start()
             return tap
@@ -109,6 +129,39 @@ class LiveTap:
         self.gop = bytearray()
         self.gop_start = self.gop_end = 0
         self.unsafe_until = 0
+        self.recovery = self.recovery_id = self.recovery_reader = None
+        self.damaged = self.previous = b''
+        self.previous_start = 0
+
+    def open_recovery(self, cid):
+        # Optional, separate local reader. A regular publisher must never
+        # start with a group that crossed a known RTP discontinuity.
+        try:
+            self.recovery_path = recovery_path(cid)
+            if os.path.lexists(self.recovery_path):
+                if not stat.S_ISSOCK(os.lstat(self.recovery_path).st_mode):
+                    return
+                os.unlink(self.recovery_path)
+            self.recovery = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.recovery.bind(self.recovery_path)
+            self.recovery_id = os.lstat(self.recovery_path)
+            os.chmod(self.recovery_path, 0o600)
+            self.recovery.listen(1)
+            self.recovery.setblocking(False)
+            self.poll.register(self.recovery, selectors.EVENT_READ)
+        except (OSError, ValueError):
+            self.close_recovery()
+
+    def close_recovery(self):
+        if self.recovery:
+            self.recovery.close()
+            self.recovery = None
+        try:
+            if self.recovery_id and os.path.samestat(self.recovery_id, os.lstat(self.recovery_path)):
+                os.unlink(self.recovery_path)
+        except OSError:
+            pass
+        self.recovery_id = None
 
     def discontinuity(self):
         # An RTP gap can be reported just before or after the affected PES
@@ -135,6 +188,7 @@ class LiveTap:
             self.read_fd = None
         if self.listener:
             self.listener.close()
+        self.close_recovery()
         try:
             if self.identity and os.path.samestat(self.identity, os.lstat(self.path)):
                 os.unlink(self.path)
@@ -142,16 +196,26 @@ class LiveTap:
             pass
 
     def drop(self, client):
+        if client is self.recovery_reader:
+            self.recovery_reader = None
         self.clients.pop(client, None)
         self.poll.unregister(client)
         client.close()
 
-    def accept(self):
+    def accept(self, recovery=False):
         try:
-            client, _ = self.listener.accept()
+            client, _ = (self.recovery if recovery else self.listener).accept()
         except BlockingIOError:
             return
-        if len(self.clients) >= MAX_READERS:
+        except OSError:
+            if not recovery:
+                raise
+            # A problem on the optional socket must not stop the main tap.
+            self.poll.unregister(self.recovery)
+            self.close_recovery()
+            return
+        if (self.recovery_reader is not None if recovery else
+                len(self.clients) - int(self.recovery_reader is not None) >= MAX_READERS):
             client.close()
             return
         try:
@@ -161,19 +225,33 @@ class LiveTap:
         except OSError:
             client.close()
             return
-        if self.gop and time.monotonic() >= self.unsafe_until:
+        if recovery:
+            self.recovery_reader = client
+            now = time.monotonic()
+            group = self.gop or self.damaged
+            if not group or now - self.gop_end > MAX_GOP_IDLE or now - self.gop_start > MAX_GOP_AGE:
+                self.drop(client)
+                return
+            # Give the software decoder one reference for concealment.
+            # The age prefix lets it skip the *display* of all previous frames.
+            prev = self.previous if now - self.previous_start <= 2*MAX_GOP_AGE else b''
+            age = now - (self.previous_start if prev else self.gop_start)
+            self.send(client, struct.pack('!I', round(age*1000)) + _primer(prev) + group)
+        elif self.gop and time.monotonic() >= self.unsafe_until:
             self.send(client, self.gop)
 
     def send(self, client, data=b''):
         pending = self.clients[client]
         if pending:
             buf, deadline = pending
-            if len(buf) + len(data) > MAX_PENDING or time.monotonic() > deadline:
+            limit = MAX_PENDING * (2 if client is self.recovery_reader else 1)
+            if len(buf) + len(data) > limit or time.monotonic() > deadline:
                 self.drop(client)
                 return
             buf.extend(data)
         else:
-            buf, deadline = bytearray(data), time.monotonic() + .4
+            buf = bytearray(data)
+            deadline = time.monotonic() + (.85 if client is self.recovery_reader else .4)
         try:
             del buf[:client.send(buf)]
         except BlockingIOError:
@@ -197,22 +275,26 @@ class LiveTap:
         # Prime a new publisher from the last keyframe so the browser need
         # only wait for the next one. Keep original timestamps and discard
         # an oversized GOP in full. Existing readers always get live data.
-        if time.monotonic() < self.unsafe_until:
-            self.gop.clear()
-            start = None
+        now = time.monotonic()
+        unsafe = now < self.unsafe_until
         if start:
-            self.gop_start = self.gop_end = time.monotonic()
-            self.gop = bytearray(start) if len(start) <= MAX_GOP else bytearray()
-        elif self.gop:
-            if len(self.gop) + len(data) > MAX_GOP:
-                self.gop.clear()
+            self.previous, self.previous_start = self.gop or self.damaged, self.gop_start
+            self.gop_start = self.gop_end = now
+            group = bytearray(start) if len(start) <= MAX_GOP else bytearray()
+            self.gop, self.damaged = (bytearray(), group) if unsafe else (group, b'')
+        elif self.gop or self.damaged:
+            group = self.gop or self.damaged
+            if len(group) + len(data) > MAX_GOP:
+                group.clear()
             else:
-                self.gop.extend(data)
-                self.gop_end = time.monotonic()
+                group.extend(data)
+                self.gop_end = now
+        if unsafe and self.gop:
+            self.damaged, self.gop = self.gop, bytearray()
         for client, pending in list(self.clients.items()):
             if pending is not None:
                 self.send(client, data)
-            elif start:
+            elif start and not unsafe:
                 self.send(client, start)
 
     def run(self):
@@ -220,8 +302,11 @@ class LiveTap:
             while not self.stopping.is_set():
                 events = self.poll.select(.1)
                 now = time.monotonic()
-                if now < self.unsafe_until or now - self.gop_end > MAX_GOP_IDLE or now - self.gop_start > MAX_GOP_AGE:
+                if now - self.gop_end > MAX_GOP_IDLE or now - self.gop_start > MAX_GOP_AGE:
                     self.gop.clear()
+                    self.damaged = self.previous = b''
+                elif now < self.unsafe_until and self.gop:
+                    self.damaged, self.gop = self.gop, bytearray()
                 for key, flags in events:
                     obj = key.fileobj
                     if obj == self.read_fd:
@@ -231,6 +316,8 @@ class LiveTap:
                         self.forward(chunk)
                     elif obj is self.listener:
                         self.accept()
+                    elif obj is self.recovery:
+                        self.accept(recovery=True)
                     elif obj in self.clients:
                         if flags & selectors.EVENT_READ:
                             self.drop(obj)  # EOF or unexpected upstream data.
@@ -252,3 +339,4 @@ class LiveTap:
                     return
         finally:
             self.gop.clear()
+            self.previous = self.damaged = b''

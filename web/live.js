@@ -173,6 +173,7 @@ function releaseMedia(video){
 }
 function disposePlayer(p) {
   p.dead=true;
+  p.stopPicture?.();
   p.lookup?.abort();
   p.releaseStart?.();
   p.cancelProbe?.();
@@ -183,6 +184,7 @@ function disposePlayer(p) {
   if(p.frameToken!=null)p.video.cancelVideoFrameCallback?.(p.frameToken);
   if(p.next){releaseMedia(p.next);p.next=null;}
   clearTimeout(p.watch);
+  clearTimeout(p.pictureTimer);
   clearTimeout(p.decodeTimer);
   clearTimeout(p.retry);
   clearInterval(p.timer);
@@ -504,7 +506,9 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     p.ready=false;
     updateQuality();
     p.error=true;
+    p.stopPicture?.();
     if(p.frameToken!=null)video.cancelVideoFrameCallback?.(p.frameToken);
+    clearTimeout(p.pictureTimer);
     clearTimeout(p.renew);
     if(p.lease){lease(p,true).catch(()=>{});p.lease=false;}
     clearInterval(p.watch);
@@ -569,6 +573,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   let progress=performance.now(),position=0,blocked=false;
   function measuredFrame(stamp) {
     if(!active())return;
+    p.stopPicture?.();
     // The existing decoder won the race to the next good keyframe. An
     // upgrade from HLS or the relay, on the other hand, should keep trying.
     if(p.cancelProbe&&p.ice?.source==='tap'&&checkingLatency!==p)p.cancelProbe();
@@ -578,6 +583,21 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       // seamless return from the recorder relay keeps the measured gap.
       if(!document.hidden)p.rtcRecoveryMs=recovery.rtcRecoveryMs=Math.max(0,Math.round(stamp-recovery.lostAt));
       delete recovery.lostAt;
+    }
+    if(p.delivery==='rtc'&&p.ice?.source==='tap'&&p.recoverPicture){
+      // Time this from the last actual presentation. Waiting for the next
+      // status poll can add another 250 ms. Never arm on a low-rate feed.
+      clearTimeout(p.pictureTimer);
+      p.regularFrames=stamp-p.frameAt<=130?(p.regularFrames||0)+1:0;
+      if(p.regularFrames>=4&&stamp>=(p.nextPicture||0)){
+        p.pictureTimer=setTimeout(()=>{
+          if(!active()||!p.ready||document.hidden||blocked||p.queued||p.frameAt!==stamp||
+              (p.resumedAt||0)>stamp||performance.now()-stamp>850||
+              !['connected','completed'].includes(p.ice?.state))return;
+          p.nextPicture=performance.now()+1450;
+          p.recoverPicture();
+        },225);
+      }
     }
     p.frameAt=stamp;
     if(!p.lastSample||stamp-p.lastSample>500){
@@ -1011,7 +1031,26 @@ function watchRecording(p,retry){
   p.lastFrame=performance.now();
   let last=-1;
   function progress(time){
-    if(time!==last){p.lastFrame=performance.now();last=time;}
+    if(time===last)return;
+    p.stopPicture?.();
+    clearTimeout(p.pictureTimer);
+    p.lastFrame=performance.now();
+    last=time;
+    if(!video.requestVideoFrameCallback||!ui.playing||video.paused||p.lastFrame<(p.nextPicture||0))return;
+    const speed=ui.speed;
+    // While WebKit waits for a decodable keyframe, the audio clock can
+    // still advance. Only cover that interval, never a paused or held seek.
+    const clock=()=>p.base+reviewSeconds(video)*1000;
+    const then=clock();
+    p.pictureTimer=setTimeout(()=>{
+      if(p.dead||p.error||!p.ready||document.hidden||!ui.playing||speed!==ui.speed||
+        ui.seek===null||video.paused||video.seeking||video.ended||time!==last)return;
+      const at=Math.round(clock());
+      if(at-then<90||at<p.segmentStart||at>=p.end-150||Math.abs(at-ui.seek)>750*speed)return;
+      const query=new URLSearchParams({cam:p.c.id,start:p.segmentStart,format:'pictures',at,rate:speed});
+      p.nextPicture=performance.now()+1450;
+      recoverPicture(p,'playback.mp4?'+query,null,{clock,speed});
+    },Math.max(225,160/speed));
   }
   function sample(_,frame){
     if(p.dead||p.error)return;

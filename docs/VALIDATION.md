@@ -1,5 +1,12 @@
 # VeoVeo preview validation
 
+## 0.9.15 Live continuity and recording time
+
+1. Run four 2688 × 1520 cameras with distinct audio and visible clocks. Measure source to display, receive to display, and longest interval between visible frames separately. Inspect missing video and decoder errors even when the player remains connected. Run local descriptions during the test.
+2. Feed a damaged keyframe and two successive damaged keyframes to WebKit. Compare visible updates with an unchanged viewer using the same source in Live and Recordings. Allow local object URLs in the test browser. Check the original sound, resolution, return to a clean picture and cancellation during navigation, a pause, a seek or a speed change. Count distinct updates separately from native decoder stalls. Confirm that the recording preview uses each frame's own timestamp and skips late frames.
+3. Compare the same moving subject in overlapping camera views and compare common audio. Exercise slowly drifting clocks, a delayed close, a fresh writer, real missing media and a protected item. Check existing and new recordings, playback across file boundaries, event clips and exports. Compare original file hashes.
+4. Check a signed update from 0.9.14, a failed start and recovery. Check viewer access, revocation and load limits. Keep personal footage, diagnostic identifiers and model weights out of releases.
+
 ## 0.9.14 Recording speed
 
 1. Test 0.5×, 1×, 1.5×, 2×, 2.5×, 3× and 4× in Recordings. Verify that a paused cursor stays fixed, changing speed does not replace a healthy player, the active camera retains audio and the recording time advances at the requested rate. Run across segment boundaries at 1520p and compare the displayed frames across four cameras.

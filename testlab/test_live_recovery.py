@@ -1,0 +1,205 @@
+"""Local recovery must never bootstrap a new camera, lease or recording."""
+import io
+import os
+import socket
+import stat
+import struct
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from nvr import live_recovery as bridge, live_tap, realtime
+from testlab import test_live_tap as taps
+
+
+class OptionalSocket(unittest.TestCase):
+    def setUp(self):
+        tap = self.tap = taps.TapTests()
+        self.addCleanup(tap.doCleanups)
+        tap.setUp()
+        self.path = Path(live_tap.recovery_path('gate'))
+
+    def join(self):
+        client = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        client.settimeout(1)
+        client.connect(str(self.path))
+        return client
+
+    def test_safe_regular_joins_and_private_primer(self):
+        feed = self.tap.launch()
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+        reader = self.tap.connect()
+        self.tap.wait_for(lambda: len(feed.clients) == 1)
+        group = taps.IDR + taps.DELTA
+        os.write(feed.write_fd, group)
+        self.assertEqual(reader.recv(len(group), socket.MSG_WAITALL), group)
+        feed.discontinuity()
+        os.write(feed.write_fd, group)
+        self.assertEqual(reader.recv(len(group), socket.MSG_WAITALL), group)
+        self.assertFalse(feed.gop)
+        late = self.tap.connect()
+        aux = self.join()
+        age, = struct.unpack('!I', aux.recv(4, socket.MSG_WAITALL))
+        self.assertLess(age, 1000)
+        expected = taps.IDR + group
+        self.assertEqual(aux.recv(len(expected), socket.MSG_WAITALL), expected)
+        self.assertEqual(self.join().recv(1), b'')
+        with self.assertRaises(BlockingIOError):
+            late.setblocking(False)
+            late.recv(1)
+        feed.unsafe_until = 0
+        os.write(feed.write_fd, taps.IDR)
+        late.settimeout(1)
+        self.assertEqual(late.recv(len(taps.IDR), socket.MSG_WAITALL), taps.IDR)
+        feed.close()
+        self.assertFalse(self.path.exists())
+
+    def test_primer_avoids_decoding_stale_deltas_and_preserves_split_payloads(self):
+        idr = taps.IDR + b'\x11' + taps.DELTA + b'\x00'*(live_tap.TS - 1)
+        self.assertEqual(live_tap._primer(idr + taps.DELTA*39), idr)
+        self.assertEqual(live_tap._primer(idr), idr)
+        self.assertEqual(live_tap._primer(b''), b'')
+
+    def test_bad_path_and_empty_recovery_do_not_disable_primary(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_bytes(b'untouched')
+        feed = self.tap.launch()
+        self.assertIsNone(feed.recovery)
+        self.tap.connect()
+        self.tap.wait_for(lambda: len(feed.clients) == 1)
+        feed.close()
+        self.assertEqual(self.path.read_bytes(), b'untouched')
+        self.path.unlink()
+        second = self.tap.launch()
+        self.assertEqual(self.join().recv(4), b'')
+        self.assertTrue(second.thread.is_alive())
+
+    def test_oversized_clock_never_launches_child(self):
+        feed = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        feed.bind(str(self.path))
+        feed.listen(1)
+        def write():
+            with feed.accept()[0] as peer:
+                peer.sendall(struct.pack('!I', 60000))
+        thread = threading.Thread(target=write,daemon=True)
+        thread.start()
+        with patch.object(bridge.C, 'spawn') as spawn:
+            self.assertEqual(list(bridge._pictures('gate',lambda: True)), [])
+            spawn.assert_not_called()
+        thread.join(1)
+        self.assertFalse(thread.is_alive())
+
+
+class Recovery(unittest.TestCase):
+    def setUp(self):
+        self.session = object()
+        self.source = SimpleNamespace(cid='gate',origin='tap',done=threading.Event(),
+            viewers={'key':(self.session,time.monotonic()+20,'live-lease')})
+        self.enterContext(patch.object(realtime, '_pool', {'gate':self.source}))
+        self.enterContext(patch.object(bridge, '_workers', {}))
+        self.enterContext(patch.object(bridge, '_next_start', {}))
+        self.handler = Mock(wfile=io.BytesIO())
+        self.handler.session.return_value = self.session
+
+    def test_requires_current_owner_camera_and_published_tap_lease(self):
+        check = lambda: bridge._owns('gate',self.session,'key')
+        self.assertTrue(check())
+        for camera,session,key in [('east',self.session,'key'),('gate',object(),'key'),
+                                   ('gate',self.session,{}),('gate',self.session,'x'*65)]:
+            self.assertFalse(bridge._owns(camera,session,key))
+        self.source.origin='camera'
+        self.assertFalse(check())
+        self.source.origin='tap'
+        self.source.done.set()
+        self.assertFalse(check())
+        self.source.done.clear()
+        with patch.dict(self.source.viewers,key=(self.session,time.monotonic()+20,None)):
+            self.assertFalse(check())
+        realtime.logout(self.session)
+        self.assertFalse(check())
+        with patch.object(bridge, '_subscribe') as launch:
+            bridge.serve(self.handler,'gate',self.session,'key')
+            launch.assert_not_called()
+            self.assertEqual(self.handler.send_error_json.call_args.args[0],404)
+
+    def test_limited_shared_work_and_disconnect(self):
+        ready = threading.Event()
+        def wait(cid,needed):
+            ready.wait(2)
+            if needed():
+                yield b'unused'
+        with patch.object(bridge,'_pictures',wait):
+            one = bridge._subscribe('a','one')
+            two = bridge._subscribe('b','two')
+            try:
+                self.assertIsNone(bridge._subscribe('c','three'))
+                self.assertIsNone(bridge._subscribe('a','one'))
+                self.assertIs(one,bridge._subscribe('a','other'))
+                self.assertTrue(one.needed())
+                one.until = 0
+                self.assertFalse(one.needed())
+            finally:
+                ready.set()
+                one.join(2)
+                two.join(2)
+            self.assertFalse(bridge._workers)
+            self.assertIsNone(bridge._subscribe('b','too-soon'))
+
+    def test_session_rechecked_and_no_cache_or_extra_frames_after_logout(self):
+        worker = bridge._Decoder('gate')
+        worker.readers.add('key')
+        worker.read = Mock(side_effect=[(time.monotonic()-1,b'stale'),
+                                       (time.monotonic(),b'now'),(time.monotonic(),b'later')])
+        self.handler.session.side_effect = [self.session,self.session,None]
+        with patch.object(bridge,'_subscribe',return_value=worker):
+            bridge.serve(self.handler,'gate',self.session,'key')
+        self.handler.send_header.assert_any_call('Cache-Control','private, no-store')
+        self.assertEqual(self.handler.wfile.getvalue(),struct.pack('!I',3)+b'now')
+        self.assertFalse(worker.readers)
+
+    def test_decoder_has_only_pipe_input_and_one_video_output(self):
+        cmd = bridge._command(1200)
+        self.assertEqual(cmd[cmd.index('-protocol_whitelist')+1],'pipe')
+        self.assertEqual(cmd[cmd.index('-i')+1],'pipe:0')
+        self.assertIn('-an',cmd)
+        self.assertEqual(cmd[-1],'pipe:1')
+        self.assertNotIn('rtsp',' '.join(cmd))
+
+    def test_only_paired_timestamps_from_the_filter_leave_the_decoder(self):
+        command = [sys.executable, '-c', r"""
+import os
+os.write(2,b'[Parsed_showinfo_1 @ 0xf00] n: 0 pts: 25 pts_time:0.025 test\n')
+os.write(1,b'\xff\xd8one\xff\xd9\xff\xd8two\xff\xd9\xff\xd8unpaired\xff\xd9')
+os.write(2,b'[Parsed_showinfo_1 @ 0xf00] n: 1 pts: 145 pts_time:0.145 test\n')
+"""]
+        with open(os.devnull,'rb') as media:
+            self.assertEqual(list(bridge._decode(command,lambda:True,fd=media.fileno())),
+                             [(25,b'\xff\xd8one\xff\xd9'),(145,b'\xff\xd8two\xff\xd9')])
+
+    def test_archive_uses_pinned_fd_and_stops_at_revocation_or_end(self):
+        with open(os.devnull,'rb') as media:
+            fd = media.fileno()
+            def images(cmd, needed, **kwargs):
+                self.assertEqual(kwargs['fd'],fd)
+                expected = '/proc/self/fd/' if sys.platform.startswith('linux') else '/dev/fd/'
+                self.assertEqual(cmd[cmd.index('-i')+1],expected+str(fd))
+                self.assertIn('-an',cmd)
+                self.assertIn('-nostdin',cmd)
+                self.assertFalse(any('://' in arg for arg in cmd))
+                yield 700,b'first'
+                yield 730,b'after'
+            with patch.object(bridge,'_decode',images):
+                self.handler.session.side_effect = [self.session,self.session,None]
+                bridge.recorded(self.handler,'gate',fd,3000,5000,1)
+                self.assertNotIn('gate',bridge._playing)
+                self.assertEqual(self.handler.wfile.getvalue(),struct.pack('!II',5,3000)+b'first')
+                self.handler.session.side_effect = None
+                bridge.recorded(self.handler,'gate',fd,3000,5000,1)
+                self.assertEqual(self.handler.send_error_json.call_args.args[0],503)
+                bridge.recorded(self.handler,'hall',fd,3000,3010,1)
+                self.assertEqual(self.handler.wfile.getvalue(),2*(struct.pack('!II',5,3000)+b'first'))

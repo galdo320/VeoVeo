@@ -418,7 +418,7 @@ def _decode(fd, offset):
     # streams, HLS playlist, temporary files or extra camera connections.
     cmd = [C.FFMPEG, '-nostdin', '-loglevel', 'error', '-filter_threads', '1',
            '-ss', '%.3f' % (offset / 1000), '-threads', '1', '-protocol_whitelist', 'file',
-           '-f', 'mov', '-i', '/dev/fd/%d' % fd, '-map', '0:v:0', '-an', '-sn', '-dn',
+           '-f', 'mov', '-i', C.media_fd(fd), '-map', '0:v:0', '-an', '-sn', '-dn',
            '-vf', 'scale=320:180:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1',
            '-frames:v', '1', '-threads', '1', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1']
     result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,

@@ -316,6 +316,12 @@ def mask_url(url):
     return '[camera stream]'
 
 
+def media_fd(fd):
+    """Refer only to the open descriptor inherited by the media reader."""
+    # A minimal Linux image can mount proc without creating /dev/fd.
+    return ('/proc/self/fd/' if sys.platform.startswith('linux') else '/dev/fd/') + str(fd)
+
+
 def spawn(cmd, **kw):
     """Never run Python callbacks in the forked child of a threaded worker."""
     if sys.platform.startswith('linux'):

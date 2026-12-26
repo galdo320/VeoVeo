@@ -14,7 +14,7 @@ The 0.8 and 0.9 previews use runtime **2**. Application updates cover the dashbo
 
 ## Optional local AI components
 
-Updating from **0.9.0**, **0.9.3**, **0.9.4**, **0.9.5**, **0.9.6**, **0.9.7**, **0.9.8**, **0.9.9**, **0.9.10**, **0.9.11**, **0.9.12** or **0.9.13** to **0.9.14** keeps your local AI choices and downloaded models. On a new installation or when updating from 0.8, local AI starts off. The application update restarts the services once. You can then download models and change AI settings without restarting the recorder. First confirm that your cameras are recording as expected.
+Updating from **0.9.0**, **0.9.3**, **0.9.4**, **0.9.5**, **0.9.6**, **0.9.7**, **0.9.8**, **0.9.9**, **0.9.10**, **0.9.11**, **0.9.12**, **0.9.13** or **0.9.14** to **0.9.15** keeps your local AI choices and downloaded models. On a new installation or when updating from 0.8, local AI starts off. The application update restarts the services once. You can then download models and change AI settings without restarting the recorder. First confirm that your cameras are recording as expected.
 
 On the local network, use **Settings → Local AI → Download detection tools**. When the files are ready, switch on **Object detection**. Face matching and Gemma descriptions each need a separate opt-in. See [Local AI](LOCAL-AI.md) for memory, disk space, consent and compatibility.
 
@@ -75,26 +75,26 @@ The second command is for a publisher with an external RSA signing key. A fork m
 
 | File | Purpose |
 | --- | --- |
-| `VeoVeo-App-0.9.14.zip` | Application code for the dashboard updater |
-| `VeoVeo-App-0.9.14.zip.sig` | Detached signature over the exact ZIP bytes |
-| `VeoVeo-App-0.9.14.pub.pem` | Public verification key |
+| `VeoVeo-App-0.9.15.zip` | Application code for the dashboard updater |
+| `VeoVeo-App-0.9.15.zip.sig` | Detached signature over the exact ZIP bytes |
+| `VeoVeo-App-0.9.15.pub.pem` | Public verification key |
 
 The separate platform ZIPs are first-install kits. The app signature covers the app ZIP only. Compare the kit's SHA-256 digest with the release checksums to catch damaged or incomplete downloads.
 
-For remote access, include `VeoVeo-Tailscale-0.9.14-linux-amd64.gz`, `VeoVeo-Tailscale-Notices.txt`, `VeoVeo-TSVerify-0.9.14-linux-amd64.gz` and `VeoVeo-TSVerify-Notices.txt` with the application release. The [build script](../remote/build.sh) produces the compressed Linux component. Confirm that the archive, executable and verifier SHA-256 digests match the values pinned by the app before signing the app ZIP. Users do not need to install these files manually.
+For remote access, include `VeoVeo-Tailscale-0.9.15-linux-amd64.gz`, `VeoVeo-Tailscale-Notices.txt`, `VeoVeo-TSVerify-0.9.15-linux-amd64.gz` and `VeoVeo-TSVerify-Notices.txt` with the application release. The [build script](../remote/build.sh) produces the compressed Linux component. Confirm that the archive, executable and verifier SHA-256 digests match the values pinned by the app before signing the app ZIP. Users do not need to install these files manually.
 
-Include both optional captioning assets in the 0.9.14 release. Verify the compressed and extracted executable digests against [the app pins](../nvr/ai_assets.py). The model weights download separately from upstream sources.
+Include both optional captioning assets in the 0.9.15 release. Verify the compressed and extracted executable digests against [the app pins](../nvr/ai_assets.py). The model weights download separately from upstream sources.
 
 | File | Purpose |
 | --- | --- |
-| `VeoVeo-GemmaRuntime-0.9.14-linux-amd64.gz` | CPU-only Linux x86-64 captioning executable |
+| `VeoVeo-GemmaRuntime-0.9.15-linux-amd64.gz` | CPU-only Linux x86-64 captioning executable |
 | `VeoVeo-GemmaRuntime-Notices.txt` | Runtime sources, dependencies and license notices |
 
 ## Recording through a disconnect
 
-0.9.14 includes a small FFmpeg variant for supported RTSP inputs. The Synology SPK includes the x86-64 copy. On a compatible Linux dashboard upgrade, the recorder may fetch the matching binary once from the same release. It checks the size and SHA-256 of both the download and the executable against the signed application. Existing camera settings and archived files are left alone. If the helper is missing, unavailable or incompatible, the regular recorder remains available. VeoVeo does not restart a healthy stream to switch writers. The universal Mac app includes the change in its own media tools.
+0.9.15 includes a small FFmpeg variant for supported RTSP inputs. The Synology SPK includes the x86-64 copy. On a compatible Linux dashboard upgrade, the recorder may fetch the matching binary once from the same release. It checks the size and SHA-256 of both the download and the executable against the signed application. Existing camera settings and archived files are left alone. If the helper is missing, unavailable or incompatible, the regular recorder remains available. VeoVeo does not restart a healthy stream to switch writers. The universal Mac app includes the change in its own media tools.
 
-Include `VeoVeo-Writer-0.9.14-linux-amd64.gz`, `VeoVeo-Writer-0.9.14-linux-arm64.gz` and `VeoVeo-Writer-Notices.txt`. See [the build script](../tools/build_writer.py), [the change to FFmpeg](../tools/ffmpeg-5.1.9-rtsp.patch) and the source archive. The ARM64 writer is for compatible Linux deployments. The DSM installer remains x86-64.
+Include `VeoVeo-Writer-0.9.15-linux-amd64.gz`, `VeoVeo-Writer-0.9.15-linux-arm64.gz` and `VeoVeo-Writer-Notices.txt`. See [the build script](../tools/build_writer.py), [the change to FFmpeg](../tools/ffmpeg-5.1.9-rtsp.patch) and the source archive. The ARM64 writer is for compatible Linux deployments. The DSM installer remains x86-64.
 
 ## Privacy and publication
 

@@ -843,17 +843,65 @@ def _clock_start(original, raw, duration, mtime_ns):
     return closed - duration
 
 
-def _restore_index(row):
+def _drift_start(cam, path, original, duration, mtime_ns):
+    """Estimate the start of a regular segment from two verified closes.
+
+    A nominal 20 fps track can actually arrive at 20.06 fps. The writer's
+    media epoch then walks several seconds away from other cameras before
+    it resets. Do not move a segment on the strength of its mtime alone.
+    Keep half the measured rate error at each edge, not an accumulating
+    error throughout the recording. Never change the length of the movie.
+    """
+    name = CLOSED.fullmatch(os.path.basename(path))
+    if (not name or int(name[1]) != original or int(name[3]) == 0 or not mtime_ns
+            or duration < 10000 or abs(duration - C.SEGMENT_SECONDS * 1000) > 3000):
+        return None
+    closed = mtime_ns // 1000000
+    offset = closed - duration - original
+    if closed > C.now_ms() + 200 or not 100 <= abs(offset) <= 5500:
+        return None
+    prev = C.db().execute("""SELECT s.*,i.inode,i.mtime_ns FROM segments s
+        JOIN recording_identity i ON i.path=s.path
+        WHERE s.cam=? AND s.start_ms<? ORDER BY s.start_ms DESC LIMIT 1""",
+        (cam, original)).fetchone()
+    if (not prev or not isinstance(prev['path'], str) or
+            not all(isinstance(prev[field], int) and prev[field] > 0
+                    for field in ('inode', 'mtime_ns', 'dur_ms'))):
+        return None
+    earlier = CLOSED.fullmatch(os.path.basename(prev['path']))
+    if (not earlier or name[2] != earlier[2] or int(earlier[3]) + 1 != int(name[3])
+            or abs(prev['dur_ms'] - C.SEGMENT_SECONDS * 1000) > 3000
+            or abs(int(earlier[1]) + prev['dur_ms'] - original) > 250):
+        return None
+    before = prev['mtime_ns'] // 1000000
+    if (abs(closed - before - duration) > min(600, duration // 100)
+            or (before - original) * offset <= 0 or abs(before - original) > 5500):
+        return None
+    from . import filmstrip
+    try:
+        with filmstrip._open(prev):
+            start = (before + closed - duration) // 2
+    except (OSError, ValueError):
+        return None
+    return start if abs(start - original) >= 150 else None
+
+
+def _restore_index(row, *, drift=False):
     """Adjust only the index. Validate identity before reading and at commit."""
     from . import filmstrip
     if (C.recording_root() not in C.ALLOWED_ROOTS or not C.SAFE_ID.fullmatch(row['cam'])
             or not CLOSED.fullmatch(os.path.basename(row['path']))):
         return False
     with filmstrip._open(row) as (fd, info):
-        fix = filmstrip.timing_fix(fd, row['dur_ms'])
-        if not fix or not fix.rebuilt:
-            return False
-        start = _clock_start(row['start_ms'], row['dur_ms'], fix.duration_ms, info.st_mtime_ns)
+        if drift:
+            duration = row['dur_ms']
+            start = _drift_start(row['cam'], row['path'], row['start_ms'], duration, info.st_mtime_ns)
+        else:
+            fix = filmstrip.timing_fix(fd, row['dur_ms'])
+            if not fix or not fix.rebuilt:
+                return False
+            duration = fix.duration_ms
+            start = _clock_start(row['start_ms'], row['dur_ms'], duration, info.st_mtime_ns)
         if start is None:
             return False
         db = C.db()
@@ -868,7 +916,7 @@ def _restore_index(row):
                 AND NOT EXISTS(SELECT 1 FROM segments WHERE cam=? AND start_ms=? AND id<>?)
                 AND NOT EXISTS(SELECT 1 FROM recording_clock WHERE segment_id=?)
                 AND EXISTS(SELECT 1 FROM recording_identity WHERE path=? AND inode=? AND mtime_ns=?)""",
-                (start, fix.duration_ms, row['id'], row['cam'], row['path'], row['start_ms'],
+                (start, duration, row['id'], row['cam'], row['path'], row['start_ms'],
                  row['dur_ms'], info.st_size, row['cam'], start, row['id'], row['id'],
                  row['path'], info.st_ino, info.st_mtime_ns))
             if not changed.rowcount:
@@ -923,14 +971,19 @@ class Indexer(threading.Thread):
         db = C.db()
         before = db.execute('SELECT MAX(id) FROM segments').fetchone()[0]
         while before:
-            rows = db.execute("""SELECT id, dur_ms FROM segments
+            rows = db.execute("""SELECT id, dur_ms, start_ms FROM segments
                 WHERE id<=? ORDER BY id DESC LIMIT 256""", (before,)).fetchall()
             if not rows:
                 break
             before = rows[-1][0] - 1
-            for ident, duration in rows:
+            recent = C.now_ms() - 86400000
+            for ident, duration, start in rows:
                 if duration and abs(duration - C.SEGMENT_SECONDS*1000) > 1000:
-                    yield ident
+                    yield ident, False
+                elif start and start >= recent and duration:
+                    # Check only the most recent day for small clock drift.
+                    # This pass reads file identity, never decodes pictures.
+                    yield ident, True
             yield None
 
     def repair_idle(self):
@@ -938,16 +991,17 @@ class Indexer(threading.Thread):
         for _ in range(12):
             if not _closed.empty() or self.stop_flag.is_set() or time.monotonic() >= deadline:
                 return
-            ident = next(self.clock_history, None)
-            if ident is None:
+            candidate = next(self.clock_history, None)
+            if candidate is None:
                 return
+            ident, drift = candidate
             row = C.db().execute("""SELECT s.*,i.inode,i.mtime_ns FROM segments s
                 JOIN cameras cam ON cam.id=s.cam JOIN recording_identity i ON i.path=s.path
                 WHERE s.id=? AND NOT EXISTS (SELECT 1 FROM recording_clock WHERE segment_id=s.id)""",
                 (ident,)).fetchone()
             if row and row['inode'] and C.SAFE_ID.fullmatch(row['cam']):
                 try:
-                    _restore_index(row)
+                    _restore_index(row, drift=drift)
                 except (OSError, ValueError):
                     pass  # Evicted, replaced or unreadable. Leave its index alone.
 
@@ -1073,6 +1127,8 @@ class Indexer(threading.Thread):
             original = start
             if raw is not None:
                 start = _clock_start(original, raw, dur, st.st_mtime_ns) or original
+            else:
+                start = _drift_start(cam['id'], path, original, dur, st.st_mtime_ns) or original
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 current = path.stat(follow_symlinks=False)
@@ -1081,6 +1137,7 @@ class Indexer(threading.Thread):
                 # A retried notification for the same path is idempotent. A
                 # second recording that resolves to the very same millisecond
                 # after an interrupted restart must retain its own index slot.
+                corrected = raw is not None or start != original
                 while db.execute('SELECT 1 FROM segments WHERE cam=? AND start_ms=?',
                                  (cam['id'], start)).fetchone():
                     start += 1
@@ -1088,8 +1145,8 @@ class Indexer(threading.Thread):
                                  (cam['id'], os.fspath(path), start, dur, st.st_size))
                 if row.rowcount:
                     storage.remember_file(path)
-                    if raw is not None:
-                        db.execute('INSERT INTO recording_clock VALUES(?,?,?)', (row.lastrowid, original, raw))
+                    if corrected:
+                        db.execute('INSERT INTO recording_clock VALUES(?,?,?)', (row.lastrowid, original, raw or dur))
         except FileNotFoundError:
             pass
         except (OSError, RuntimeError, subprocess.TimeoutExpired, KeyError, ValueError) as exc:

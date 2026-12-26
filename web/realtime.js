@@ -71,9 +71,9 @@ function sampleRTCBuffer(p,report,stamp){
   if(stamp-prior.stamp<1100){p.bufferWindow=prior;return;}
   const ms=Math.round((seconds-prior.seconds)*1000/(count-prior.count));
   p.recentBufferMs=ms;
-  // A decoder holding 650 ms leaves very little time for capture,
+  // A decoder holding half a second leaves little time for capture,
   // forwarding and presentation. Require sustained delay, not one burst.
-  p.slowWindows=ms>=650 ? Math.min(3,(p.slowWindows||0)+1) : 0;
+  p.slowWindows=ms>=500 ? Math.min(3,(p.slowWindows||0)+1) : 0;
 }
 let checkingLatency=null;
 function tryFresherRTC(p,stamp,adopt){
@@ -282,6 +282,120 @@ function tailnetAnswer(answer,ip){
   return lines.join('\r\n');
 }
 
+// Only the recording form includes a media timestamp (ms into the file).
+// Neither form can advance the playhead or satisfy the primary watchdog.
+async function readRecovery(reader,show,timed=false){
+  const head=timed?8:4;
+  let bytes=new Uint8Array(head), offset=0, header=true, point=-1;
+  while(true){
+    const {value,done}=await reader.read();
+    if(done)return;
+    let start=0;
+    while(start<value.length){
+      const n=Math.min(bytes.length-offset,value.length-start);
+      bytes.set(value.subarray(start,start+n),offset);
+      offset+=n;
+      start+=n;
+      if(offset!==bytes.length)continue;
+      if(header){
+        const fields=new DataView(bytes.buffer), size=fields.getUint32(0);
+        if(size<4||size>1536*1024)return;
+        if(timed){
+          const time=fields.getUint32(4);
+          if(time<=point)return;
+          point=time;
+        }
+        bytes=new Uint8Array(size);
+      }else{
+        if(bytes[0]!==255||bytes[1]!==216||bytes.at(-2)!==255||bytes.at(-1)!==217)return;
+        if(timed)await show(bytes,point);
+        else show(bytes);
+        bytes=new Uint8Array(head);
+      }
+      header=!header;
+      offset=0;
+    }
+  }
+}
+
+function recoverPicture(p,path,viewer,recording=null){
+  if(p.stopPicture||p.dead||document.hidden||(!viewer&&!recording)||!p.video.isConnected||p.video.paused||
+      !p.video.requestVideoFrameCallback||p.video===document.pictureInPictureElement)return;
+  const rect=p.video.getBoundingClientRect();
+  if(!rect.width||!rect.height||rect.bottom<=0||rect.top>=innerHeight||rect.right<=0||rect.left>=innerWidth)return;
+  const abort=new AbortController(), last=p.frameAt;
+  let showing,pending,note,timer;
+  function clear(img){
+    if(!img)return;
+    img.onload=img.onerror=null;
+    img.remove();
+    URL.revokeObjectURL(img.src);
+  }
+  function stop(){
+    if(p.stopPicture!==stop)return;
+    p.stopPicture=null;
+    abort.abort();
+    clearTimeout(timer);
+    document.removeEventListener('visibilitychange',stop);
+    if(recording)for(const event of ['pause','seeking','ratechange','ended'])p.video.removeEventListener(event,stop);
+    clear(pending);
+    clear(showing);
+    note?.remove();
+  }
+  function show(bytes,at){
+    if(abort.signal.aborted||p.dead||document.hidden||p.frameAt!==last||p.video.paused)return stop();
+    clear(pending);
+    const img=pending=new Image();
+    img.alt='';
+    img.className='recoveredPicture';
+    img.onload=()=>{
+      if(abort.signal.aborted||pending!==img)return;
+      if(p.frameAt!==last||p.dead||p.video.paused||!p.video.isConnected||p.video.parentNode!==p.media||
+         img.naturalWidth!==p.video.videoWidth||img.naturalHeight!==p.video.videoHeight)return stop();
+      if(recording&&Math.abs(recording.clock()-at)>180*recording.speed){
+        clear(pending);
+        pending=null;
+        return;
+      }
+      if(!note){
+        note=document.createElement('span');
+        note.className='pictureNotice';
+        note.textContent=t('Recovering · Picture may be incomplete','Recuperando · La imagen puede estar incompleta');
+        p.media.append(note);
+      }
+      p.media.insertBefore(img,note);
+      clear(showing);
+      pending=null;
+      showing=img;
+      clearTimeout(timer);
+      timer=setTimeout(stop,550);
+    };
+    img.onerror=stop;
+    img.src=URL.createObjectURL(new Blob([bytes],{type:'image/jpeg'}));
+  }
+  async function timed(bytes,point){
+    const at=p.segmentStart+point;
+    if(at>=p.end||at<p.base||abort.signal.aborted)return stop();
+    const wait=(at-recording.clock())/recording.speed;
+    if(wait>500)return stop();
+    if(wait>0)await new Promise(resolve=>setTimeout(resolve,wait));
+    if(abort.signal.aborted)return;
+    const age=(recording.clock()-at)/recording.speed;
+    if(age>=-40&&age<=165)show(bytes,at);
+  }
+  p.stopPicture=stop;
+  timer=setTimeout(stop,1200);
+  document.addEventListener('visibilitychange',stop);
+  if(recording)for(const event of ['pause','seeking','ratechange','ended'])p.video.addEventListener(event,stop);
+  const request=recording?{headers:{'X-VeoVeo-Playback':'1'}}:{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'recover-picture',viewer})};
+  fetch('/api/'+path,{...request,mode:'same-origin',redirect:'error',cache:'no-store',signal:abort.signal})
+    .then(r=>{
+      if(r.ok&&r.body?.getReader&&r.headers.get('Content-Type')==='application/octet-stream')
+        return readRecovery(r.body.getReader(),recording?timed:show,!!recording);
+    }).catch(()=>{}).finally(stop);
+}
+
 function openPeer(p,play,fail){
   const pc=new RTCPeerConnection({iceServers:[],bundlePolicy:'max-bundle'});
   const stream=new MediaStream(), path='cameras/'+p.c.id+'/webrtc';
@@ -396,6 +510,7 @@ function openPeer(p,play,fail){
   },8500);
   p.closePeer=()=>{
     if(closed)return;
+    p.stopPicture?.();
     iceState();
     // Keep the reason for switching to the recorder or to HLS.
     const failure=rtcFailures.get(p.c.id);
@@ -465,6 +580,7 @@ function openPeer(p,play,fail){
     renewedAt=Date.now();
     if(closed){closeViewer(viewer);return;}
     if(['camera','tap','recorder'].includes(result.source))ice.source=result.source;
+    if(ice.source==='tap')p.recoverPicture=()=>{if(!closed)recoverPicture(p,path,viewer);};
     if(p.tapOnly&&ice.source!=='tap')return fail(t('Shared feed unavailable','Señal compartida no disponible'));
     stage=t('Browser rejected the media format','El navegador rechazó el formato multimedia');
     const tailIP=response.headers?.get?.('X-VeoVeo-Tailnet-IPv4');

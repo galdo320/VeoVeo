@@ -50,8 +50,10 @@ def needs_arrival_clock(cam_id):
         # A collapsed video track can be shorter than a second, while its
         # audio extends several minutes. No matching gap/overlap is needed
         # when both sample tables prove that the media clock collapsed.
+        # A shift of the index alone does not imply a collapsed video track.
         if db.execute("""SELECT 1 FROM segments s JOIN recording_clock c ON c.segment_id=s.id
-                         WHERE s.cam=? AND s.start_ms>=? LIMIT 1""", (cam_id, cutoff)).fetchone():
+                         WHERE s.cam=? AND s.start_ms>=? AND c.old_dur_ms<>s.dur_ms LIMIT 1""",
+                      (cam_id, cutoff)).fetchone():
             return True
         budget = 3
         suspect = db.execute("""SELECT s.*,i.inode,i.mtime_ns FROM segments s
@@ -119,7 +121,7 @@ def _probe(fd):
     args = [C.FFPROBE, '-v', 'error', '-threads', '1', '-protocol_whitelist', 'file',
             '-f', 'mov', '-read_intervals', '%+#96', '-count_frames', '-count_packets',
             '-show_entries', 'stream=codec_type,codec_name,width,height,nb_read_frames,nb_read_packets',
-            '-of', 'json', '-i', '/dev/fd/%d' % fd]
+            '-of', 'json', '-i', C.media_fd(fd)]
     process = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, pass_fds=(fd,), timeout=5)
     if process.returncode:

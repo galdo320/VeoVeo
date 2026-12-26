@@ -1,0 +1,298 @@
+"""Short, optional picture recovery while a player waits on a damaged frame.
+
+Live viewers share a decoder fed by an existing WebRTC lease. A recording
+preview reads one pinned MP4 and carries its original sample timestamps.
+Neither path can open a camera, write a movie, or replace the user's audio.
+"""
+from collections import deque
+from contextlib import closing
+import os
+import re
+import select
+import socket
+import stat
+import struct
+import subprocess
+import threading
+import time
+
+from . import common as C, realtime
+from .live_tap import recovery_path, MAX_GOP_AGE
+
+
+MAX_FRAME = 1536 * 1024
+MAX_DECODERS = 2
+LIFETIME = 5
+_guard = threading.Lock()
+_workers = {}
+_playing = set()
+_next_start = {}
+
+
+def _owns(cid, session, key):
+    if not session or not isinstance(key, str) or not 1 <= len(key) <= 64:
+        return False
+    with realtime._lock:
+        for src in realtime._pool.values():
+            if src.cid == cid and src.origin == 'tap' and not src.done.is_set():
+                lease = src.viewers.get(key)
+                if lease and lease[0] is session and lease[1] > time.monotonic() and lease[2]:
+                    return True
+    return False
+
+
+def _command(age):
+    # Start decoding *before* the fault for reference pictures. Discard
+    # the primer and pictures older than the live edge, including time
+    # spent starting the child. Only encode the selected frames.
+    edge = f"{age/1000:.3f}+time(0)-{time.time():.3f}"
+    select_live = f"select='gte(t,{edge}-0.140)*(isnan(prev_selected_t)+gte(t-prev_selected_t,0.113))'"
+    return [C.FFMPEG, '-nostdin', '-loglevel', 'error', '-filter_threads', '1',
+            '-threads', '1', '-max_pixels', '9000000', '-protocol_whitelist', 'pipe',
+            '-analyzeduration', '1', '-probesize', '32768', '-f', 'mpegts', '-i', 'pipe:0',
+            *_output(select_live)]
+
+
+def _output(filters):
+    return ['-map', '0:v:0', '-an', '-sn', '-dn', '-vf', filters, '-fps_mode', 'passthrough',
+            '-c:v', 'mjpeg', '-threads', '1', '-pix_fmt', 'yuvj420p', '-q:v', '18',
+            '-huffman', 'default', '-flush_packets', '1', '-f', 'image2pipe', 'pipe:1']
+
+
+def _pictures(cid, needed):
+    path = recovery_path(cid)
+    if not stat.S_ISSOCK(os.lstat(path).st_mode):
+        return
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as feed:
+        feed.settimeout(.25)
+        feed.connect(path)
+        header = b''
+        while len(header) < 4:
+            block = feed.recv(4-len(header))
+            if not block:
+                return
+            header += block
+        age, = struct.unpack('!I', header)
+        if age > MAX_GOP_AGE * 2000 or not needed():
+            return
+        feed.setblocking(True)
+        yield from _decode(_command(age), needed, stdin=feed)
+
+
+# Match the local filter's sequential frame number. Never derive a picture
+# time from its arrival, the file name, nominal fps or the camera's OSD.
+_STAMP = re.compile(rb'^\[Parsed_showinfo_\d+ @ [0-9a-fx]+\]\s+n:\s*(\d{1,3})\s+pts:\s*\d+\s+pts_time:(\d{1,2}(?:\.\d+)?)\s')
+
+
+def _decode(command, needed, *, stdin=subprocess.DEVNULL, fd=None):
+    timed = fd is not None
+    proc = C.spawn(command, stdin=stdin, stdout=subprocess.PIPE,
+                   pass_fds=(fd,) if timed else (),
+                   stderr=subprocess.PIPE if timed else subprocess.DEVNULL)
+    try:
+        if hasattr(os, 'setpriority'):
+            try:
+                os.setpriority(os.PRIO_PROCESS, proc.pid, 9)
+            except OSError:
+                pass
+        sources = [proc.stdout, proc.stderr] if timed else [proc.stdout]
+        buf, log, frames, stamps = bytearray(), bytearray(), deque(), deque()
+        count = 0
+        idle = time.monotonic() + (1.2 if timed else 1)
+        while sources and needed() and time.monotonic() < idle:
+            for pipe in select.select(sources, [], [], .12)[0]:
+                piece = os.read(pipe.fileno(), 65536)
+                if not piece:
+                    sources.remove(pipe)
+                    continue
+                if pipe is proc.stderr:
+                    log.extend(piece)
+                    lines = log.split(b'\n')
+                    log = lines.pop()
+                    if len(log) > 8192:
+                        return
+                    for line in lines:
+                        match = _STAMP.match(line)
+                        if match:
+                            if int(match[1]) != count or count >= 48:
+                                return
+                            stamps.append(round(float(match[2])*1000))
+                            count += 1
+                    continue
+                # Only local FFmpeg JPEGs enter this pipe. Allow a marker
+                # to straddle two reads and bound a malformed response.
+                start = max(0, len(buf)-1)
+                buf.extend(piece)
+                while (end := buf.find(b'\xff\xd9', start)) >= 0:
+                    if end+2 > MAX_FRAME or not buf.startswith(b'\xff\xd8'):
+                        return
+                    frames.append(bytes(buf[:end+2]))
+                    del buf[:end+2]
+                    start = 0
+                if len(buf) > MAX_FRAME or len(frames) > 4:
+                    return
+            while frames and (not timed or stamps):
+                frame = frames.popleft()
+                yield (stamps.popleft(), frame) if timed else frame
+                idle = time.monotonic() + .65
+    finally:
+        proc.stdout.close()
+        if proc.stderr:
+            proc.stderr.close()
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+
+
+class _Decoder(threading.Thread):
+    def __init__(self, cid):
+        super().__init__(name='live-recovery', daemon=True)
+        self.cid = cid
+        self.until = time.monotonic() + LIFETIME
+        self.readers = set()
+        self.changed = threading.Condition()
+        self.done = False
+        self.latest = None
+
+    def needed(self):
+        with _guard:
+            return bool(self.readers) and time.monotonic() < self.until
+
+    def run(self):
+        try:
+            with closing(_pictures(self.cid, self.needed)) as frames:
+                for frame in frames:
+                    with self.changed:
+                        self.latest = (time.monotonic(), frame)
+                        self.changed.notify_all()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass  # An optional aid must not interrupt the primary stream.
+        finally:
+            with self.changed:
+                self.done = True
+                self.changed.notify_all()
+            with _guard:
+                _workers.pop(self.cid, None)
+
+    def read(self, previous):
+        with self.changed:
+            self.changed.wait_for(lambda: self.latest is not previous or self.done, timeout=.2)
+            return self.latest
+
+
+def _available(cid):
+    # Call under _guard. Failed requests do not get an unlimited retry loop.
+    now = time.monotonic()
+    for name, ready in list(_next_start.items()):
+        if ready <= now:
+            del _next_start[name]
+    if len(_workers) + len(_playing) >= MAX_DECODERS or cid in _next_start:
+        return False
+    _next_start[cid] = now + 1.4
+    return True
+
+
+def _subscribe(cid, key):
+    with _guard:
+        worker = _workers.get(cid)
+        if not worker:
+            if not _available(cid):
+                return None
+            worker = _Decoder(cid)
+            try:
+                worker.start()
+            except RuntimeError:
+                return None
+            _workers[cid] = worker
+        if key in worker.readers or worker.done:
+            return None
+        worker.readers.add(key)
+        return worker
+
+
+def _headers(handler):
+    handler.close_connection = True
+    handler.connection.settimeout(.55)
+    handler.send_response(200)
+    handler.send_header('Connection', 'close')
+    handler.send_header('Cache-Control', 'private, no-store')
+    handler.send_header('X-Accel-Buffering', 'no')
+    handler.send_header('X-Content-Type-Options', 'nosniff')
+    handler.send_header('Content-Type', 'application/octet-stream')
+    handler.end_headers()
+
+
+def serve(handler, cid, session, key):
+    if not _owns(cid, session, key):
+        return handler.send_error_json(404, 'Live view ended.')
+    worker = _subscribe(cid, key)
+    if not worker:
+        return handler.send_error_json(503, 'Busy.')
+    try:
+        _headers(handler)
+        prev = None
+        while not worker.done and time.monotonic() < worker.until:
+            pair = worker.read(prev)
+            if not _owns(cid, session, key) or handler.session() is not session:
+                break
+            if pair is prev or not pair:
+                continue
+            prev = pair
+            stamp, frame = pair
+            if time.monotonic() - stamp < .25:
+                handler.wfile.write(struct.pack('!I', len(frame)) + frame)
+    except OSError:
+        pass
+    finally:
+        with _guard:
+            worker.readers.discard(key)
+
+
+def recorded(handler, cid, fd, offset, duration, rate):
+    """Advance temporary previews on the original recording clock only."""
+    session = handler.session()
+    if not session:
+        return handler.send_error_json(401, 'Sign in again.')
+    with _guard:
+        if cid in _playing or not _available(cid):
+            return handler.send_error_json(503, 'Busy.')
+        _playing.add(cid)
+    try:
+        # Decode from just before the stalled keyframe. Select original
+        # frames, never duplicate missing pictures to simulate progress.
+        seek = max(0, offset-round(350+350*rate))
+        end = min(duration, offset+round(4700*min(rate, 1)))
+        delay = max(.100, rate*.113)
+        edge = f'{(offset-seek)/1000:.3f}+max(0,time(0)-{time.time():.3f}-0.075)*{rate:.1f}'
+        filters = (f"select='gte(t,{edge})*"
+                   f"(isnan(prev_selected_t)+gte(t-prev_selected_t,{delay:.3f}))',showinfo=checksum=0")
+        cmd = [C.FFMPEG, '-nostdin', '-hide_banner', '-nostats', '-loglevel', 'info',
+               '-filter_threads', '1', '-threads', '1', '-max_pixels', '9000000',
+               '-ss', f'{seek/1000:.3f}', '-t', f'{(end-seek)/1000:.3f}',
+               '-protocol_whitelist', 'file', '-f', 'mov', '-i', C.media_fd(fd),
+               *_output(filters)]
+        _headers(handler)
+        start = time.monotonic()
+        last = offset-1
+        with closing(_decode(cmd, lambda: time.monotonic()-start < LIFETIME, fd=fd)) as pictures:
+            for pts, image in pictures:
+                at = seek+pts
+                if not last < at < end:
+                    break
+                last = at
+                # Limit read-ahead and discard late samples at the source.
+                wait = (at-offset)/(1000*rate) - (time.monotonic()-start)
+                if wait < -.170:
+                    continue
+                if wait > .65:
+                    break
+                if wait > .25:
+                    time.sleep(wait-.25)
+                if handler.session() is not session:
+                    break
+                handler.wfile.write(struct.pack('!II', len(image), at) + image)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    finally:
+        with _guard:
+            _playing.discard(cid)

@@ -50,13 +50,15 @@ class PlaybackTests(unittest.TestCase):
             storage.remember_file(path)
         return path
 
-    def request(self, cam='east', offset=0, *, media=False, query=None, auth=True, rng=None, head=False):
+    def request(self, cam='east', offset=0, *, media=False, query=None, auth=True, rng=None, head=False,
+                extra=None):
         handler = object.__new__(api.Handler)
         if query is None:
             query = f'cam={cam}&start={self.start + offset}'
         handler.path = ('/api/playback.mp4?' if media else '/api/playback?') + query
         handler.command = 'HEAD' if head else 'GET'
         handler.headers = {'Cookie': self.cookie} if auth else {}
+        handler.headers.update(extra or {})
         if rng:
             handler.headers['Range'] = rng
         handler.wfile = BytesIO()
@@ -73,6 +75,34 @@ class PlaybackTests(unittest.TestCase):
     def flat(self, cam='east', at=0, **options):
         return self.request(media=True, query=f'cam={cam}&start={self.start}&format=flat&at={self.start+at}',
                             **options)
+
+    def test_recovery_pictures_require_current_identity_and_exact_range(self):
+        from nvr import live_recovery
+        path = self.index()
+        def request(rate='1', start=0, offset=200, site='same-origin', marker='1', **opts):
+            query = f'cam=east&start={self.start+start}&format=pictures&at={self.start+offset}&rate={rate}'
+            return self.request(media=True, query=query,
+                                extra={'Sec-Fetch-Site':site,'X-VeoVeo-Playback':marker}, **opts)[0]
+        def serve(handler, cam, fd, offset, duration, rate):
+            self.assertEqual(os.fstat(fd).st_ino,path.stat().st_ino)
+            self.assertEqual((cam,offset,duration,rate),('east',200,60000,1.5))
+            handler.send_response(200)
+        with patch.object(live_recovery, 'recorded', side_effect=serve) as send:
+            self.assertEqual(request(auth=False),401)
+            self.assertEqual(request(site='cross-site'),403)
+            self.assertEqual(request(marker=''),403)
+            self.assertEqual(request(head=True),403)
+            self.assertEqual(request(start=5),404)
+            self.assertEqual(request(offset=60000),409)
+            self.assertEqual(request(offset=-1),400)
+            for rate in ('0','4.1','nan','1&at=42','2&start=100','1e4'):
+                self.assertEqual(request(rate=rate),400)
+            send.assert_not_called()
+            self.assertEqual(request(rate='1.5'),200)
+            send.assert_called_once()
+            path.write_bytes(b'replaced')
+            self.assertEqual(request(),503)
+            send.assert_called_once()
 
     def test_recovery_requires_a_damaged_keyframe_and_a_verified_successor(self):
         header = b'stream,h264\npacket,2.900000,K_\nframe,1,2.900000\n'
@@ -240,7 +270,7 @@ class PlaybackTests(unittest.TestCase):
             self.assertNotIn(str(path), cmd)
             fd, = kwargs['pass_fds']
             self.assertEqual(os.fstat(fd).st_ino, path.stat().st_ino)
-            self.assertEqual(cmd[cmd.index('-i')+1], f'/dev/fd/{fd}')
+            self.assertEqual(cmd[cmd.index('-i')+1], C.media_fd(fd))
             self.assertEqual(Path(cmd[-1]).parent.parent, Path(C.CACHE_DIR))
             with open(cmd[-1], 'wb') as partial:
                 partial.truncate(api._FLAT_LIMIT)
