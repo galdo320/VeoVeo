@@ -17,7 +17,7 @@ import tempfile
 
 SOURCE = 'https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/b9430'
 SOURCE_DIGEST = 'c75e157ca636a093d3675f6b0ddcdacfa519aa8fc0583f482877e62265fabf39'
-RUNTIME = 'VeoVeo-GemmaRuntime-0.9.9-linux-amd64.gz'
+RUNTIME = 'VeoVeo-GemmaRuntime-0.9.10-linux-amd64.gz'
 NOTICES = 'VeoVeo-GemmaRuntime-Notices.txt'
 
 

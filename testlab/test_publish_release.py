@@ -87,7 +87,9 @@ class ReleaseGate(unittest.TestCase):
         release.review(self.assets, self.notes)
         self.history.assert_called_once_with('HEAD')
         self.assertEqual(self.github, [])
-        self.assertEqual(len(self.names), 20)
+        self.assertEqual(len(self.names), 22)
+        for kind in ('universal', 'media-sources'):
+            self.assertIn(f'VeoVeo-{release.release.VERSION}-macOS-{kind}.zip', self.names)
         self.assertEqual(self.verifications, [self.app, self.spk])
         scanned = self.scan.call_args.args[0]
         self.assertEqual([p.name for p in scanned], [release.NOTES, *self.names])

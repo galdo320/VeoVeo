@@ -251,6 +251,10 @@
 #diagnostics .adviceItem svg { color: var(--tone) }
 #diagnostics .adviceItem p { color: var(--low); margin-top: 4px }
 #diagnostics .diagCols>section { min-width: 0 }
+#wallMetrics { padding: 12px; border: 1px solid var(--line); border-radius: 14px }
+#wallMetrics summary { cursor: pointer; font-weight: 550; color: var(--blue) }
+#wallMetrics .diagLine strong { max-width: 76% }
+#wallMetrics small { color: var(--low); line-height: 1.4 }
 #retryRTC, #retryRecorderRTC, #checkRecording { white-space: normal; height: auto; min-height: 42px; padding-block: 8px }
 .diagCols h3 { color: var(--blue); margin: 16px 0 4px; font-weight: 590 }
 .diagLine { border-color: var(--line) }

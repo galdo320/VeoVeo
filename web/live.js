@@ -183,6 +183,7 @@ function disposePlayer(p) {
   if(p.frameToken!=null)p.video.cancelVideoFrameCallback?.(p.frameToken);
   if(p.next){releaseMedia(p.next);p.next=null;}
   clearTimeout(p.watch);
+  clearTimeout(p.decodeTimer);
   clearTimeout(p.retry);
   clearInterval(p.timer);
   p.hls?.destroy();
@@ -459,6 +460,17 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       rtcFailures.set(c.id,failure);
       for(const map of [rtcFailures,liveFailures])
         if(map.size>128)map.delete(map.keys().next().value);
+      if(p.ready&&p.publisherEnded&&p.ice?.source==='tap'&&p.c.recording&&
+         performance.now()>=(recovery.sharedRetryAt||0)){
+        // The old publisher is gone. A single tap-only offer can join its
+        // successor without a second camera connection or a playlist delay.
+        recovery.sharedOnce=true;
+        recovery.sharedRetryAt=performance.now()+25000;
+        delete recovery.recorderOnce;
+        rtcBackoff.delete(c.id);
+        p.error=true;
+        return replaceFeed(p,quality,recovery);
+      }
       if(retryFromRecorder(p)){
         // Close this viewer before offering a new one. Keep the audio focus
         // and the main profile. Other viewers keep their shared source.
@@ -544,7 +556,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     if(!active())return;
     // The existing decoder won the race to the next good keyframe. An
     // upgrade from HLS or the relay, on the other hand, should keep trying.
-    if(p.cancelProbe&&p.ice?.source==='tap')p.cancelProbe();
+    if(p.cancelProbe&&p.ice?.source==='tap'&&checkingLatency!==p)p.cancelProbe();
     if(p.firstMs==null)p.firstMs=Math.max(0,Math.round(stamp-p.started));
     if(p.delivery==='rtc'&&recovery.lostAt!=null){
       // Include detection, retries and any intervening HLS. A later
@@ -570,6 +582,11 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     const sample=(stamp,meta)=>{
       if(!active())return;
       if(frameAdvanced(p,meta)){
+        // Both are local performance timestamps. The camera clock and
+        // upstream network are outside the interval that this measures.
+        if(p.delivery==='rtc'&&Number.isFinite(meta.receiveTime)&&meta.receiveTime>0&&
+           Number.isFinite(meta.expectedDisplayTime)&&meta.expectedDisplayTime>=meta.receiveTime)
+          p.presentationMs=Math.round(meta.expectedDisplayTime-meta.receiveTime);
         measuredFrame(stamp);
         // A presented frame can precede the first timeupdate by hundreds
         // of milliseconds, especially on WebKit MediaStreams.
@@ -625,8 +642,13 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       }
       if(video.readyState<2)return;
       clearTimeout(p.watch);
+      clearTimeout(p.decodeTimer);
       indicator('');
       p.ready=true;
+      if(p.warming){
+        p.warming=false;
+        video.muted=ui.sound!==c.id;
+      }
       watchRecording(p,fallback);
       updateQuality();
       p.refreshZones();
@@ -636,6 +658,18 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       if(!active())return;
       if(!segment){
         clearTimeout(p.watch);
+        if(cam(c.id)?.recording&&canAwaitRecording(p.target,performance.now()-p.started)){
+          indicator(t('Waiting for the recording…','Esperando la grabación…'));
+          p.retry=setTimeout(()=>{
+            p.retry=null;
+            if(!active()||ui.seek===null)return;
+            // If other cameras were ready, rejoin at the current cursor.
+            p.target=ui.seek;
+            p.watch=setTimeout(fallback,20000);
+            recordingAt(p,p.target).then(open).catch(fallback);
+          },3000);
+          return;
+        }
         p.finished=true;
         const recent=now()-p.target < (state.settings.segment_seconds+15)*1000;
         playerMessage(p,recent?t('Recent video may still be processing','El video reciente podría estar en proceso'):
@@ -646,9 +680,23 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       p.base=p.flat?windowStart(segment,p.target):p.segmentStart;
       p.end=p.flat?Math.min(segment.end_ms,p.base+12000):segment.end_ms;
       for(const event of ['loadedmetadata','loadeddata','canplay','seeked'])video.addEventListener(event,position);
-      if(!continuation?.next)loadRecording(p,video,segment,p.target).catch(fallback);
+      // WebKit can leave a paused seek at HAVE_METADATA indefinitely. Decode
+      // one frame muted, even for a preloaded tile, then honour the shared
+      // play/pause state. Never play an offscreen speculative next window.
+      const warm=()=>{
+        if(!webkit||!active()||p.ready)return;
+        // A healthy paused decoder should never start the clock. Only nudge
+        // tiles that still have no usable frame after an ordinary seek.
+        p.decodeTimer=setTimeout(()=>{
+          if(!active()||p.ready||ui.seek===null||!video.paused)return;
+          p.warming=true;
+          video.muted=true;
+          video.play().catch(()=>{});
+        },450);
+      };
+      if(!continuation?.next)loadRecording(p,video,segment,p.target).then(warm).catch(fallback);
       else if(video.error)fallback();
-      else position();
+      else { position();warm(); }
     }
     if(continuation?.segment)open(continuation.segment);
     else recordingAt(p,p.target).then(open).catch(fallback);
@@ -697,11 +745,12 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       // A tap that repeatedly starts then dies must not cause the tile
       // to alternate every few seconds while its recorder relay is good.
       if(stamp-p.playedAt<recovery.tapDelay)return;
-      if(stamp-p.playedAt<4000&&stamp-Math.max(p.frameAt,p.resumedAt||0)<750)return;
+      if(stamp-p.playedAt<1500&&stamp-Math.max(p.frameAt,p.resumedAt||0)<750)return;
     }
     if(!wantsRTC(p))return;
     probeRTC(p,next=>replaceFeed(p,quality,{passes:{},tries:0,holdUntil:0,
       tapDelay:next.tapOnly?Math.min(60000,(recovery.tapDelay||4000)*2):0,
+      sharedRetryAt:recovery.sharedRetryAt,bufferSwitches:recovery.bufferSwitches,
       rtcRecoveryMs:recovery.rtcRecoveryMs,lostAt:recovery.lostAt},next));
   }
   p.resumeLive=(online=false)=>{
@@ -733,11 +782,14 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     const stamp=performance.now(),elapsed=stamp-progress;
     const lastFrame=Math.max(p.frameAt??p.started,p.resumedAt||0);
     const frameAge=stamp-lastFrame;
+    if(p.ready&&p.delivery==='rtc'&&frameAge<750&&!tile.dataset.wallHls&&p.slowWindows>=3)
+      tryFresherRTC(p,stamp,next=>replaceFeed(p,quality,{...recovery},next));
     if(p.ready&&p.delivery==='rtc'&&frameAge>750){
+      if(checkingLatency===p)p.cancelProbe?.();
       if(p.checkedFrame!==lastFrame){
         p.checkedFrame=lastFrame;
         p.checkStall?.();
-      }else if(p.ice?.source==='tap'&&frameAge>=1500&&p.sampledFrame!==lastFrame){
+      }else if(p.ice?.source==='tap'&&frameAge>=1250&&p.sampledFrame!==lastFrame){
         // Compare two video reports during this pause, with one renewal.
         p.sampledFrame=lastFrame;
         p.sampleRTC?.();
@@ -754,15 +806,21 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     // A damaged IDR can leave a connected decoder waiting for the next
     // keyframe plus jitter. Give the original and a fresh decoder a single
     // bounded race. Neither packets nor a pending probe reset the deadline.
-    const waitingForIDR=p.ready&&p.delivery==='rtc'&&p.ice?.source==='tap'&&
-      p.undecodedSince>lastFrame&&['connected','completed'].includes(p.ice.state);
+    const connectedTap=p.ready&&p.delivery==='rtc'&&p.ice?.source==='tap'&&
+      ['connected','completed'].includes(p.ice.state);
+    const waitingForIDR=connectedTap&&p.undecodedSince>lastFrame;
+    // An element can stop presenting while its decoder and audio are
+    // still advancing. Try a muted replacement on the same live feed
+    // first. No new camera reader, no silent interval during negotiation.
+    const stuckDisplay=connectedTap&&p.decodingSince>lastFrame&&!waitingForIDR;
     const idle=p.decoderIdleAt>lastFrame;
     // A second incomplete IDR can hold a two-second GOP for four
     // seconds. Only extend on fresh video traffic during that second GOP.
     // Keep the deadline relative to the last presented frame.
     const secondIDR=p.undecodedThrough>=lastFrame+2750;
-    const rtcGrace=waitingForIDR?(secondIDR?4750:3500):!idle?2500:p.ice?.state==='disconnected'?1500:2250;
-    if(waitingForIDR&&frameAge>=1750&&frameAge<=rtcGrace&&!p.cancelProbe&&
+    const rtcGrace=waitingForIDR?(secondIDR?4750:3500):stuckDisplay&&p.cancelProbe?3650:
+      !idle?2500:p.ice?.state==='disconnected'?1500:2250;
+    if((waitingForIDR&&frameAge>=1750||stuckDisplay&&frameAge>=1250)&&frameAge<=rtcGrace&&!p.cancelProbe&&
         stamp>=(p.probeAfter||0)&&!tile.dataset.wallHls&&wantsRTC(p)){
       p.probeAfter=stamp+4000;
       probeRTC(p,next=>replaceFeed(p,quality,{...recovery,lostAt:lastFrame},next));
@@ -803,6 +861,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       if(document.hidden)return parkPeer();
       // Start the media timeout now. Keep queue time in First frame.
       progress=performance.now();
+      if(recovery.sharedOnce){p.tapOnly=true;delete recovery.sharedOnce;}
       try{openPeer(p,playLive,fallback);}catch{fallback(t('WebRTC unavailable','WebRTC no disponible'));}
     });
     return;
@@ -1054,7 +1113,7 @@ function saveFrame(id) {
 }
 function setPlayerSound(p,on) {
   if(on)$('.audioResume',p.media.parentNode)?.remove();
-  p.video.muted=!on;
+  p.video.muted=!on||!!p.warming;
   const button=$('[data-do="sound:'+p.c.id+'"]',p.media.parentNode);
   if(!button)return;
   button.innerHTML=icon(on?'volume-2':'volume-x');

@@ -343,6 +343,25 @@ class WriterRecovery(unittest.TestCase):
         self.assertEqual(waits, [0, .5, 1, 2, 4, 8, 16])
         self.assertEqual(self.writer.stats['last_error'], 'Camera rejected access')
 
+    def test_one_silent_disconnect_keeps_shared_video_but_repeated_failure_prioritizes_recording(self):
+        writer = self.writer
+        writer.cam = lambda: self.camera
+        writer.build_cmd = Mock(return_value=[])
+        def watch(*args):
+            writer.buffers = {writer.proc.stdout: b'', writer.proc.stderr: b''}
+            if writer.build_cmd.call_count == 3:
+                writer.stop_flag.set()
+            return 'Video connection ended'
+        writer.watchdog = watch
+        writer.stop_flag.wait = lambda delay: None
+        def spawn(*args, **kwargs):
+            return Mock(stdout=io.BytesIO(), stderr=io.BytesIO(), returncode=1)
+        with patch.object(record.LiveTap, 'open', return_value=Mock(write_fd=7)), \
+             patch.object(record, 'clear_playlist'), patch.object(C, 'spawn', side_effect=spawn), \
+             patch.object(C, 'log'):
+            writer.supervise()
+        self.assertEqual([call.kwargs['tap_fd'] for call in writer.build_cmd.call_args_list], [7, 7, None])
+
     def test_offline_input_retries_with_tap_and_measures_full_recovery(self):
         writer = self.writer
         writer.cam = lambda: self.camera

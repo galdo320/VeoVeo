@@ -197,6 +197,11 @@ aside{min-width:0;display:flex;flex-direction:column;gap:var(--gap)}
 .menuItem.selected svg:last-child{margin-left:auto}
 dialog{width:min(460px,94vw);max-height:90dvh;padding:22px;overscroll-behavior:contain}
 dialog.wide{width:min(655px,94vw)}
+dialog[data-fallback]{display:none}
+dialog[data-fallback][open]{display:block;position:fixed;top:50%;left:50%;margin:0;
+ transform:translate(-50%,-50%);max-height:90vh;overflow:auto;z-index:10001;
+ box-shadow:0 0 0 150vmax #06080ddd}
+#app[aria-hidden="true"]{pointer-events:none}
 dialog::backdrop{background:#06080dc4;backdrop-filter:blur(6px)}
 .modalTitle{margin-bottom:17px;gap:12px}
 .modalTitle h2{font-size:19px}

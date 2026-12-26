@@ -75,9 +75,9 @@ _FORBIDDEN = re.compile(
     r'(?:^|/)(?:recordings|backups|config|\.ssh|\.aws|__pycache__|\.venv|private)(?:/|$)')
 # Known network constants, never whole subnets.
 _EXAMPLES = {b'10.0.0.0', b'172.16.0.0', b'192.168.0.0', b'100.64.0.0', b'100.100.100.100'}
-_MEDIA = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.woff2', '.pdf', '.tiff'}
+_MEDIA = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.icns', '.woff2', '.pdf', '.tiff'}
 _SOURCE = {'.css', '.html', '.js', '.py', '.txt', '.go', '.mod', '.sum', '.sh', '.cmd', '.command',
-           '.md', '.yml', '.yaml', '.json', '.webmanifest', '.svg', '.toml', '.rs', '.ps1'}
+           '.md', '.yml', '.yaml', '.json', '.webmanifest', '.svg', '.toml', '.rs', '.ps1', '.swift', '.c'}
 _SPECIAL = {'Dockerfile', '.gitignore', '.gitattributes', '.dockerignore', 'pre-commit', 'pre-push', 'LICENSE'}
 _MAX_TEXT = 16 << 20
 
@@ -235,7 +235,13 @@ def check_assets(paths):
             if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
                 raise Finding('missing, linked or empty asset')
             _name(path.name)
-            scan_path(path, _asset)
+            if re.fullmatch(r'VeoVeo-\d+\.\d+\.\d+-macOS-(?:universal|media-sources)\.zip', path.name):
+                # The Mac bundle carries its own runtime and exceeds the
+                # ordinary ZIP limit. Keep that limit for all other inputs.
+                from tools.privacy_mac import inspect_mac
+                inspect_mac(path)
+            else:
+                scan_path(path, _asset)
         except Finding:
             raise
         except Exception:

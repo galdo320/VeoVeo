@@ -48,8 +48,13 @@ function aiEventDetail(ev) {
   </section>`;
 }
 function refreshAIDetail(){
-  const fresh=events.find(ev=>ev.id===openedEvent?.id);
-  if(!fresh||JSON.stringify(fresh.ai)===JSON.stringify(openedEvent?.ai))return;
+  const fresh=events.find(ev=>ev.id===openedEvent?.id&&ev.cam===openedEvent.cam&&ev.start_ms===openedEvent.start_ms);
+  if(!fresh)return;
+  if(fresh.frame_ms&&fresh.frame_ms!==openedEvent.frame_ms){
+    Object.assign(openedEvent,{frame_ms:fresh.frame_ms,region:fresh.region,thumb:fresh.thumb});
+    updateEventPhoto(openedEvent,$('.eventMovie video',modal));
+  }
+  if(JSON.stringify(fresh.ai)===JSON.stringify(openedEvent.ai))return;
   // Late analysis must not remount or seek the clip being watched.
   openedEvent.ai=fresh.ai;
   openedEvent.kind=fresh.kind;
@@ -167,7 +172,20 @@ function openLocalAI() {
       <div id="modelChoice" hidden>
         <label>${t('Choose Gemma','Elige tu versión de Gemma')}<select name="captionModel"></select></label>
         <small id="modelHint" role="status"></small>
+        <small id="modelSpace"></small>
+        <small>${t('Downloading another model keeps the one you have. Images stay on this recorder.',
+          'Si descargas otro modelo, conservas el que tienes. Las imágenes se quedan en este grabador.')}</small>
         <button class="btn" type="button" id="chooseModel"></button>
+        <button class="btn" id="removeModel" type="button" aria-controls="modelConfirm"></button>
+        <div id="modelConfirm" role="group" aria-labelledby="modelQuestion" hidden>
+          <strong id="modelQuestion"></strong>
+          <small>${t('You can download it again. Your recordings, descriptions and other models stay here.',
+            'Puedes volver a descargarlo. Conservas tus grabaciones, descripciones y demás modelos.')}</small>
+          <div class="row">
+            <button class="btn" type="button" id="cancelRemoval">${t('Cancel','Cancelar')}</button>
+            <button class="btn" type="button" id="confirmRemoval">${t('Delete model','Borrar modelo')}</button>
+          </div>
+        </div>
       </div>
       <div role="group" aria-labelledby="preferenceTitle" id="captionPreference" hidden>
         <strong id="preferenceTitle">${t('How should Gemma describe events?', '¿Cómo quieres que Gemma describa la actividad?')}</strong>
@@ -318,7 +336,10 @@ function openLocalAI() {
   apply.onclick=()=>request({action:'caption_locale',locale:tag()});
   const modelPicker=control('captionModel'), modelPanel=$('#modelChoice',root), choose=$('#chooseModel',root);
   const downloading=s=>[s?.vision_status,s?.gemma_status,...(s?.models||[]).map(m=>m.status)].includes('downloading');
-  let pendingModel='';
+  const remove=$('#removeModel',root), confirmBox=$('#modelConfirm',root);
+  const cancelRemoval=$('#cancelRemoval',root), confirmRemoval=$('#confirmRemoval',root);
+  let pendingModel='', removal='';
+  const modelBytes=n=> (n/1e9).toLocaleString(locale(),{maximumFractionDigits:2})+' GB';
   function showModels(s,writable){
     const choices=(s.models||[]).filter(m=>['gemma','gemma4b'].includes(m.id));
     modelPanel.hidden=!choices.length;
@@ -326,7 +347,9 @@ function openLocalAI() {
     if(!choices.length)return;
     const label=m=>m.id==='gemma'?'Gemma 4 E2B · '+t('Lighter','Ligero'):'Gemma 4 E4B · '+t('More detail','Más detalle');
     const shown=choices.find(m=>m.id===pendingModel)||choices.find(m=>m.id===s.model)||choices[0];
-    const opts=choices.map(m=>[m.id,label(m)+(s.model===m.id&&m.status==='ready'?t(' (in use)',' (seleccionado)'):'')]);
+    const opts=choices.map(m=>[m.id,label(m)+(s.model===m.id&&m.status==='ready'?
+      (s.gemma?t(' (in use)',' (en uso)'):t(' (selected)',' (seleccionado)')):
+      m.status==='ready'?t(' (downloaded)',' (descargado)'):'')]);
     const key=JSON.stringify(opts);
     if(modelPicker.dataset.list!==key){
       modelPicker.innerHTML=optionsHtml(opts,shown.id);
@@ -348,6 +371,28 @@ function openLocalAI() {
     choose.hidden=!!warning||shown.status==='downloading'||(ready&&shown.id===s.model);
     choose.disabled=!writable||downloading(s)||!!warning;
     choose.onclick=()=>request(ready?{action:'select_model',model:shown.id}:{action:'download',component:shown.id});
+    const current=s.gemma&&s.model===shown.id, installed=Number(shown.installed)||0;
+    const total=choices.reduce((sum,m)=>sum+(Number(m.installed)||0),0);
+    const usage=$('#modelSpace',root);
+    usage.hidden=!total;
+    usage.textContent=t('On disk','En disco')+' · '+choices.filter(m=>m.installed)
+      .map(m=>(m.id==='gemma'?'E2B ':'E4B ')+modelBytes(m.installed)).join(' + ')+' · '+modelBytes(total)+' '+t('total','en total')+
+      (installed&&current?t('. Switch models or turn off descriptions before deleting this one.',
+        '. Para borrarlo, cambia de modelo o desactiva las descripciones.'):'');
+    const removable=installed>0&&!current;
+    if(!removable||removal!==shown.id)removal='';
+    remove.hidden=!removable||!!removal;
+    remove.textContent=t('Delete','Borrar')+' '+(shown.id==='gemma'?'E2B':'E4B')+' · '+modelBytes(installed);
+    remove.disabled=confirmRemoval.disabled=!writable||downloading(s);
+    confirmBox.hidden=!removal;
+    $('#modelQuestion',root).textContent=t('Delete ','¿Borrar ')+label(shown)+'?';
+    remove.onclick=()=>{removal=shown.id;display();cancelRemoval.focus()};
+    cancelRemoval.onclick=()=>{removal='';display();remove.focus()};
+    confirmRemoval.onclick=()=>{
+      if(removal!==shown.id||!removable||confirmRemoval.disabled)return;
+      const model=removal;removal='';modelPicker.focus();
+      request({action:'remove_model',model,confirm:true});
+    };
   }
   modelPicker.onchange=()=>{pendingModel=modelPicker.value;showModels(status,!busy&&canManage(status))};
   function display(){
@@ -407,7 +452,8 @@ function openLocalAI() {
         if(payload.action==='caption_locale'||payload.locale)modified=false;
         if(payload.action==='enroll'){form.reset();panel.open=false;}
         if(payload.action==='forget'){clearAIAlert();refresh();}
-        report(payload.action==='download'?t('Download requested','Descarga solicitada'):saved());
+        report(payload.action==='download'?t('Download requested','Descarga solicitada'):
+          payload.action==='remove_model'?t('Model deleted','Modelo borrado'):saved());
       }
     }catch(err){
       if(!active()||revision!==serial)return;
@@ -416,7 +462,7 @@ function openLocalAI() {
       else {
         $('.updateBanner strong',root).textContent=t('Cannot reach AI settings. Retrying…','Ajustes de IA no disponibles. Reintentando…');
         captions.hidden=true;
-        for(const el of $$('input:not([name=alerts]),#modelChoice select,#chooseModel,#captionPreference select,#saveCaptionLocale,[data-forget],.aiAsset button,form button',root))el.disabled=true;
+        for(const el of $$('input:not([name=alerts]),#modelChoice select,#modelChoice button,#captionPreference select,#saveCaptionLocale,[data-forget],.aiAsset button,form button',root))el.disabled=true;
         return;
       }
     }finally{

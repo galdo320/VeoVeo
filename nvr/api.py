@@ -9,11 +9,12 @@ from collections import OrderedDict
 from contextlib import ExitStack
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 from urllib.parse import parse_qs, urlparse
-from . import common as C, first_run, tailnet, ai, passkeys
+from . import common as C, first_run, tailnet, ai, passkeys, native
 from . import protection, storage, onboarding, update_client, monitor, bookmarks, record_health, preview, realtime
 
-VERSION = '0.9.9'
+VERSION = '0.9.10'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
 _account_lock = threading.RLock()
@@ -57,9 +58,17 @@ def _authenticated_change(method):
 
 
 def system_stats():
-    """Sample Linux CPU counters and RX bytes. A first sample has no delta."""
+    """Sample system counters. A first sample has no delta."""
     global _cpu_sample, _net_sample
     cpu = rate = mem_used = mem_total = None
+    if native.BUNDLED:
+        with _stats_lock:
+            (total, idle), mem_total, mem_used, _ = native.counters()
+            if _cpu_sample and total > _cpu_sample[0]:
+                fraction = (idle - _cpu_sample[1]) / (total - _cpu_sample[0])
+                cpu = min(100, max(0, round(100 * (1 - fraction))))
+            _cpu_sample = total, idle
+        return dict(cpu=cpu, mem_used=mem_used, mem_total=mem_total, net_bps=None)
     try:
         with _stats_lock, open('/proc/stat') as f:
             ticks = [int(v) for v in f.readline().split()[1:9]]
@@ -212,6 +221,7 @@ def full_state():
         issues.append('storage')
     return {
         'now': C.now_ms(), 'version': VERSION, 'webrtc': realtime.enabled(), 'cameras': cams, 'storage': st,
+        **({'mac_recorder': True} if native.BUNDLED else {}),
         'motion_today': motion_today, 'alerts': list(monitor.alarms.active.values()),
         'health': {'ok': not issues, 'issues': issues, 'workers_ok': workers_ok, 'workers_total': len(cams),
                    'connections_ok': conn_ok, 'system': system_stats()},
@@ -279,6 +289,20 @@ def _playback_segment(cam, at, exact):
     # player can wait there without accumulating an offset at each boundary.
     return db.execute(query + """s.start_ms>? AND s.start_ms<=? ORDER BY s.start_ms LIMIT 1""",
                       (cam, at, min(at + _TIMELINE_TOLERANCE_MS, C.now_ms()))).fetchone()
+
+
+def _clip_interval(cam, at):
+    from . import filmstrip
+    row = _playback_segment(cam, at, False)
+    if row is None:
+        return None
+    try:
+        with filmstrip._open(row) as (fd, _):
+            fix = _timing(fd, row['dur_ms'])
+        end = row['start_ms'] + (fix.duration_ms if fix else row['dur_ms'])
+        return (row['start_ms'], end) if end > at else None
+    except (OSError, ValueError):
+        return None
 
 
 def _timing(fd, indexed_ms):
@@ -537,6 +561,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *a):
         pass
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        if native.BUNDLED:
+            # Reject DNS rebinding and cross-site access to the private DVR.
+            host = '127.0.0.1:%d' % self.server.server_address[1]
+            origin = self.headers.get('Origin')
+            if (self.headers.get_all('Host') != [host] or
+                    (origin is not None and origin != 'http://' + host) or
+                    self.headers.get('Sec-Fetch-Site') in ('cross-site', 'same-site') or
+                    (self.command == 'POST' and not origin)):
+                self.close_connection = True
+                self.send_error_json(403, 'Use the local VeoVeo app.')
+                return False
+        return True
 
     def handle(self):
         try:
@@ -869,12 +909,21 @@ class Handler(BaseHTTPRequestHandler):
             if not cam or not end:
                 return self.send_error_json(400, 'cam, start and end are required')
             return self.send_json(timeline(cam, start, end))
+        if match := re.fullmatch(r'/api/events/([0-9]{1,18})/window', path):
+            from . import event_video
+            cam, start = one('cam', ''), one('start', '')
+            if not C.SAFE_ID.fullmatch(cam) or not re.fullmatch(r'[0-9]{1,15}', start):
+                return self.send_error_json(400, 'Choose an event.')
+            result = event_video.window(int(match[1]), cam, int(start), _clip_interval)
+            return self.send_json(result or {'start_ms':None})
         if path == '/api/events':
             cam, limit = one('cam'), min(500, int(one('limit', 100)))
             start, end = int(one('start', 0)), int(one('end', C.now_ms()))
-            sql = ('SELECT e.*, c.name, a.labels,a.matches,a.description, COALESCE(p.until_ms, 0) AS protected_until_ms '
+            sql = ('SELECT e.*, c.name, a.labels,a.matches,a.description, f.seen_ms, f.region, '
+                   'COALESCE(p.until_ms, 0) AS protected_until_ms '
                    'FROM events e JOIN cameras c ON c.id = e.cam '
                    'LEFT JOIN event_ai a ON a.event_id=e.id '
+                   'LEFT JOIN event_frame f ON f.event_id=e.id '
                    'LEFT JOIN event_protection p ON p.event_id = e.id AND p.until_ms > ? '
                    'WHERE e.start_ms >= ? AND e.start_ms < ?')
             args = [C.now_ms(), start, end]
@@ -1324,20 +1373,35 @@ def private_services():
     return servers
 
 
-def main():
+class _LoopbackServer(ThreadingHTTPServer):
+    """The Mac dashboard has no public DNS name. Never await a PTR lookup."""
+    def server_bind(self):
+        if self.server_address[0] != '127.0.0.1':
+            raise ValueError('Local recorder only')
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+def main(*, local_ready=None):
     C.init_db()
     C.ensure_dirs()
     bootstrap_user()
-    srv = ThreadingHTTPServer(('0.0.0.0', C.PORT), Handler)
+    host = '127.0.0.1' if native.BUNDLED else '0.0.0.0'
+    srv = (_LoopbackServer if native.BUNDLED else ThreadingHTTPServer)((host, C.PORT), Handler)
+    if native.BUNDLED:
+        C.PORT = srv.server_address[1]
     srv.daemon_threads = True
     services = private_services()
     update_client.ready()
-    C.log('web', 'Web interface started', 'http://0.0.0.0:%d · UI %s' % (C.PORT, WEB_DIR))
+    C.log('web', 'Web interface started', 'Local recorder' if native.BUNDLED else 'http://0.0.0.0:%d · UI %s' % (C.PORT, WEB_DIR))
     monitor.start(camera_states, storage)
     try:
-        update_client.notices.start(VERSION)
-        tailnet.node.resume()
+        if not native.BUNDLED:
+            update_client.notices.start(VERSION)
+            tailnet.node.resume()
         ai.service.start()
+        if native.BUNDLED and local_ready:
+            local_ready(C.PORT)
         srv.serve_forever()
     finally:
         ai.service.stop()

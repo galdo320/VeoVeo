@@ -108,6 +108,58 @@ class LocalAnalysis(unittest.TestCase):
         self.assertEqual(model._regional_text('Silver sports car', 'en-US', False), 'Silver car')
         self.assertEqual(model._regional_text('El césped mojado', 'es-PR', True), 'El césped mojado')
 
+    def test_model_deletion_is_explicit_local_selective_and_reports_bytes(self):
+        from nvr.ai_gemma import BUNDLES
+        with tempfile.TemporaryDirectory() as tmp, patch.object(assets, 'root', lambda:Path(tmp)):
+            folder = Path(tmp)
+            for files in BUNDLES.values():
+                for name in files:
+                    (folder / name).write_bytes(b'gguf')
+            shared = folder / 'runtime.gz'
+            shared.write_bytes(b'shared')
+            C.set_setting('ai_gemma','1')
+            self.assertEqual([m['installed'] for m in assets.model_options()], [8,8])
+            action = dict(action='remove_model',model='gemma4b',confirm=True)
+            for args in [dict(action,confirm=1),dict(action,confirm=False),dict(action,path='some'),
+                         dict(action,model='gemma'),dict(action,model='vision'),dict(action,model=[])]:
+                self.assertNotEqual(self.handler.local_ai(args)[0],200)
+            with patch.dict(self.handler.headers,{'X-VeoVeo-Remote':'1'}):
+                self.assertEqual(self.handler.local_ai(action)[0],403)
+            with patch.object(assets,'_busy',True):
+                self.assertNotEqual(self.handler.local_ai(action)[0],200)
+            with patch.object(self.service,'stop') as stop:
+                self.assertEqual(self.handler.local_ai(action)[0],200)
+                self.assertEqual([m['installed'] for m in assets.model_options()], [8,0])
+                stop.assert_not_called()
+            self.assertEqual(shared.read_bytes(),b'shared')
+            self.assertTrue(ai.settings()['gemma'])
+            self.assertEqual(ai.selected_model(),'gemma')
+            self.assertTrue(all((folder/name).exists() for name in BUNDLES['gemma']))
+
+    def test_refuse_model_links_and_partial_cleanup_on_invalid_manifest(self):
+        from nvr.ai_gemma import BUNDLES
+        with tempfile.TemporaryDirectory() as tmp, patch.object(assets,'root',lambda:Path(tmp)):
+            first,second = [Path(tmp)/name for name in BUNDLES['gemma4b']]
+            target=Path(tmp)/'shared'
+            target.write_bytes(b'TEST')
+            first.touch()
+            for link in (lambda:second.symlink_to(target),lambda:os.link(target,second)):
+                link()
+                with self.assertRaises(ValueError):
+                    assets.remove_model('gemma4b')
+                self.assertTrue(first.exists() and target.exists() and second.exists())
+                second.unlink()
+
+    def test_reject_lists_and_gender_guesses_for_subject_captions(self):
+        from nvr import ai_gemma as g
+        for phrase in ('Persona, objeto, color, forma, espacio, sonido', 'A man by the wall',
+                       'Persona, ropa, objeto', 'Person with object.', 'Perro, caja, mesa',
+                       'Un hombre con una caja', 'Persona con algo que podría ser una caja de cartón'):
+            with self.assertRaises(g.GemmaError):
+                g._subject_caption(phrase,True)
+        self.assertEqual(g._subject_caption('Persona con una caja.',True),'Persona con una caja.')
+        self.assertEqual(g._regional_text('Coches y automóviles', 'es-PR',None), 'Carros y carros')
+
     def test_model_admission_and_local_selection(self):
         option = dict(id='gemma4b', status='ready', reason='memory')
         select = dict(action='select_model', model='gemma4b')

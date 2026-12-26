@@ -414,6 +414,7 @@ class Recorder(threading.Thread):
         backoff = 1
         fast_until = 0
         tap_enabled = True
+        tap_start_failures = 0
         last = self.stats['last_write_ms']
         if last and C.now_ms() - last > 3000:
             self.open_gap(last)
@@ -482,7 +483,18 @@ class Recorder(threading.Thread):
             # A transient input outage must not permanently disable the shared
             # live feed or send later viewers directly to the camera.
             startup_error = not self.proc or (reason == 'Video connection ended' and self.proc.returncode)
-            tap_enabled = not (tap and not self.frames and startup_error and not self.input_issue)
+            # Some cameras close without an RTSP error just as we connect.
+            # Retry once before blaming the optional live output. Still drop
+            # it promptly on repeated failures so recording takes priority.
+            if tap and self.proc is None:
+                # The process itself failed to launch with the extra file
+                # descriptor. No camera connection could have been made.
+                tap_start_failures = 2
+            elif tap and not self.frames and startup_error and not self.input_issue:
+                tap_start_failures += 1
+            else:
+                tap_start_failures = 0
+            tap_enabled = tap_start_failures < 2
             if recording:
                 self.open_gap(self.stats['last_write_ms'] or C.now_ms())
                 if self.recovering_since is None:

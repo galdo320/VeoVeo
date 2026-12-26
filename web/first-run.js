@@ -26,8 +26,8 @@ function openRecoveryDownload(){
   if(!canSaveRecovery())return;
   popup(t('Save recovery file','Guardar archivo de recuperación'),`
     <form id="recoveryDownload" class="form" method="post">
-      <p id="fileHelp">${t('Anyone with this file can reset your VeoVeo password. Store it somewhere private and keep it separate from the NAS.',
-        'Quien tenga este archivo podrá cambiar tu contraseña de VeoVeo. Guárdalo en un lugar privado fuera del NAS.')}</p>
+      <p id="fileHelp">${t('Anyone with this file can reset your VeoVeo password. Keep a private copy on a separate device.',
+        'Quien tenga este archivo podrá cambiar tu contraseña de VeoVeo. Guarda una copia privada en otro equipo.')}</p>
       <div class="claimPath">${icon('shield-check',19)}<code>${recoveryName}</code></div>
       <label>${t('Current VeoVeo password','Contraseña actual de VeoVeo')}
         <input name="password" type="password" required autocomplete="current-password" aria-describedby="fileHelp"></label>
@@ -61,7 +61,8 @@ function openRecoveryDownload(){
       }
       skipRecovery();
       modal.close();
-      toast(t('Check Downloads for VeoVeo-Recovery.txt.','Busca VeoVeo-Recovery.txt en Descargas.'));
+      toast(state.mac_recorder?t('Choose where to save VeoVeo-Recovery.txt.','Elige dónde guardar VeoVeo-Recovery.txt.'):
+        t('Check Downloads for VeoVeo-Recovery.txt.','Busca VeoVeo-Recovery.txt en Descargas.'));
     }catch(err){
       if(!modal.open||!form.isConnected)return;
       submit.disabled=field.disabled=false;
@@ -89,7 +90,7 @@ async function loadAccountButton(slot){
     const me=await api('me');
     if(!slot.isConnected||!authenticated||!modal.open||!me.admin||!me.user)return;
     slot.insertAdjacentHTML('beforebegin',pill('localAI',t('Local AI','IA local'),'scan-line'));
-    slot.insertAdjacentHTML('beforebegin',pill('remoteAccess',t('Remote access','Acceso remoto'),'shield'));
+    if(!state.mac_recorder)slot.insertAdjacentHTML('beforebegin',pill('remoteAccess',t('Remote access','Acceso remoto'),'shield'));
     slot.insertAdjacentHTML('afterend',pill('account',t('Username and password','Usuario y contraseña'),'user'));
     slot.nextElementSibling.onclick=()=>openAccount(me.user);
     if(me.passkeys||me.dsm_console){

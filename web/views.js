@@ -233,26 +233,32 @@ function eventDetail(ev) {
   openedEvent=ev;
   const locked=isLocked(ev), c=cam(ev.cam);
   const [kind,sym]=aiEventTitle(ev);
-  const duration=Math.min(900000,ev.clip_ms||(ev.dur+5)*1000);
-  const href=clip(c.id,ev.start_ms,duration);
-  const extra=Math.round(duration/1000-ev.dur);
-  const context=extra>0?t(`Includes up to ${extra} s after motion ends.`,
-    `Incluye hasta ${extra} s después de que termina el movimiento.`):'';
+  const photo=thumb(ev);
+  const evidence=`<div class="eventEvidence" ${photo?'':'hidden'}>
+    <button type="button" aria-pressed="false">
+      ${photo?`<img src="${photo}" alt="">`:''}
+      <span>${t('Alert photo','Foto del aviso')}</span><span>${t('Back to video','Volver al video')}</span>
+    </button>
+    <small>${t('Comparing with the video…','Comparando con el video…')}</small>
+    <button class="btn" id="freezeMoment" type="button" hidden>${icon('pause',14)}
+      ${t('Pause on match','Pausar en la coincidencia')}</button>
+    <button class="btn" id="showMoment" type="button" hidden>${icon('play',14)}
+      ${t('Replay moment','Repetir momento')}</button></div>`;
   const expiry=locked?recorderLabel(ev.protected_until_ms):'';
   popup(camName(c),`<div class="row spread detailLine ${ev.kind}"><strong>${icon(sym)}${kind}</strong>
     <span>${dayLabel(ev.start_ms)} · ${timeOf(ev.start_ms,true)} · ${Math.round(ev.dur)} s</span></div>
-    <div class="preview">${demo?`<img src="${thumb(ev)}" alt="">`:`<video controls autoplay muted playsinline src="${href}" poster="${thumb(ev)}"></video>`}</div>
-    <div class="hint" id="clipHint">${demo?t('Sample image · Simulated event','Imagen de muestra · Evento simulado'):context}</div>
+    <div class="preview eventMovie">${demo?`<img src="${photo}" alt="">`:
+      `<video controls autoplay muted playsinline></video>${photo?`<img class="still" src="${photo}" alt="${t('Alert photo','Foto del aviso')}">`:''}`}</div>
+    ${demo?'':evidence}
+    <div class="hint" id="clipHint">${demo?t('Sample image · Simulated event','Imagen de muestra · Evento simulado'):t('Opening video…','Abriendo video…')}</div>
     ${demo?'':'<div id="aiDetail">'+aiEventDetail(ev)+'</div>'}
     <div class="hint">${locked?t('Protected until ','Protegido hasta ')+expiry:t('Protect available footage against automatic cleanup for 60 days.','Protege el video disponible de la limpieza automática por 60 días.')}</div>
     <div class="actions">
       ${pill('hold',locked?t('Unlock','Desbloquear'):t('Protect 60 days','Proteger 60 días'),locked?'lock-open':'lock')}
-      ${demo?btn('snapshot:'+c.id,t('Save snapshot','Guardar captura'),'camera','btn square'):`<a class="btn eventDownload" href="${href}&download=1" download>${icon('download',16)}${t('Save MP4','Guardar MP4')}</a>`}
+      ${demo?btn('snapshot:'+c.id,t('Save snapshot','Guardar captura'),'camera','btn square'):`<a class="btn eventDownload" hidden download>${icon('download',16)}${t('Save MP4','Guardar MP4')}</a>`}
       ${pill('jump',t('See all at this time','Ver todas a esta hora'),'history','btn primary')}
     </div>`,true);
-  if(!demo)$('video',modal).onerror=()=>{
-    $('#clipHint',modal).textContent=t('The clip is unavailable. A recent recording may still be processing.','El clip no está disponible. Si es reciente, podría estar procesándose.');
-  };
+  if(!demo)openEventVideo(ev,$('video',modal));
 }
 async function lockEvent(ev) {
   if(!ev)return;

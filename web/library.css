@@ -42,6 +42,19 @@ main .archive{padding:0}
 .archive[data-view=list] .eventText{padding:0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center}
 .archive[data-view=list] .eventLock{position:static}
 
+.eventMovie video{aspect-ratio:16/9;background:#050608;object-fit:contain}
+.eventMovie img.still{display:none;position:absolute;inset:0;height:100%;object-fit:contain;background:#050608}
+.eventMovie.showPhoto img.still{display:block}
+.eventEvidence{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:13px 0 8px}
+.eventEvidence button:first-child{display:flex;align-items:center;gap:9px;min-height:44px;
+  color:inherit;font-size:13px;font-weight:600;border-radius:10px}
+.eventEvidence button:first-child img{width:72px;height:42px;object-fit:contain;background:#050608;border-radius:7px}
+.eventEvidence button:first-child[aria-pressed=true] img{outline:2px solid var(--blue)}
+.eventEvidence button:first-child[aria-pressed=false] span:last-child,
+.eventEvidence button:first-child[aria-pressed=true] span:first-of-type{display:none}
+.eventEvidence small{color:var(--low);font-size:12px;flex:1 1 130px;line-height:1.35}
+.eventEvidence .btn{font-size:13px;min-height:38px}
+.eventEvidence[hidden],.eventEvidence .btn[hidden],.eventDownload[hidden]{display:none}
 /* Camera previews and configuration. */
 main .cameraList{
  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));

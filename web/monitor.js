@@ -45,7 +45,7 @@ function openPreferences(){
   popup(t('Clock and alerts','Reloj y alertas'),`<form id="preferences" class="form">
     <div class="recorderClock row spread"><span>${icon('clock-3',18)}${esc(recorderZone())}</span><time>${timeOf(now(),true)}</time></div>
     ${timeFormatPicker()}
-    <label>${t('Time zone','Zona horaria')}<select name="display_zone">${optionsHtml([['',t('Automatic · NAS','Automática · NAS')+(s.host_zone?' · '+esc(s.host_zone):'')],...[...zones].filter(Boolean).sort().map(z=>[z,esc(z.replaceAll('_',' '))])],s.display_zone||'')}</select></label>
+    <label>${t('Time zone','Zona horaria')}<select name="display_zone">${optionsHtml([['',t('Same as recorder','La del grabador')+(s.host_zone?' · '+esc(s.host_zone):'')],...[...zones].filter(Boolean).sort().map(z=>[z,esc(z.replaceAll('_',' '))])],s.display_zone||'')}</select></label>
     <p>${t('Applies to all viewers. Recording timestamps stay unchanged.','Se aplica a todos los usuarios. Las marcas de grabación se conservan.')}</p>
     ${toggle('allow_fallback',t('Try another stream if manual quality fails','Probar otro flujo si falla la calidad manual'))}
     <fieldset><legend>${t('Recorder alerts','Alertas del grabador')}</legend>
@@ -213,7 +213,7 @@ function recordingReport(result) {
       rows.push(row(t('Overlap of the next two files','Solapamiento de los dos archivos siguientes'),
         duration(result.overlap_after_last_gap_ms)));
   }
-  if(result.ahead_ms>5000)rows.push(row(t('Time ahead of NAS clock','Adelanto sobre el reloj del NAS'),(result.ahead_ms/1000).toFixed(1)+' s'));
+  if(result.ahead_ms>5000)rows.push(row(t('Time ahead of recorder clock','Adelanto sobre el reloj del grabador'),(result.ahead_ms/1000).toFixed(1)+' s'));
   if(sample.status==='ok'){
     rows.push(row(t('Latest file · sample','Último archivo · muestra'),sample.width+' × '+sample.height+' · '+String(sample.video_codec).toUpperCase()),
       row(t('Decoded frames','Cuadros decodificados'),sample.video_frames),
@@ -266,6 +266,9 @@ function inputReport(result){
 
 function openDiagnostics(id) {
   popup(t('Diagnostics','Diagnóstico'),'<div class="form">'+cameraSelect('diagnosticCam',id,false)+
+    '<details id="wallMetrics" hidden><summary>'+t('All live cameras','Todas las cámaras en vivo')+
+    '</summary><div id="liveReport"></div><small>'+t('Buffer times only cover this viewer. They exclude the camera and recorder.',
+      'La espera mide solo este visor. No incluye la cámara ni el grabador.')+'</small></details>'+
     '<button type="button" class="btn" hidden id="retryRTC">'+icon('refresh-cw')+
     t('Retry WebRTC','Reintentar WebRTC')+'</button>'+
     '<button type="button" class="btn" hidden id="retryRecorderRTC">'+icon('refresh-cw')+
@@ -341,6 +344,27 @@ function drawDiagnostics(panel) {
     return sec<60?sec+' s':Math.floor(sec/3600)+'h '+pad(Math.floor(sec/60)%60)+'m '+pad(sec%60)+'s';
   };
   const row=(a,b)=>'<div class="diagLine"><span>'+esc(a)+'</span><strong>'+esc(b)+'</strong></div>';
+  const wall=$('#wallMetrics');
+  if(wall){
+    const tiles=players.filter(p=>p.base===null&&!p.dead);
+    wall.hidden=tiles.length<2;
+    if(wall.open){
+      const stamp=performance.now();
+      $('#liveReport').innerHTML=tiles.map(p=>{
+        const v=p.video;
+        if(!p.ready||p.error||!v?.videoHeight)return row(camName(p.c),t('Connecting…','Conectando…'));
+        const stats=[v.videoWidth+' × '+v.videoHeight,p.engine,p.ice?.video?.fps!=null?p.ice.video.fps+' fps':null,
+          p.audioCodec,Number.isFinite(p.audioPackets)?p.audioPackets+' '+t('audio packets','paquetes de audio'):null,
+          Number.isFinite(p.signalDb)?p.signalDb.toFixed(1)+' dBFS':null,
+          p.frameAt!=null?t('Last frame ','Último cuadro ')+Math.max(0,(stamp-p.frameAt)/1000).toFixed(1)+' s':null,
+          p.firstMs!=null?t('First frame ','Primer cuadro ')+p.firstMs+' ms':null,
+          p.recentBufferMs!=null?t('Buffer ','Espera ')+p.recentBufferMs+' ms':null,
+          p.rtcRecoveryMs!=null?t('Recovery ','Recuperación ')+p.rtcRecoveryMs+' ms':null,
+          p.recovery?.bufferSwitches?t('Delay corrections ','Ajustes de demora ')+p.recovery.bufferSwitches:null];
+        return row(camName(p.c),stats.filter(Boolean).join(' · '));
+      }).join('');
+    }
+  }
   const rate=state.storage?.per_camera?.find(v=>v.id===c.id)?.bitrate;
   const surface=active||last;
   const when=active?active.frameAt:last?.stamp;
@@ -390,6 +414,9 @@ function drawDiagnostics(panel) {
       row(t('Incoming audio level','Nivel de audio recibido'),active?.signalDb===-Infinity?t('Silent','Silencio'):
         Number.isFinite(active?.signalDb)?active.signalDb.toFixed(1)+' dBFS':'—')+
       row(t('Network round trip','Ida y vuelta de red'),active?.rttMs!=null?active.rttMs+' ms':'—')+
+      row(t('Recent video buffer','Espera reciente del video'),active?.recentBufferMs!=null?active.recentBufferMs+' ms':'—')+
+      (active?.presentationMs!=null?row(t('Reception to display','De recepción a pantalla'),active.presentationMs+' ms'):'')+
+      (active?.recovery?.bufferSwitches?row(t('Delay corrections','Ajustes de demora'),active.recovery.bufferSwitches):'')+
       row(t('Average jitter buffer','Espera media en búfer'),active?.jitterMs!=null?active.jitterMs+' ms':'—'):`
     ${row(t('Latest HLS segment','Último segmento HLS'),unit(playlist?.segment_s,'s'))}
     ${row(t('Playlist age','Edad de la lista HLS'),playlist?.age_s!=null?playlist.age_s.toFixed(1)+' s':'—')}

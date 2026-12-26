@@ -53,6 +53,74 @@ class EventHolds(unittest.TestCase):
     def events(self, locked=False):
         return api.Handler.api_get(self.handler, '/api/events', {'protected': [str(int(locked))]})
 
+    def test_reference_and_archive_window_with_pre_roll_across_segment_boundary(self):
+        from nvr import event_video
+        first=self.segment(10000)
+        second=self.segment(20000)
+        eid,thumb=self.event(22000,26000)
+        key=(eid,'door',22000)
+        with patch.object(C,'ALLOWED_ROOTS',[str(self.root)]):
+            event_video.save_reference(key,b'picture',24444,[.1,.1,.4,.3])
+        self.assertEqual(thumb.read_bytes(),b'picture')
+        self.assertEqual([first.read_bytes(),second.read_bytes()],[b'video']*2)
+        ev=self.events()[0]
+        self.assertEqual(ev['frame_ms'],24444)
+        self.assertEqual(ev['region'],[.1,.1,.4,.3])
+        def get(cam='door',start='22000'):
+            return api.Handler.api_get(self.handler,f'/api/events/{eid}/window',{'cam':[cam],'start':[start]})
+        self.assertEqual(get(),dict(start_ms=17000,dur_ms=29000,focus_ms=24444))
+        self.assertIsNone(get('gate')['start_ms'])
+        self.assertIsNone(get(start='22001')['start_ms'])
+        self.assertEqual(get('../'),400)
+        first.unlink()
+        self.assertEqual(get()['start_ms'],20000)
+        C.db().execute('DELETE FROM events WHERE id=?',(eid,))
+        self.assertEqual(C.db().execute('SELECT COUNT(*) FROM event_frame').fetchone()[0],0)
+        self.assertIsNone(get()['start_ms'])
+
+    def test_event_window_does_not_cross_gaps_or_fake_an_early_clip(self):
+        from nvr import event_video
+        self.segment(10000)
+        self.segment(21000)
+        eid,thumb=self.event(22000,27000)
+        key=(eid,'door',22000)
+        def plan():
+            return event_video.window(*key,api._clip_interval)
+        self.assertEqual(plan()['start_ms'],21000)
+        C.db().execute("INSERT INTO gaps(cam,start_ms,end_ms) VALUES('door',19000,21500)")
+        C.db().execute("INSERT INTO gaps(cam,start_ms,end_ms) VALUES('door',28000,30000)")
+        self.assertEqual(plan(),dict(start_ms=21500,dur_ms=6500,focus_ms=22000))
+        C.db().execute("INSERT INTO gaps(cam,start_ms,end_ms) VALUES('door',21900,NULL)")
+        self.assertIsNone(plan())
+        self.assertNotIn('frame_ms',self.events()[0])
+        self.assertTrue(thumb.exists())
+
+    def test_preview_collision_leaves_other_pending_sample_intact(self):
+        from nvr import event_video
+        eid,thumb=self.event(22000,27000)
+        foreign=thumb.parent/'.sample-already'
+        foreign.write_bytes(b'other pending picture')
+        with patch.object(C,'ALLOWED_ROOTS',[str(self.root)]), \
+                patch.object(event_video.secrets,'token_hex',return_value='already'):
+            event_video.save_reference((eid,'door',22000),b'picture',23000,[.1,.1,.2,.2])
+        self.assertEqual(foreign.read_bytes(),b'other pending picture')
+        self.assertEqual(thumb.read_bytes(),b'thumbnail')
+        self.assertNotIn('frame_ms',self.events()[0])
+
+    def test_preview_replacement_refuses_bad_links_and_event_identity(self):
+        from nvr import event_video
+        eid,thumb=self.event(22000,27000)
+        source=self.segment(20000)
+        with patch.object(C,'ALLOWED_ROOTS',[str(self.root)]):
+            event_video.save_reference((eid,'door',21999),b'other',23000,[.1,.1,.2,.2])
+            self.assertEqual(thumb.read_bytes(),b'thumbnail')
+            thumb.unlink()
+            thumb.symlink_to(source)
+            event_video.save_reference((eid,'door',22000),b'other',23000,[.1,.1,.2,.2])
+            self.assertTrue(thumb.is_symlink())
+            self.assertEqual(source.read_bytes(),b'video')
+            self.assertNotIn('frame_ms',self.events()[0])
+
     def test_api_and_expiry(self):
         event, thumb = self.event(25000, 35000)
         self.assertEqual(self.hold(event, 'false'), 400)

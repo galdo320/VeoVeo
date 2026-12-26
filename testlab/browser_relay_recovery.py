@@ -6,6 +6,49 @@ ICE, audio, playback time, recording, and the watchdog continue normally.
 from nvr import realtime
 
 
+def check_buffer_recovery(page):
+    """Inflate *only* the initial player's buffer statistics.
+
+    The old and candidate streams, audio, decoder, competing viewers and
+    recorder must all be real. Do not raise the reported latency of a probe.
+    """
+    page.evaluate("""() => {
+        const current=players[0];
+        if(current.ice?.source!=='tap'||!current.ready)throw Error('Expected a playing shared feed');
+        window.priorRTC=current;
+        window.priorMeasure=sampleRTCBuffer;
+        window.priorMuted=current.video.muted;
+        window.priorFrames=current.decodedFrames;
+        window.didProbe=0;
+        window.heldOriginal=true;
+        sampleRTCBuffer=(p,v,t)=>{
+            if(p===current){
+                priorMeasure(p,{id:'backlog', jitterBufferEmittedCount:v.jitterBufferEmittedCount,
+                      jitterBufferDelay:v.jitterBufferEmittedCount*2.7},t);
+            }else{
+                priorMeasure(p,v,t);
+                if(p.tapOnly&&p.c.id===current.c.id){
+                    didProbe++;
+                    heldOriginal&&=current.video.isConnected&&!current.video.paused&&
+                        current.decodedFrames>priorFrames&&p.video.muted;
+                }
+            }
+        };
+    }""")
+    try:
+        page.wait_for_function("""() => players.some(p => p.c.id===priorRTC.c.id &&
+            p!==priorRTC&&p.ready&&p.video.videoHeight===1520&&p.ice?.source==='tap'&&
+            p.recentBufferMs!=null&&p.recentBufferMs<=800&&p.audioPackets>0&&
+            p.video.muted===priorMuted&&!p.video.paused)""", timeout=24500)
+        assert page.evaluate("""() => heldOriginal&&didProbe>=2&&priorRTC.dead&&
+            !priorRTC.video.isConnected&&checkingLatency===null&&
+            players.some(p=>p.c.id===priorRTC.c.id && p.recovery.bufferRetryAt>performance.now() &&
+                p.recovery.bufferSwitches===1 && p.audioAdvancedAt>0 && !p.measuringDelay)""")
+    finally:
+        page.evaluate('sampleRTCBuffer=priorMeasure; void 0')
+    print('PASS shared feed → measured lower-buffer peer with audio', flush=True)
+
+
 def check_frozen_peer(page, writer, check_tone, origin='camera'):
     pid = writer.proc.pid
     offers, hls = [], []
@@ -32,6 +75,20 @@ def check_frozen_peer(page, writer, check_tone, origin='camera'):
         v.requestVideoFrameCallback=()=>0;
         return true;
     }""", origin)
+    if origin == 'tap':
+        page.wait_for_function("""() => {
+            const p=players[0];
+            return p?.ready && p.ice?.source==='tap' && p.video!==frozenVideo &&
+                p.video.videoHeight===1520 && p.video.videoWidth===2688 &&
+                !p.video.muted && !frozenVideo.isConnected && p.rtcRecoveryMs>0 &&
+                frozenPeer.connectionState==='closed' && performance.now()-p.frameAt<500;
+        }""", timeout=10000)
+        check_tone(page,'shared recovery without playlist')
+        assert not hls and offers == ['tap'], (offers,hls)
+        assert writer.proc.pid == pid and writer.proc.poll() is None
+        print('PASS presentation stall → shared 1520p with Opus, gap (ms)',
+              page.evaluate('players[0].rtcRecoveryMs'), flush=True)
+        return
     page.wait_for_function("""() => {
         const p=players[0];
         return tonePeer===frozenPeer && frozenPeer.connectionState==='connected' &&
@@ -55,21 +112,3 @@ def check_frozen_peer(page, writer, check_tone, origin='camera'):
     assert writer.proc.pid == pid and writer.proc.poll() is None
     assert not hls and offers == ['recorder'], (offers, hls)
     print('PASS stalled frames → recorder WebRTC at 1520p with Opus, no HLS, same recording process')
-    if origin == 'tap':
-        gap = page.evaluate("""() => {
-            window.relayVideo=players[0].video;
-            return players[0].rtcRecoveryMs;
-        }""")
-        assert gap and gap > 2000, gap
-        page.wait_for_function("""() => {
-            const p=players[0];
-            return p?.ready && p.delivery==='rtc' && p.ice?.source==='tap' &&
-                p.video!==relayVideo && !p.video.muted && !relayVideo.isConnected &&
-                p.video.videoHeight===1520 && p.video.videoWidth===2688 &&
-                p.video.srcObject?.getAudioTracks().some(t=>t.readyState==='live'&&!t.muted);
-        }""", timeout=22000)
-        check_tone(page, 'shared live recovery')
-        assert page.evaluate('players[0].rtcRecoveryMs') == gap
-        assert not hls and offers == ['recorder','tap'], (offers,hls)
-        assert writer.proc.pid == pid and writer.proc.poll() is None
-        print('PASS foreground WebRTC gap (ms)',gap,'→ shared 1520p with Opus and audio focus')

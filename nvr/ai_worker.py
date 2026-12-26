@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 
-from . import ai, ai_assets, common as C, record_health
+from . import ai, ai_assets, common as C, record_health, native
 from .vehicle_motion import Parking, moving_vehicles, supported_people
 
 MAX_FRAMES = 12
@@ -28,6 +28,8 @@ class Event:
     labels: set = field(default_factory=set)
     votes: Counter = field(default_factory=Counter)
     frames: list = field(default_factory=list)
+    times: list = field(default_factory=list)
+    best_ms: int = 0
     samples: list = field(default_factory=list)
     start_ms: int = 0
     best: bytes = b''
@@ -41,13 +43,16 @@ class Event:
         if len(self.seen) >= MAX_SAMPLES:
             return False
         try:
-            info = path.lstat()
-            if (path.is_symlink() or not path.is_file() or info.st_mtime_ns <= self.stamp
-                    or info.st_mtime_ns < self.start_ms * 1_000_000
-                    or not 0 < info.st_size <= MAX_JPEG or not -1 <= now - info.st_mtime < 5):
+            if path.is_symlink() or not path.is_file():
                 return False
-            self.stamp = info.st_mtime_ns
             with path.open('rb') as f:
+                # FFmpeg atomically replaces the snapshot on every frame.
+                # Read timestamp and bytes from the same open file.
+                info = os.fstat(f.fileno())
+                if (info.st_mtime_ns <= self.stamp or info.st_mtime_ns < self.start_ms * 1_000_000
+                        or not 0 < info.st_size <= MAX_JPEG or not -1 <= now - info.st_mtime < 5):
+                    return False
+                self.stamp = info.st_mtime_ns
                 image = f.read(MAX_JPEG + 1)
             # Distinct votes must stay distinct even after a window rolls.
             fingerprint = hash(image)
@@ -62,9 +67,11 @@ class Event:
                 # Keep continuity for a crossing at the window boundary.
                 # Overlap never reruns YOLOX or votes twice for a face.
                 del self.frames[:-2]
+                del self.times[:-2]
                 del self.samples[:-2]
             self.samples.append((detected, gray))
             self.frames.append(image)
+            self.times.append(self.stamp // 1_000_000)
             self.seen.add(fingerprint)
             return True
         except (ValueError, OSError):
@@ -86,7 +93,7 @@ class Event:
         rank = priority(self.subject) if self.subject else ()
         samples = supported_people(self.samples)
         motion = moving_vehicles(samples, self.parking)
-        for image, (objects, _), moving in zip(self.frames, samples, motion):
+        for i, (image, (objects, _), moving) in enumerate(zip(self.frames, samples, motion)):
             keep = [d for d in objects if d['label'] not in ai.LABELS['vehicle']] + moving
             if not keep:
                 continue
@@ -95,6 +102,7 @@ class Event:
             score = priority(subject)
             if score > rank:
                 rank, self.best, self.subject = score, image, subject
+                self.best_ms = self.times[i] if i < len(self.times) else 0
 
     def store(self, key):
         self.classify()
@@ -102,10 +110,17 @@ class Event:
         # More than one distinct frame is required. Never store an unknown face.
         matches = sorted(k for k, count in self.votes.items() if count >= 2 and 'person' in self.labels)
         flags = [int(not self.labels.isdisjoint(group)) for group in ai.LABELS.values()]
-        return C.db().execute(
+        added = C.db().execute(
             'INSERT OR IGNORE INTO event_ai(event_id,labels,matches,description,person,vehicle,animal) '
             "SELECT id,?,?,'',?,?,? FROM events WHERE id=? AND cam=? AND start_ms=?",
             (json.dumps(sorted(self.labels)),json.dumps(matches),*flags,event_id,cam,start)).rowcount
+        if added and self.best_ms:
+            from .event_video import save_reference
+            try:
+                save_reference(key, self.best, self.best_ms, self.subject.get('box'))
+            except (ValueError, sqlite3.Error):
+                pass
+        return added
 
     @property
     def best_has_vehicle(self):
@@ -124,6 +139,8 @@ class Event:
 
 def reserve():
     """Memory available to this process, including any container cap."""
+    if native.BUNDLED:
+        return native.counters()[3]
     if sys.platform != 'linux':
         return float('inf')
     available = 0
@@ -164,14 +181,17 @@ class Analysis:
 
     def pressure(self, cameras):
         """Keep all inference stopped while any camera is struggling."""
-        if sys.platform == 'linux':
+        if native.BUNDLED:
+            current, _, _, budget = native.counters()
+        elif sys.platform == 'linux':
             with open('/proc/stat') as f:
                 ticks = [int(v) for v in f.readline().split()[1:9]]
             current = (sum(ticks), ticks[3]+ticks[4])
+        if native.BUNDLED or sys.platform == 'linux':
             prev, self.cpu_previous = self.cpu_previous, current
             if prev and current[0] > prev[0]:
                 self.cpu = 1-(current[1]-prev[1])/(current[0]-prev[0])
-        if reserve() < (1 << 30):
+        if (budget if native.BUNDLED else reserve()) < (1 << 30):
             return 'memory'
         for cam in cameras:
             if cam['recording']:

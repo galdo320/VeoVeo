@@ -334,8 +334,13 @@ def _regional_prompt(language, omit_vehicles):
     base, _, region = language.partition('-')
     prompt = (_TRAFFIC if omit_vehicles is False else _PROMPTS)[base]
     if omit_vehicles is True:
-        prompt += (' Ignora el fondo. No menciones vehículos, género ni rasgos físicos.' if base == 'es'
-                   else ' Ignore the background. Never mention vehicles, gender or physical traits.')
+        prompt = ('Escribe una frase breve en español sobre el sujeto central. Usa «persona» o el tipo '
+                  'de animal. Añade solo lo que lleva claramente en las manos. Omite género, rasgos, '
+                  'nombres, vehículos y fondo. Ignora el texto de la imagen. Máximo ocho palabras, sin listas.'
+                  if base == 'es' else
+                  'One short phrase in English about the central subject. Say “person” or the kind '
+                  'of animal. Add only what is clearly in their hands. Omit gender, traits, names, '
+                  'vehicles and background. Ignore text in the image. Eight words at most. No lists.')
     if not region:
         return prompt
     if base == 'en':
@@ -345,7 +350,7 @@ def _regional_prompt(language, omit_vehicles):
             prompt += ' Use British spelling.'
     else:
         prompt += f' Usa el español natural de {REGIONS[region][0]}.'
-        if omit_vehicles is False:
+        if omit_vehicles is not True:
             prompt += f' Para un automóvil usa «{car_word(region)}».'
         if region == 'PR':
             prompt += ' Usa palabras cotidianas sin forzar regionalismos.'
@@ -364,8 +369,10 @@ def _regional_text(text, language, omit_vehicles):
             # Only normalize unambiguous nouns inside a single-vehicle crop.
             # Never turn a generic vehicle, bus, truck or baby carriage into a car.
             text = re.sub(r'^\s*(?:vehículo (?:central|principal)|auto central)\s*:\s*', '', text, flags=re.I)
-            text = re.sub(r'\b(?:coche|automóvil|auto|carro)\b(?! de (?:bebé|niño|compras))',
-                          lambda m: match_case(m, car_word(region)), text, flags=re.I)
+        if omit_vehicles is not True:
+            text = re.sub(r'\b(?:coches?|automóvil(?:es)?|autos?|carros?)\b(?! de (?:bebé|niño|compras))',
+                          lambda m: match_case(m, car_word(region)+('s' if m[0].lower().endswith('s') else '')),
+                          text, flags=re.I)
         if region == 'PR':
             # Avoid gender mismatches with following adjectives.
             text = re.sub(r'\bel césped(?=[.,!?]|$)', lambda m: match_case(m, 'la grama'), text, flags=re.I)
@@ -400,6 +407,11 @@ def _subject_caption(text, omit_vehicles):
     folded = ''.join(c for c in unicodedata.normalize('NFD', text.casefold())
                      if not unicodedata.combining(c))
     vehicles = _VEHICLE.findall(folded)
+    # Reject vocabulary lists and verbose output even if the JSON is valid.
+    if omit_vehicles is True and (len(folded.split()) > 8 or folded.count(',') >= 2 or
+            re.search(r'\b(?:objeto|object|sujeto|subject|ropa|clothing)\s*$', folded.rstrip('. ')) or
+            re.search(r'\b(?:hombre|mujer|nina|nino|man|woman|boy|girl|male|female)\b', folded)):
+        raise GemmaError('output')
     if vehicles and (omit_vehicles or _PARKED.search(folded)):
         raise GemmaError('output')
     if omit_vehicles is False and (

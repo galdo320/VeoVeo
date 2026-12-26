@@ -1,5 +1,14 @@
 # VeoVeo preview validation
 
+## 0.9.10 Live video, alert photos and local AI
+
+Run `node --test testlab/*.test.js` and `python3 -B -m unittest discover -s testlab`. Use disposable local recordings and accounts throughout. Keep camera images and diagnostics outside the source tree and downloads.
+
+1. Point `VEO_TEST_MEDIAMTX` at a local MediaMTX binary. Run `python3 -B -m testlab.browser_rtc_grid` with `VEOVEO_TEST_WEBKIT=1` and again in Chromium. Check four distinct decoded tones, moving 2688 × 1520 video, audio focus and unchanged recording processes after losing all four publishers. Check all four rows under **Diagnostics → All live cameras**.
+2. Run `python3 -B -m testlab.browser_realtime` with `VEO_TEST_TAP=1 VEO_STRESS=1`. Repeat with `VEO_TEST_FROZEN_PEER=1` and `VEO_TEST_BUFFER_RECOVERY=1` separately. The former stops presentation callbacks. The latter inflates only the original viewer's buffer counters. Check that a new peer receives video and audio before handoff. Measure an optical timestamp separately from browser buffer time.
+3. Record a vehicle crossing. Let the detector finish, open its alert and play the clip. Compare the wide alert photo with **Pause on match**, then **Replay moment**. Check that the vehicle appears in the actual video and **See all at this time** follows the video time. Repeat across a file boundary and test a missing segment. A still image or an AI label alone cannot verify recorded video.
+4. Install the local models in an isolated recorder and run detection and descriptions with external access blocked. Verify that removing an inactive model leaves the active model, camera settings and recordings intact. Follow the [Mac checks](../macos/BUILD.md) for the native preview.
+
 ## 0.9.8 Synology recovery and passkeys
 
 Run `python3 -B -m unittest testlab.test_access testlab.test_dsm_account` with a disposable database. Linux exercises the kernel peer credentials for the private socket. Other Unix test hosts simulate that identity check. Exercise the DSM help and HTTPS confirmation dialogs with `testlab.browser_dsm_account` and `testlab.browser_tailscale` in WebKit.

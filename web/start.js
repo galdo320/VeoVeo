@@ -18,7 +18,7 @@ function settings() {
     ${pill('preferences',t('Clock and alerts','Reloj y alertas'),'clock-3')}
     <span id="accountSlot" hidden></span>
     ${canSaveRecovery()?pill('recoveryFile',t('Download recovery file','Descargar archivo de recuperación'),'download'):''}
-    ${pill('updates',t('Updates','Actualizaciones'),'refresh-cw')}
+    ${state.mac_recorder?'':pill('updates',t('Updates','Actualizaciones'),'refresh-cw')}
     ${pill('logs',t('System log','Registro del sistema'),'activity')}${pill('logout',t('Sign out','Cerrar sesión'),'log-out')}`}
     </div>`);
   if(!demo)loadAccountButton($('#accountSlot'));
@@ -190,12 +190,16 @@ async function dispatch(el) {
     case 'event':return eventDetail(findEvent());
     case 'lock':return lockEvent(findEvent());
     case 'hold':return lockEvent(openedEvent);
-    case 'jump':
-      modal.close();
+    case 'jump': {
+      const moment=Number($('#showMoment',modal)?.dataset.moment);
+      const begin=Number($('.eventMovie video',modal)?.dataset.begin);
       ui.page='live';ui.mode='grid';ui.primary=openedEvent.cam;
-      ui.seek=openedEvent.start_ms;ui.playing=true;
+      ui.seek=moment||(openedEvent.frame_ms?Math.max(begin||0,openedEvent.frame_ms-3000):begin)||openedEvent.start_ms;
+      modal.close();
+      ui.playing=true;
       ui.end=Math.min(now(),ui.seek+ui.span*.6);
-      window.scrollTo(0,0);return refresh(true);
+      window.scrollTo(0,0);return showRecordings();
+    }
     case 'play':
       if(ui.seek===null)return fromLive(120,true);
       if(!ui.playing&&players.length&&players.every(p=>p.error||p.finished))return goTo(ui.seek,true);
@@ -238,7 +242,13 @@ window.addEventListener('resize',()=>menu.hidden=true);
 window.addEventListener('scroll',()=>menu.hidden=true);
 let polling=false;
 if(demo)seedDemo();
-refresh(true);
+refresh(true).then(()=>{
+  // One-time Mac setup choice. This opens the optional model picker only.
+  if(location.hash==='#local-ai'&&authenticated&&!demo&&state?.mac_recorder){
+    history.replaceState(null,'',location.pathname);
+    openLocalAI();
+  }
+});
 setInterval(tick,200);
 setInterval(()=>{if(authenticated && !document.hidden && !dragging && menu.hidden && !polling) {polling=true;refresh().finally(()=>polling=false);}},demo?30000:6500);
 function resumeFeeds(event){

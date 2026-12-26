@@ -315,8 +315,33 @@ def exercise(page, url, password, target, starts, attempts, exports):
         }''',
                       [target, yesterday+8500, target-4000, yesterday, target+11050])
         check(1, target+11050)
+        # Hold the state response for several clock ticks. The old players
+        # must never drive the cursor after "See all at this time", even if
+        # they were playing a different day, or all finished in a gap.
+        page.evaluate("""()=>{
+          const original=api;
+          api=async (...args)=>{
+            if(args[0]==='state')await new Promise(r=>setTimeout(r,850));
+            return original(...args);
+          };
+        }""")
+
+        def jump_from_alert(moment, segment):
+            page.evaluate("""at=>{
+              openedEvent={cam:'north',start_ms:at-6500};
+              popup('Alert','<button id="showMoment" data-moment="'+at+'"></button>'+
+                pill('jump','See all','history'));
+            }""", moment)
+            page.click('#modal [data-do="jump"]')
+            cursor = check(segment, moment+1300, playing=True)
+            assert cursor < moment+5500, 'The previous video replaced the matched alert time'
+
+        page.locator('[data-do="play"]:visible').first.click()
+        check(1, target+11600, playing=True)
+        jump_from_alert(yesterday-21000, 2)
         page.evaluate('ms=>goTo(ms,false)', target-3600000)
         page.wait_for_function('players.length===4 && players.every(p=>p.finished&&!p.error)')
+        jump_from_alert(target-18000, 0)
         page.evaluate('ms=>goTo(ms,false)', target)
         check(0, target)
         assert not exports, 'Playback used the FFmpeg export route'
@@ -345,7 +370,8 @@ def main():
         with api._clip_lock:
             exercise(page, *fixture)
         print(f'PASS · four {WIDTH}×{HEIGHT} MP4 feeds at {FPS} fps, past date, paused retry, '
-              'pixel clocks, inflated initial frame, silent stall recovery, staggered boundaries and rapid seeks')
+              'pixel clocks, inflated initial frame, silent stall recovery, staggered boundaries, '
+              'rapid seeks and slow alert navigation')
 
 
 if __name__ == '__main__':

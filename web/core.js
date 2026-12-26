@@ -2,6 +2,45 @@
 const $ = (selector, node = document) => node.querySelector(selector);
 const $$ = (selector, node = document) => [...node.querySelectorAll(selector)];
 const app = $('#app'), modal = $('#modal'), menu = $('#menu');
+// The first Monterey system WebKit predates native HTML dialogs. Limit the
+// compatibility path to this one element, keeping the same close events.
+if(!Object.hasOwn)Object.defineProperty(Object,'hasOwn',{
+  value:(value,key)=>Object.prototype.hasOwnProperty.call(value,key),configurable:true,writable:true});
+if(modal?.tagName==='DIALOG'&&typeof modal.showModal!=='function'){
+  let prior=null;
+  modal.dataset.fallback='true';
+  modal.setAttribute('role','dialog');
+  modal.setAttribute('aria-modal','true');
+  modal.tabIndex=-1;
+  const controls=()=>$$('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],[tabindex="0"]',modal)
+    .filter(el=>el.getClientRects().length);
+  modal.showModal=()=>{
+    if(!modal.open)prior=document.activeElement;
+    modal.open=true;
+    modal.setAttribute('open','');
+    app.setAttribute('aria-hidden','true');
+    (controls()[0]||modal).focus();
+  };
+  modal.close=()=>{
+    if(!modal.open)return;
+    modal.open=false;
+    modal.removeAttribute('open');
+    app.removeAttribute('aria-hidden');
+    if(prior?.isConnected)prior.focus();
+    prior=null;
+    modal.dispatchEvent(new Event('close'));
+  };
+  document.addEventListener('keydown',e=>{
+    if(!modal.open)return;
+    if(e.key==='Escape'){
+      e.stopImmediatePropagation();e.preventDefault();modal.close();return;
+    }
+    if(e.key!=='Tab')return;
+    const list=controls(),i=list.indexOf(document.activeElement);
+    const next=i<0?0:(i+(e.shiftKey?-1:1)+list.length)%list.length;
+    e.preventDefault();(list[next]||modal).focus();
+  },true);
+}
 const demo = !!window.demoImages || location.protocol === 'file:' || new URLSearchParams(location.search).has('demo');
 const hour = 3600000, day = 24 * hour, GiB = 1024 ** 3;
 const pref = (key, value) => {
@@ -69,7 +108,7 @@ const cam = id => cams().find(c=>c.id === id);
 const camName = c => c ? esc(c.name || samples()[c.sample]) : '—';
 const isLocked = ev => ev.protected_until_ms > now();
 const thumb = ev => demo ? photo(cam(ev.cam)?.sample) :
-  ev.thumb ? '/api/thumb/'+ev.id+'.jpg' : '';
+  ev.thumb ? '/api/thumb/'+ev.id+'.jpg?v='+(ev.frame_ms||ev.start_ms) : '';
 const snap = c => demo ? photo(c.sample) : '/api/snapshot/'+c.id+'.jpg?t='+Date.now();
 const clip = (id, ms, duration = 180000, download = false) =>
   '/api/clip.mp4?' + new URLSearchParams({cam:id,start:Math.round(ms),dur:Math.round(duration),...(download ? {download:1} : {})});
@@ -89,7 +128,7 @@ function seedDemo() {
     ({entrance:'person',drive:'vehicle',patio:'pet',side:'motion'})[id],
     start_ms:base-minutes[i]*60000-(9*i%50)*1000,dur:8+(i*13)%35,thumb:true,
     protected_until_ms:i===3?base+59*day:0}));
-  state = {cameras,version:'0.9.9',storage:{
+  state = {cameras,version:'0.9.10',storage:{
     available:true,total:55.8*1024*GiB,free:43.2*1024*GiB,recordings:10.9*1024*GiB,other:1.7*1024*GiB,
     per_day:243*GiB,oldest_ms:base-45*day,root:'/recordings'},
     settings:{retention_mode:'free',retention_days:30,retention_free_gb:500,root:'/recordings',roots:['/recordings']},
@@ -400,6 +439,13 @@ function render() {
   $('nav .active')?.setAttribute('aria-current','page');
   ({live:liveView,events:eventsView,cameras:camerasView,storage:storageView})[ui.page]();
 }
+function showRecordings(){
+  // Replace the old players in this turn. While a state request is pending
+  // tick() could otherwise move the new cursor back to their time (or stop
+  // playback if the previous selection had no footage).
+  render();
+  return refresh();
+}
 function navigate(page) {
   const past=page==='recordings';
   if(past)page='live';
@@ -423,5 +469,6 @@ function navigate(page) {
     ui.typeFilter='all';
   }
   window.scrollTo(0,0);
+  if(past&&ui.seek!==null)return showRecordings();
   refresh(true);
 }

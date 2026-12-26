@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 import urllib.request
 import zipfile
 
-from . import common as C
+from . import common as C, native
 
 _WHEELS = {
     'x86_64': ('https://files.pythonhosted.org/packages/4b/33/b5db29a6c00eb8f50708110d8d453747ca125c8b805bc437b289dbdcc057/'
@@ -24,7 +24,7 @@ _WHEELS = {
                 'opencv_python_headless-4.13.0.92-cp37-abi3-manylinux_2_28_aarch64.whl',
                 35010236, 'eb60e36b237b1ebd40a912da5384b348df8ed534f6f644d8e0b4f103e272ba7d'),
 }
-_RUNNER = ('https://github.com/galdo320/VeoVeo/releases/download/v0.9.9/VeoVeo-GemmaRuntime-0.9.9-linux-amd64.gz',
+_RUNNER = ('https://github.com/galdo320/VeoVeo/releases/download/v0.9.10/VeoVeo-GemmaRuntime-0.9.10-linux-amd64.gz',
            3129865, '0eef28c6b357c2d951d7e5b5b2ced9d01df9a93b79bc811dc22981ef59794bfd')
 _RUNNER_SHA = '49aa5f59fbd8ec8deced9a80400b53450821f53b5ba2f6035ec3635b4c9a1f87'
 _HOSTS = {'huggingface.co', 'us.aws.cdn.hf.co', 'cas-bridge.xethub.hf.co', 'cdn-lfs.hf.co', 'cdn-lfs-us-1.hf.co',
@@ -42,6 +42,8 @@ def root():
 
 @lru_cache(maxsize=1)
 def gemma_supported():
+    if native.BUNDLED:
+        return os.access(native.executable('llama-mtmd-cli'), os.X_OK)
     if platform.machine() != 'x86_64':
         return False
     try:
@@ -51,6 +53,12 @@ def gemma_supported():
 
 
 def files(component):
+    if native.BUNDLED:
+        from .ai_gemma import BUNDLES
+        from .ai_vision import MODELS
+        if component == 'vision':
+            return dict(MODELS)
+        return dict(BUNDLES.get(component, {})) if gemma_supported() else {}
     if sys.platform != 'linux':
         return {}
     if component == 'vision' and platform.machine() in _WHEELS:
@@ -149,8 +157,51 @@ def model_options():
         reason = ('platform' if state == 'unsupported' else
                   'memory' if ram < MIN_GIB[key] << 30 else
                   'storage' if remaining and available < remaining + (2 << 30) else '')
-        options.append(dict(id=key, status=state, minimum=MIN_GIB[key], download=remaining, reason=reason))
+        try:
+            installed = sum(size for _, size in model_files(key))
+        except (OSError, ValueError):
+            installed = 0
+        options.append(dict(id=key, status=state, minimum=MIN_GIB[key], download=remaining,
+                            installed=installed, reason=reason))
     return options
+
+
+def model_files(key):
+    """Only the two data files unique to a model. Never shared code or photos."""
+    from .ai_gemma import BUNDLES
+    if not isinstance(key, str) or key not in BUNDLES or root().is_symlink():
+        raise ValueError('invalid')
+    result = []
+    for name in BUNDLES[key]:
+        if Path(name).name != name or not name.endswith('.gguf') or any(
+                name in others for k, others in BUNDLES.items() if k != key):
+            raise ValueError('invalid')
+        path = root() / name
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError('invalid')
+        result.append((path, info.st_size))
+    return result
+
+
+def remove_model(key):
+    with _lock:
+        if _busy:
+            raise ValueError('busy')
+        entries = model_files(key)
+        if not entries:
+            raise ValueError('unavailable')
+        fd = os.open(root(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for path, _ in entries:
+                os.unlink(path.name, dir_fd=fd)
+                _verified.pop(path, None)
+        finally:
+            os.close(fd)
+        _errors.discard(key)
 
 
 def report_invalid(component):
@@ -202,6 +253,8 @@ def prepare(component, destination):
     manifest = files(component)
     if not manifest or not all(valid(root() / name, spec, full=True) for name, spec in manifest.items()):
         raise ValueError('unavailable')
+    if native.BUNDLED:
+        return None if component == 'vision' else native.executable('llama-mtmd-cli')
     if component == 'vision':
         with zipfile.ZipFile(root() / 'opencv.whl') as wheel:
             wheel.extractall(destination)

@@ -20,7 +20,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from urllib.parse import unquote, urlsplit
 
-from . import camera_mdns
+from . import camera_mdns, native
 
 
 _GROUP = ('239.255.255.250', 3702)
@@ -46,7 +46,11 @@ def _private(address):
 
 
 def _interfaces():
-    """Get one primary IPv4 per active multicast LAN link on the Linux host."""
+    """Get active multicast LAN links only when a user opens Discovery."""
+    if native.BUNDLED:
+        import veoveo_native
+        links = (ipaddress.IPv4Interface(value) for value in veoveo_native.lan_addresses())
+        return [link for link in links if _private(link.ip)][:16]
     if not sys.platform.startswith('linux'):
         return []
     links = {}

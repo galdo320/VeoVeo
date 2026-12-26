@@ -542,12 +542,57 @@ test('a muted upgrade can prove motion on WebKit before stats arrive, only with 
   assert.equal(view.player.ready,true);
 });
 
+test('new decode progress with no displayed frames probes the shared feed with a fixed fallback deadline',async()=>{
+  const view=liveTile(false);
+  view.frame(1);
+  const p=view.player;
+  let baseline;
+  p.checkStall=()=>{baseline=view.ctx.performance.now();};
+  p.sampleRTC=()=>{p.decodingSince=baseline;};
+  for(const delay of [850,500,250,1200]){
+    view.advance(delay);
+    p.watch();
+  }
+  assert.equal(view.player,p);
+  assert.equal(view.offers.length,2);
+  assert.equal(view.offers[1].p.tapOnly,true);
+  assert.equal(view.offers[1].p.video.muted,true);
+  assert.equal(p.video.muted,false);
+  view.advance(1000);
+  p.watch();
+  await flushRetry(view);
+  assert.equal(view.player.ice.source,'recorder');
+  assert.equal(view.offers.length,3);
+});
+
+test('a retired publisher gets one immediate shared rejoin before the recorder fallback',async()=>{
+  for(const ready of [true,false]){
+    const view=liveTile(false);
+    view.frame(1);
+    view.player.publisherEnded=true;
+    view.offers[0].fail('Ended');
+    await flushRetry(view);
+    assert.equal(view.player.tapOnly,true);
+    assert.equal(view.player.ice.source,'tap');
+    if(ready){
+      view.frame(2);
+      view.player.publisherEnded=true;
+    }else view.player.ice={code:'media_unavailable'};
+    view.offers[1].fail('Still unavailable');
+    await flushRetry(view);
+    assert.equal(view.player.ice.source,'recorder');
+    assert.ok(!view.player.tapOnly);
+    assert.equal(view.player.quality,'main');
+    assert.equal(view.offers.length,3);
+  }
+});
+
 test('the relay retries only the shared feed without dropping working audio or resetting the global backoff',()=>{
   const view=liveTile(false);
   const p=view.player;
   p.ice.source='recorder';
   view.frame(1);
-  view.advance(3900);
+  view.advance(1400);
   view.frame(2);
   p.watch();
   assert.equal(view.offers.length,1);

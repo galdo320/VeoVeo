@@ -52,10 +52,42 @@ function displayedRTCFrames(video){
   return q?.totalVideoFrames>0?Math.max(0,q.totalVideoFrames-(q.droppedVideoFrames||0)):null;
 }
 
+// A lifetime mean stays high long after an interruption. Decide from
+// independent, consecutive windows with newly released video frames only.
+function sampleRTCBuffer(p,report,stamp){
+  const count=report.jitterBufferEmittedCount, seconds=report.jitterBufferDelay;
+  const prior=p.bufferWindow;
+  const reset=()=>{p.slowWindows=0;p.recentBufferMs=null;};
+  if(!Number.isFinite(count)||!Number.isFinite(seconds)||count<=0||seconds<0){
+    p.bufferWindow=null;reset();return;
+  }
+  p.jitterMs=Math.round(seconds*1000/count);
+  p.bufferWindow={count,seconds,stamp,id:report.id};
+  if(!prior||prior.id!==report.id||prior.count>=count||prior.seconds>seconds||
+     stamp-prior.stamp>5000||prior.stamp<(p.resumedAt||0)){
+    reset();return;
+  }
+  // Extra diagnostic polls must not make a two-second stall look sustained.
+  if(stamp-prior.stamp<1100){p.bufferWindow=prior;return;}
+  const ms=Math.round((seconds-prior.seconds)*1000/(count-prior.count));
+  p.recentBufferMs=ms;
+  p.slowWindows=ms>=1200 ? Math.min(3,(p.slowWindows||0)+1) : 0;
+}
+let checkingLatency=null;
+function tryFresherRTC(p,stamp,adopt){
+  if(checkingLatency||p.cancelProbe||p.ice?.source!=='tap'||!p.ready||p.dead||p.error||
+      !(p.slowWindows>=3)||stamp-(p.bufferWindow?.stamp||0)>4000||
+      stamp<(p.recovery.bufferRetryAt||0)||stamp<(p.probeAfter||0)||
+      document.hidden||ui.seek!==null||!wantsRTC(p))return;
+  p.recovery.bufferRetryAt=stamp+90000;
+  checkingLatency=p;
+  probeRTC(p,adopt,true);
+}
+
 // Leave the current player in place while a muted peer proves it can deliver
 // moving video and the requested audio. RTC probes may only join the shared
 // feed, never open another connection to the camera.
-function probeRTC(current,adopt){
+function probeRTC(current,adopt,latency=false){
   const tapOnly=current.delivery==='rtc';
   const replacingDecoder=tapOnly&&current.ice?.source==='tap';
   const video=document.createElement('video');
@@ -64,11 +96,13 @@ function probeRTC(current,adopt){
   video.style.opacity='0';
   video.style.pointerEvents='none';
   video.setAttribute('aria-hidden','true');
-  const p={video,c:current.c,recovery:{},started:performance.now(),ready:false,tapOnly};
+  const p={video,c:current.c,recovery:{},started:performance.now(),ready:false,tapOnly,measuringDelay:latency};
   const available=()=>!document.hidden&&!current.dead&&!current.error&&
     current.media.isConnected&&ui.seek===null&&rtcEligible(current);
-  let poll,frameToken;
+  let poll,frameToken,limit;
   function stopWatching(){
+    clearTimeout(limit);
+    if(checkingLatency===current)checkingLatency=null;
     clearInterval(poll);
     if(frameToken!=null)video.cancelVideoFrameCallback?.(frameToken);
   }
@@ -81,6 +115,7 @@ function probeRTC(current,adopt){
     p.closePeer?.();
   };
   current.cancelProbe=cancel;
+  if(latency)limit=setTimeout(cancel,9500);
   p.failPeer=()=>{
     if(current.cancelProbe!==cancel)return;
     // A failed upgrade from the relay must not defer a real outage or a
@@ -101,6 +136,18 @@ function probeRTC(current,adopt){
       function verify(){
         if(current.cancelProbe!==cancel)return;
         if(!available())return cancel();
+        if(latency){
+          if(!current.slowWindows)return cancel();
+          // Keep playing until the new peer proves lower delay and real audio.
+          if(p.recentBufferMs==null||p.recentBufferMs>800||
+             p.recentBufferMs+350>=current.recentBufferMs||
+             video.videoHeight<current.video.videoHeight||video.videoWidth<current.video.videoWidth||
+             (p.c.audio&&p.c.audio_codec&&
+               (!p.audioAdvancedAt||performance.now()-p.audioAdvancedAt>2500))){
+            first=null;
+            return;
+          }
+        }
         const audio=video.srcObject?.getAudioTracks()[0];
         if(video.paused||video.readyState<2||!video.videoWidth||
             (p.c.audio&&p.c.audio_codec&&(!audio||audio.muted||audio.readyState!=='live'))){
@@ -121,6 +168,11 @@ function probeRTC(current,adopt){
           return;
         }
         if(!(count>first.count))return;
+        if(latency){
+          p.measuringDelay=false;
+          current.recovery.bufferSwitches=(current.recovery.bufferSwitches||0)+1;
+          current.recovery.bufferRetryAt=performance.now()+45000;
+        }
         stopWatching();
         p.releaseStart();
         current.cancelProbe=null;
@@ -280,6 +332,7 @@ function openPeer(p,play,fail){
         if(v.type!=='inbound-rtp')return;
         if((v.kind||v.mediaType)==='audio'){
           if(Number.isFinite(v.packetsReceived)){
+            if(v.packetsReceived>p.audioPackets)p.audioAdvancedAt=performance.now();
             if(v.packetsReceived!==p.audioPackets)lastAudioAt=performance.now();
             p.audioPackets=v.packetsReceived;
           }
@@ -297,6 +350,8 @@ function openPeer(p,play,fail){
         if((v.kind||v.mediaType)==='video'){
           if(/^video\/(rtx|red|ulpfec|flexfec)/i.test(stats.get(v.codecId)?.mimeType))return;
           ice.video=rtcVideoStats(v,ice.video,stamp-lastVideoSample);
+          if(stamp>lastVideoSample&&p.decodedFrames!=null&&ice.video.framesDecoded>p.decodedFrames)
+            p.decodingSince=lastVideoSample;
           // Remember the START of the interval. A report spanning the last
           // displayed frame or a tab suspension cannot establish a stall.
           if(stamp>lastVideoSample&&ice.video.packetsReceived>p.videoPackets&&
@@ -309,8 +364,7 @@ function openPeer(p,play,fail){
           lastVideoSample=stamp;
           p.videoPackets=ice.video.packetsReceived;
           p.decodedFrames=ice.video.framesDecoded;
-          if(v.jitterBufferEmittedCount&&Number.isFinite(v.jitterBufferDelay))
-            p.jitterMs=Math.round(v.jitterBufferDelay*1000/v.jitterBufferEmittedCount);
+          sampleRTCBuffer(p,v,stamp);
         }
       });
       if(local)ice.local=Math.max(ice.local||0,local);
@@ -354,8 +408,13 @@ function openPeer(p,play,fail){
     p.video.srcObject=null;
     if(viewer)return closeViewer(viewer);
   };
-  pc.ontrack=({track})=>{
+  pc.ontrack=({track,receiver})=>{
     if(closed)return;
+    // Hints, not a promise of zero delay. Browsers still handle loss and A/V sync.
+    if(receiver){
+      try{if('jitterBufferTarget' in receiver)receiver.jitterBufferTarget=0;}catch{}
+      try{if('playoutDelayHint' in receiver)receiver.playoutDelayHint=0;}catch{}
+    }
     stream.addTrack(track);
     if(track.kind==='audio')p.hasAudioTrack=true;
     track.onended=()=>{if(!closed)fail(track.kind==='audio'?t('Audio ended','El audio terminó'):t('Video ended','El video terminó'));};
@@ -418,9 +477,9 @@ function openPeer(p,play,fail){
     function pollStats(){
       if(closed)return;
       sample();
-      statsTimer=setTimeout(pollStats,2000);
+      statsTimer=setTimeout(pollStats,p.measuringDelay?1300:2000);
     }
-    statsTimer=setTimeout(pollStats,3000);
+    statsTimer=setTimeout(pollStats,p.measuringDelay?600:3000);
     const check=async(retry=false)=>{
       if(closed||checking||document.hidden)return;
       clearTimeout(renewRetry);
@@ -433,7 +492,10 @@ function openPeer(p,play,fail){
         // One missed HTTP response doesn't mean a live publisher is gone.
         if(!retry&&err?.code!=='ended'&&!p.leaseExpired()){
           renewRetry=setTimeout(()=>check(true),750);
-        }else fail(t('WebRTC session ended','La sesión WebRTC terminó'));
+        }else{
+          p.publisherEnded=err?.code==='ended';
+          fail(t('WebRTC session ended','La sesión WebRTC terminó'));
+        }
       }
       finally{checking=false;}
     };

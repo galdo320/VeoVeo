@@ -1,0 +1,54 @@
+{
+  "certifi-2026.11.20-py3-none-any.whl": [
+    "https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl",
+    "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f"
+  ],
+  "ffmpeg-8.1.4.tar.xz": [
+    "https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz",
+    "8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac"
+  ],
+  "llama-b9430.tar.gz": [
+    "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/b9430",
+    "c75e157ca636a093d3675f6b0ddcdacfa519aa8fc0583f482877e62265fabf39"
+  ],
+  "mediamtx_v1.15.4_darwin_amd64.tar.gz": [
+    "https://github.com/bluenviron/mediamtx/releases/download/v1.15.4/mediamtx_v1.15.4_darwin_amd64.tar.gz",
+    "7d376994fc8f2bea871c04ecb735800476c768e3d6056e354ed9aba9c36ff5fb"
+  ],
+  "mediamtx_v1.15.4_darwin_arm64.tar.gz": [
+    "https://github.com/bluenviron/mediamtx/releases/download/v1.15.4/mediamtx_v1.15.4_darwin_arm64.tar.gz",
+    "29ddf2458957ec0ad958b62fbcb8f9809cc0ae433cd057fc523122a1e69df32f"
+  ],
+  "nasm-2.16.03.tar.xz": [
+    "https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/nasm-2.16.03.tar.xz",
+    "1412a1c760bbd05db026b6c0d1657affd6631cd0a63cddb6f73cc6d4aa616148"
+  ],
+  "numpy-2.2.6-cp313-cp313-macosx_10_13_x86_64.whl": [
+    "https://files.pythonhosted.org/packages/f9/5c/6657823f4f594f72b5471f1db1ab12e26e890bb2e41897522d134d2a3e81/numpy-2.2.6-cp313-cp313-macosx_10_13_x86_64.whl",
+    "0811bb762109d9708cca4d0b13c4f67146e3c3b7cf8d34018c722adb2d957c84"
+  ],
+  "numpy-2.2.6-cp313-cp313-macosx_11_0_arm64.whl": [
+    "https://files.pythonhosted.org/packages/dc/9e/14520dc3dadf3c803473bd07e9b2bd1b69bc583cb2497b47000fed2fa92f/numpy-2.2.6-cp313-cp313-macosx_11_0_arm64.whl",
+    "287cc3162b6f01463ccd86be154f284d0893d2b3ed7292439ea97eafa8170e0b"
+  ],
+  "opencv-4.13.0.tar.gz": [
+    "https://codeload.github.com/opencv/opencv/tar.gz/refs/tags/4.13.0",
+    "1d40ca017ea51c533cf9fd5cbde5b5fe7ae248291ddf2af99d4c17cf8e13017d"
+  ],
+  "openssl-3.5.9-license.txt": [
+    "https://raw.githubusercontent.com/openssl/openssl/openssl-3.5.9/LICENSE.txt",
+    "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
+  ],
+  "opus-1.6.1.tar.gz": [
+    "https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz",
+    "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1"
+  ],
+  "pkgconf-2.5.1.tar.xz": [
+    "https://distfiles.ariadne.space/pkgconf/pkgconf-2.5.1.tar.xz",
+    "cd05c9589b9f86ecf044c10a2269822bc9eb001eced2582cfffd658b0a50c243"
+  ],
+  "python-3.13.17-macos11.pkg": [
+    "https://www.python.org/ftp/python/3.13.17/python-3.13.17-macos11.pkg",
+    "3053592af66128269efab37fe7851a4894920b27c442aeec99ce4d34d17c07e3"
+  ]
+}

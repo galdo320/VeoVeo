@@ -9,7 +9,7 @@ import secrets
 import sqlite3
 import stat
 
-from . import common as C
+from . import common as C, native
 
 FILENAME = 'VeoVeo-Setup.txt'
 KEY = 'first_run_verifier'
@@ -29,7 +29,7 @@ def administrator():
 
 
 def recovery_available():
-    return bool(os.getenv('VEO_DSM_ACCOUNT') and C.setting(RECOVERY_KEY) and not _empty())
+    return bool((native.BUNDLED or os.getenv('VEO_DSM_ACCOUNT')) and C.setting(RECOVERY_KEY) and not _empty())
 
 
 def _path():
@@ -111,6 +111,15 @@ def _create(password):
 def bootstrap(web_dir):
     if os.getenv('VEO_DSM_ACCOUNT'):
         return _bootstrap_dsm(web_dir)
+    if native.BUNDLED and not _empty():
+        with _private_folder(_path().parent, web_dir) as folder:
+            with _account_change(folder) as (_, published):
+                try:
+                    if not _matches(folder, C.setting(RECOVERY_KEY)):
+                        raise RuntimeError('Unexpected recovery file.')
+                except FileNotFoundError:
+                    published.append(_issue_recovery(folder))
+        return
     db = C.db()
     with db:
         db.execute('BEGIN IMMEDIATE')
@@ -149,13 +158,24 @@ def claim(data):
         return 'confirm'
     db = C.db()
     path = _path()
-    with db:
-        db.execute('BEGIN IMMEDIATE')
+    def create():
         if not _empty() or verifier != C.setting(KEY):
             return 'closed'
         if not _owned(path, verifier):
             return 'file'
         _create(password)
+    if native.BUNDLED:
+        with _private_folder(path.parent, os.environ['NVR_WEB']) as folder:
+            with _account_change(folder) as (_, published):
+                if error := create():
+                    return error
+                C.set_setting(OWNER, 'admin')
+                published.append(_issue_recovery(folder))
+    else:
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            if error := create():
+                return error
     _retire(path, verifier)
     C.log('web', 'Created the first user', 'admin')
     return None

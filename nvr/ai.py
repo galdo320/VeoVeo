@@ -12,7 +12,7 @@ import tempfile
 import threading
 import unicodedata
 
-from . import ai_assets as assets, common as C, protection
+from . import ai_assets as assets, common as C, protection, native
 
 LABELS = {'person': ('person',), 'vehicle': ('car','truck','bus','bicycle','motorcycle'),
           'animal': ('cat','dog','bird','horse','sheep','cow','bear')}
@@ -21,6 +21,10 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS event_ai (
   event_id INTEGER PRIMARY KEY, labels TEXT, matches TEXT, description TEXT,
   person INTEGER, vehicle INTEGER, animal INTEGER);
+CREATE TABLE IF NOT EXISTS event_frame (
+  event_id INTEGER PRIMARY KEY, seen_ms INTEGER NOT NULL, region TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS remove_event_frame AFTER DELETE ON events
+BEGIN DELETE FROM event_frame WHERE event_id=OLD.id; END;
 CREATE TRIGGER IF NOT EXISTS remove_event_ai AFTER DELETE ON events
 BEGIN DELETE FROM event_ai WHERE event_id=OLD.id; END;
 """
@@ -74,6 +78,11 @@ def include_results(rows):
         event = {'id':r['id'], 'cam':r['cam'], 'camera':r['name'], 'start_ms':r['start_ms'],
                  'dur':round(duration / 1000, 1), 'clip_ms':min(900000, duration + protection.POST_ROLL_MS),
                  'thumb':bool(r['thumb']), 'protected_until_ms':r['protected_until_ms']}
+        if 'seen_ms' in r.keys():
+            event['context'] = True
+            if r['seen_ms']:
+                event['frame_ms'] = r['seen_ms']
+                event['region'] = json.loads(r['region'])
         if r['labels'] is not None:
             matches = json.loads(r['matches'])
             if matches and names is None:
@@ -97,7 +106,11 @@ def label_filter(label):
 
 def launch(mode, **kw):
     env = {**os.environ, 'OPENBLAS_NUM_THREADS':'1', 'OMP_NUM_THREADS':'1', 'MKL_NUM_THREADS':'1'}
-    return C.spawn([sys.executable, '-B', '-m', 'nvr.ai_worker', mode], env=env,
+    if native.BUNDLED and mode == 'run':
+        env['VEO_ANALYSIS_OWNER'] = str(os.getpid())
+    command = ([sys.executable, '--inference', mode] if native.BUNDLED
+               else [sys.executable, '-B', '-m', 'nvr.ai_worker', mode])
+    return C.spawn(command, env=env,
                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **kw)
 
 
@@ -164,6 +177,14 @@ class Service:
                 ready.set()
             self.observe(proc)
             proc.wait()
+            # Mac has no Linux parent-death signal. A crashed analysis worker
+            # may leave its caption child running or stopped under pressure.
+            # Its dedicated process group never includes the video writers.
+            if native.BUNDLED:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
         threading.Thread(target=owner, name='analysis', daemon=True).start()
         ready.wait()
@@ -235,6 +256,14 @@ class Service:
                 if set(data) != {'action', 'locale'} or not isinstance(value, str) or value not in LOCALES:
                     raise ValueError('invalid')
                 C.set_setting('ai_caption_locale', value)
+            elif action == 'remove_model':
+                key = data.get('model')
+                if (set(data) != {'action', 'model', 'confirm'} or data['confirm'] is not True
+                        or key not in ('gemma', 'gemma4b')):
+                    raise ValueError('invalid')
+                if settings()['gemma'] and key == selected_model():
+                    raise ValueError('busy')
+                assets.remove_model(key)
             elif action == 'select_model':
                 key = data.get('model')
                 option = next((m for m in assets.model_options() if m['id'] == key), None)

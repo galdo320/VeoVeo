@@ -169,6 +169,26 @@ class CaptionHealth(unittest.TestCase):
         self.assertEqual(sample['caption_pending'], 0)
         ai_gemma.describe.assert_not_called()
 
+    def test_larger_model_resumes_same_pending_event_when_memory_recovers(self):
+        self.analysis.model = 'gemma4b'
+        self.analysis.jobs.append(self.job)
+        self.reserve.return_value = 9 << 30
+        for now in (100, 200, 305):
+            self.clock.monotonic.return_value = now
+            sample = self.poll(now)
+            self.assertEqual((sample['caption_state'], sample['caption_reason'], sample['caption_pending']),
+                             ('queued', 'memory', 1))
+            ai_gemma.describe.assert_not_called()
+        self.reserve.return_value = 10 << 30
+        self.clock.monotonic.return_value = 310
+        self.poll(310)
+        self.assertTrue(self.entered.wait(2))
+        self.finish()
+        self.assertEqual(self.poll(311)['caption_count'], 1)
+        self.assertEqual(self.db.execute('SELECT description FROM event_ai WHERE event_id=1').fetchone()[0],
+                         'Sample.')
+        ai_gemma.describe.assert_called_once()
+
     def test_camera_burst_refreshes_its_slot_without_starving_other_cameras(self):
         def add(when, camera):
             self.analysis.enqueue(when, (when, camera, 100), [b'sample'], False)

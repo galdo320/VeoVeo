@@ -41,6 +41,8 @@ def inventory():
         SUMS, app, sig, pem, spk, spk + '.sig', spk + '.sha256',
         'VeoVeo-Demo.html', 'VeoVeo-Synology-Setup.html', 'Verify-VeoVeo.html',
         f'VeoVeo-Synology-Sources-{version}.tar',
+        f'VeoVeo-{version}-macOS-universal.zip',
+        f'VeoVeo-{version}-macOS-media-sources.zip',
     ]
     for platform in ('Mac', 'Windows', 'Synology'):
         files.append(f'VeoVeo-{platform}-{version}.zip')
@@ -153,7 +155,7 @@ class _Parser(argparse.ArgumentParser):
 
 def main(argv=None):
     cli = _Parser(prog='publish_release.py', description=__doc__, allow_abbrev=False)
-    cli.add_argument('--assets', type=Path, required=True, help='Folder containing only the 20 final assets')
+    cli.add_argument('--assets', type=Path, required=True, help='Folder containing only the final release assets')
     cli.add_argument('--notes', type=Path, required=True, help='Public release notes outside the assets folder')
     cli.add_argument('--publish', action='store_true', help='Create a prerelease for the matching pushed tag')
     try:

@@ -68,3 +68,11 @@
 #captionPreference label{display:grid;grid-template-columns:minmax(0,1fr);gap:5px}
 #captionPreference #captionSample{color:var(--blue)}
 #captionPreference button{justify-self:start;max-width:100%}
+#modelChoice, #modelConfirm { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; min-width:0 }
+#modelChoice [hidden], #modelChoice[hidden] { display:none }
+#modelChoice select { width:100%; min-width:0; max-width:100% }
+#modelChoice button { justify-self:start; max-width:100%; white-space:normal }
+#modelSpace { color:var(--blue); font-variant-numeric:tabular-nums }
+#removeModel, #confirmRemoval { color:var(--red) }
+#modelConfirm { padding:12px; background:var(--soft); border-radius:12px; font-size:14px }
+#modelConfirm .row { flex-wrap:wrap }

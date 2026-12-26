@@ -20,17 +20,19 @@ def main():
         browser = pw.webkit.launch() if touch else pw.chromium.launch()
         page = browser.new_page(is_mobile=touch, has_touch=touch, viewport=dict(width=390, height=844))
         page.set_default_timeout(8000)
+        if os.getenv('VEO_TEST_OLDER_WEBKIT') == '1':
+            page.add_init_script("""delete HTMLDialogElement.prototype.showModal; delete Object.hasOwn;""")
         errors, actions, labels = [], [], []
         page.on('pageerror', lambda err: errors.append(str(err)))
         page.on('dialog', lambda dialog: dialog.accept())
         now = int(time()*1000)
         me = dict(user='fixture', admin=True)
         cam = dict(id='cam', name='Camera', status='offline', recording=False, live={}, motion=dict(zones=[]))
-        state = dict(now=now, version='0.9.9', cameras=[cam], health=dict(ok=True, system={}),
+        state = dict(now=now, version='0.9.10', cameras=[cam], health=dict(ok=True, system={}),
                      storage=dict(available=False), settings=dict(timezone='UTC'))
         data = dict(caption_regions=list(REGIONS),caption_locale="",caption_effective="es-PR",enabled=False, faces=False, gemma=False, local=True, status='off', people=[],
                     analyzed=0, last_ms=0, vision_status='missing', gemma_status='missing')
-        events = [dict(id=1, cam='cam', start_ms=now-45_000, dur=12, clip_ms=32000, thumb=False)]
+        events = [dict(id=1, cam='cam', start_ms=now-45_000, dur=12, clip_ms=32000, thumb=True)]
         alias = 'Fixture <i>person</i>'
 
         def route(r):
@@ -85,6 +87,8 @@ def main():
                 return r.fulfill(json=dict(segments=[], events=[]))
             if url.path == '/api/clip.mp4':
                 return r.fulfill(status=404)
+            if url.path == '/api/thumb/1.jpg':
+                return r.fulfill(path=WEB/'demo/drive.jpg')
             if url.path == '/api/me':
                 return r.fulfill(json=me)
             path = WEB / (url.path.lstrip('/') or 'index.html')
@@ -198,9 +202,17 @@ def main():
             query = parse_qs(urlsplit(page.locator(selector).get_attribute(attr)).query)
             assert query['dur'] == ['32000'] and query['start'] == [str(events[0]['start_ms'])]
         events[0]['ai']['description'] = 'Fixture <b>example</b>'
+        events[0].update(frame_ms=events[0]['start_ms']+5600, region=[.1,.3,.27,.4])
         page.evaluate('refresh()')
         expect(page.locator('#aiDetail')).to_contain_text('<b>example</b>')
         assert video.evaluate('el=>el.isConnected')
+        for selector in ['.eventEvidence img', '.eventMovie img.still']:
+            expect(page.locator(selector)).to_have_attribute('src','/api/thumb/1.jpg?v='+str(events[0]['frame_ms']))
+        expect(page.locator('#clipHint button')).to_contain_text('Retry video')
+        tap('#clipHint button')
+        expect(page.locator('#modal')).to_be_visible()
+        assert not video.evaluate('el=>el.isConnected')
+        expect(page.locator('#clipHint button')).to_be_visible()
         tap(close)
         tap('.viewAll')
         expect(page.locator('.archive')).to_contain_text(alias)

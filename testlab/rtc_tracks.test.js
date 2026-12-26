@@ -244,6 +244,7 @@ test('a stall check coalesces outstanding renewals and recognizes a retired publ
   s.p.checkStall();
   await flush();
   assert.deepEqual(s.failures,['WebRTC session ended']);
+  assert.equal(s.p.publisherEnded,true);
 });
 
 test('only growing video packet counts with no decode progress identify a missing keyframe interval',async t=>{

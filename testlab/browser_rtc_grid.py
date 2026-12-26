@@ -257,6 +257,15 @@ def simultaneous_outage(page):
     check_feeds(page, 'All four decoded tones after recovery (Hz)', 15000)
     assert page.evaluate("""() => ui.sound==='gate' && players.every(p=>
         p.video.muted===(p.c.id!=='gate') && p.ice.source==='tap')""")
+    page.click('[data-do="more:gate"]')
+    page.click('[data-do="diagnose:gate"]')
+    page.click('#wallMetrics summary')
+    page.wait_for_function("""() => {
+        const rows=[...document.querySelectorAll('#liveReport .diagLine')];
+        return rows.length===4 && rows.every(item=>/2688 × 1520/.test(item.textContent)
+            && /Opus/.test(item.textContent) && /[1-9][0-9]* audio packets/.test(item.textContent));
+    }""", timeout=10000)
+    print('PASS simultaneous live diagnostics for all four cameras', flush=True)
 
 
 def main():

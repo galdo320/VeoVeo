@@ -1,0 +1,13 @@
+# VeoVeo multimedia sources for macOS
+
+The local VeoVeo preview includes dynamically linked FFmpeg tools and libraries under LGPL 2.1 or later. They use Opus for audio. The program calls the tools as separate processes. The sources are unchanged. This companion archive contains FFmpeg 8.1.4, Opus 1.6.1, NASM 2.16.03, pkgconf 2.5.1 and the exact build script with configuration and linking options. Each source distribution includes its license.
+
+To rebuild on an Apple silicon Mac with Xcode, open Terminal in the extracted `Media` folder. Run the following in a new working directory with no spaces in its path.
+
+```sh
+bash build-media.sh downloads build
+```
+
+The universal command-line tools and dynamic libraries are under `build/universal`. For the app layout the libraries go under `Contents/Frameworks`. The two executables go under `Contents/MacOS`. Their library search path changes from `@loader_path` to `@executable_path/../Frameworks`. Each shared library uses `@rpath/` plus its filename as its ID and `@loader_path/` for sibling libraries. Sign modified libraries and executables, then the outer copy of the app, before testing your build. The app uses the system frameworks for VideoToolbox and AudioToolbox.
+
+See [FFmpeg licensing](https://ffmpeg.org/legal.html) and the bundled `COPYING.LGPLv2.1` for details. These tools are provided without warranty.
