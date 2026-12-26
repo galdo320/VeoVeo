@@ -203,8 +203,10 @@ async function dispatch(el) {
     case 'jump': {
       const moment=Number($('#showMoment',modal)?.dataset.moment);
       const begin=Number($('.eventMovie video',modal)?.dataset.begin);
+      const speed=Number($('#eventSpeed',modal)?.value);
+      if(reviewRates.includes(speed))ui.speed=speed;
       ui.page='live';ui.mode='grid';ui.primary=openedEvent.cam;
-      ui.seek=moment||(openedEvent.frame_ms?Math.max(begin||0,openedEvent.frame_ms-3000):begin)||openedEvent.start_ms;
+      ui.seek=moment||(openedEvent.frame_ms?Math.max(begin||0,openedEvent.frame_ms-5000):begin)||openedEvent.start_ms;
       modal.close();
       ui.playing=true;
       ui.end=Math.min(now(),ui.seek+ui.span*.6);
@@ -222,8 +224,11 @@ async function dispatch(el) {
     case 'skip':return ui.seek===null?fromLive(10):goTo(ui.seek+Number(id)*1000);
     case 'live':return goTo(null);
     case 'hour':return goTo((ui.seek??now())+Number(id)*ui.span);
-    case 'speed':return dropdown(el,[.5,1,1.5,2,4].map(v=>['rate:'+v,v+'×','',v===ui.speed]));
-    case 'rate':ui.speed=Number(id);timelineControls();return paintTracks();
+    case 'speed':return dropdown(el,reviewRates.map(v=>['rate:'+v,rateLabel(v),'',v===ui.speed]));
+    case 'rate':
+      changeReviewRate(Number(id));
+      $('#timeline .speed')?.focus({preventScroll:true});
+      return;
     case 'timeRange':return dropdown(el,spans.map(span=>['setRange:'+span,spanLabel(span),'clock-3',span===ui.span]));
     case 'setRange':
     case 'scale':
@@ -232,6 +237,9 @@ async function dispatch(el) {
       timelineControls();return updateTimeline();
   }
 }
+document.addEventListener('change',e=>{
+  if(e.target.matches('select.reviewSpeed'))changeReviewRate(Number(e.target.value));
+});
 document.addEventListener('click',e=>{
   menu.hidden=true;
   // Backdrop clicks never discard a dialog. Use its own controls or Escape.

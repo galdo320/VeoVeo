@@ -251,8 +251,13 @@ function eventDetail(ev) {
     <span>${dayLabel(ev.start_ms)} · ${timeOf(ev.start_ms,true)} · ${Math.round(ev.dur)} s</span></div>
     <div class="preview eventMovie">${demo?`<img src="${photo}" alt="">`:
       `<video controls autoplay muted playsinline></video>${photo?`<img class="still" src="${photo}" alt="${t('Alert photo','Foto del aviso')}">`:''}`}</div>
+    <div class="eventPlayback">
+      ${demo?'':`<label class="eventSpeed">${t('Speed','Velocidad')}
+        <select id="eventSpeed" disabled aria-label="${t('Clip playback speed','Velocidad del video')}">${reviewOptions()}</select>
+      </label><span id="eventClock" class="eventClock" hidden></span>`}
+      <div class="hint" id="clipHint">${demo?t('Sample image · Simulated event','Imagen de muestra · Evento simulado'):t('Opening video…','Abriendo video…')}</div>
+    </div>
     ${demo?'':evidence}
-    <div class="hint" id="clipHint">${demo?t('Sample image · Simulated event','Imagen de muestra · Evento simulado'):t('Opening video…','Abriendo video…')}</div>
     ${demo?'':'<div id="aiDetail">'+aiEventDetail(ev)+'</div>'}
     ${state?.viewer?'':`<div class="hint">${locked?t('Protected until ','Protegido hasta ')+expiry:t('Protect available footage against automatic cleanup for 60 days.','Protege el video disponible de la limpieza automática por 60 días.')}</div>`}
     <div class="actions">

@@ -86,7 +86,7 @@ function compareEvent(video,photo,ev,plan,button,note){
   scale.imageSmoothingQuality='high';
   ctx.imageSmoothingQuality='high';
   let target, last=-1, match=null, done=false, callback, scan=null;
-  const onTime=()=>sample(video.currentTime);
+  const onTime=()=>sample(reviewSeconds(video));
   const ready=()=>{if(find&&!done)find.disabled=false;};
   function clearMatch(){
     match=null;
@@ -106,9 +106,11 @@ function compareEvent(video,photo,ev,plan,button,note){
     normalSpeed();
     if(match===null)note.textContent=t('Comparing as you watch…','Comparando mientras ves el video…');
   }
+  video.cancelPhotoSearch=cancelScan;
   video.stopComparison=()=>{
     done=true;
     normalSpeed();
+    video.cancelPhotoSearch=null;
     target=null;
     if(callback!=null)video.cancelVideoFrameCallback?.(callback);
     video.removeEventListener('timeupdate',onTime);
@@ -184,7 +186,7 @@ function compareEvent(video,photo,ev,plan,button,note){
     photo.closest('.eventEvidence').querySelector('button').setAttribute('aria-pressed','false');
     video.closest('.preview').classList.remove('showPhoto');
     if(paused)video.pause();
-    video.currentTime=Math.max(0,paused?match:match-.8);
+    video.currentTime=Math.max(0,paused?match:match-.8)/reviewScale(video);
     if(!paused)video.play().catch(()=>{});
   }
   button.onclick=()=>seekMatch(false);
@@ -206,9 +208,9 @@ function compareEvent(video,photo,ev,plan,button,note){
       scan={speed:video.playbackRate};
       find.textContent=t('Stop search','Parar búsqueda');
       note.textContent=t('Looking for the photo…','Buscando la foto…');
-      video.currentTime=begin;
+      video.currentTime=begin/reviewScale(video);
       // Above 2× some players show only widely spaced keyframes.
-      video.playbackRate=1.75;
+      video.playbackRate=1.75/reviewScale(video);
       video.play().catch(cancelScan);
     };
     video.addEventListener('pause',cancelScan);
@@ -216,7 +218,7 @@ function compareEvent(video,photo,ev,plan,button,note){
   if(video.requestVideoFrameCallback){
     function tick(_,data){
       if(done||!video.isConnected)return;
-      sample(data.mediaTime);
+      sample(data.mediaTime*reviewScale(video));
       if(!done)callback=video.requestVideoFrameCallback(tick);
     }
     callback=video.requestVideoFrameCallback(tick);
@@ -244,8 +246,10 @@ async function openEventVideo(ev,video){
   const root=video.closest('dialog'), hint=$('#clipHint',root), link=$('.eventDownload',root);
   const evidence=$('.eventEvidence',root), compare=$('#showMoment',root);
   const active=()=>video.isConnected&&root.open&&openedEvent===ev;
+  const speed=$('#eventSpeed',root);
   const unavailable=()=>{
     if(!active())return;
+    if(speed)speed.disabled=true;
     hint.textContent=t('Video unavailable for this moment. Recent recordings can take a minute to appear.',
                        'No hay video disponible a esta hora. Una grabación reciente puede tardar un minuto en aparecer.');
     const retry=document.createElement('button');
@@ -302,8 +306,13 @@ async function openEventVideo(ev,video){
     const href=clip(ev.cam,plan.start_ms,plan.dur_ms);
     link.href=href+'&download=1';
     video.dataset.begin=String(plan.start_ms);
-    video.addEventListener('error',unavailable,{once:true});
-    video.addEventListener('loadedmetadata',()=>{if(active())link.hidden=false;},{once:true});
+    if(speed)eventReview(video,href,plan,speed,$('#eventClock',root),active,unavailable);
+    else video.addEventListener('error',unavailable,{once:true});
+    video.addEventListener('loadedmetadata',()=>{
+      if(!active())return;
+      link.hidden=false;
+      if(speed)speed.disabled=false;
+    },{once:true});
     if(picture){
       video.eventPlan=plan;
       $('small',evidence).textContent=ev.region?t('Comparing with the video…','Comparando con el video…'):

@@ -6,6 +6,7 @@ const {readFileSync}=require('node:fs');
 const {join}=require('node:path');
 
 const app=vm.createContext({});
+vm.runInContext(readFileSync(join(__dirname,'../web/review.js'),'utf8'),app);
 vm.runInContext(readFileSync(join(__dirname,'../web/event-video.js'),'utf8'),app);
 
 function frame(x=0,y=0,w=0,h=0,v=255){
@@ -72,6 +73,7 @@ test('a fast crossing has to improve on its surroundings in more than one frame'
 test('explicit search waits for video, restores speed on pause, stop and close, and releases controls',()=>{
   const ctx={drawImage(){},getImageData:()=>({data:blank})};
   const c=vm.createContext({document:{createElement:()=>({getContext:()=>ctx})},t:x=>x});
+  vm.runInContext(readFileSync(join(__dirname,'../web/review.js'),'utf8'),c);
   vm.runInContext(readFileSync(join(__dirname,'../web/event-video.js'),'utf8'),c);
   const find={hidden:true}, note={}, listeners=new Map();
   const replay={hidden:true,dataset:{},parentNode:{querySelector:q=>q==='#findPhoto'?find:null}};
@@ -89,7 +91,7 @@ test('explicit search waits for video, restores speed on pause, stop and close, 
   video.readyState=3;
   listeners.get('loadedmetadata')();
   assert.equal(find.disabled,false);
-  for(const stop of [()=>find.onclick(),()=>video.pause(),()=>video.stopComparison()]){
+  for(const stop of [()=>find.onclick(),()=>video.pause(),()=>video.cancelPhotoSearch(),()=>video.stopComparison()]){
     find.onclick();
     assert.equal(video.currentTime,7);
     assert.equal(video.playbackRate,1.75);
@@ -98,6 +100,7 @@ test('explicit search waits for video, restores speed on pause, stop and close, 
     assert.equal(video.playbackRate,1.25);
   }
   assert.equal(find.onclick,null);
+  assert.equal(video.cancelPhotoSearch,null);
   assert.equal(find.hidden,true);
   assert.equal(cancelled,7);
   assert.equal(listeners.size,0);
@@ -111,27 +114,29 @@ test('an unmarked motion photo needs a unique moment, not the empty road',()=>{
   assert.equal(app.similarMoment(passing.map(p=>p.at<.4?{...p,score:8}:p),true),null);
 });
 
-test('pause uses the matching video time, replay provides context, and stale buttons cannot seek',()=>{
+for(const reviewScale of [1,2])test('pause, replay and match use source time at scale '+reviewScale,()=>{
   let data, tick;
   const ctx={drawImage(){},getImageData:()=>({data})};
   const c=vm.createContext({document:{createElement:()=>({getContext:()=>ctx})},timeOf:String,t:x=>x});
+  vm.runInContext(readFileSync(join(__dirname,'../web/review.js'),'utf8'),c);
   vm.runInContext(readFileSync(join(__dirname,'../web/event-video.js'),'utf8'),c);
   const freeze={hidden:true}, replay={hidden:true,dataset:{},parentNode:{querySelector:q=>q==='#freezeMoment'?freeze:null}};
   const photo={naturalWidth:320,complete:true,closest:()=>({querySelector:()=>({setAttribute(){}})})};
-  const video={isConnected:true,readyState:4,requestVideoFrameCallback(fn){tick=fn;},
+  const video={isConnected:true,readyState:4,reviewScale,requestVideoFrameCallback(fn){tick=fn;},
     closest:()=>({classList:{remove(){}}}),addEventListener(){},removeEventListener(){},
     play(){this.paused=false;return Promise.resolve();},pause(){this.paused=true;}};
   c.compareEvent(video,photo,{region:roi},{focus_ms:5000,start_ms:3000},replay,{});
   for(let i=0;i<28;i++){
     data=i===0?subject:i===1?frame(32,36,8,8,248):blank;
-    tick(0,{mediaTime:1.5+i*.12});
+    tick(0,{mediaTime:(1.5+i*.12)/reviewScale});
   }
   assert.equal(freeze.hidden,false);
   freeze.onclick();
-  assert.equal(video.currentTime,1.5);
+  assert.equal(replay.dataset.moment,'4500');
+  assert.equal(video.currentTime,1.5/reviewScale);
   assert.equal(video.paused,true);
   replay.onclick();
-  assert.ok(Math.abs(video.currentTime-.7)<.001);
+  assert.ok(Math.abs(video.currentTime-.7/reviewScale)<.001);
   assert.equal(video.paused,false);
   video.stopComparison();
   for(const button of [freeze,replay]){

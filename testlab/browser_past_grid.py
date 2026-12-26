@@ -230,7 +230,7 @@ def exercise(page, url, password, target, starts, attempts, exports):
               if(src.protocol!=='blob:'||p.base<p.segmentStart||p.end-p.base>12000)return false;
             }else if(webkit||src.pathname!=='/api/playback.mp4'||src.searchParams.get('cam')!==p.c.id||
                      Number(src.searchParams.get('start'))!==p.base)return false;
-            const stamp=p.base+v.currentTime*1000;
+            const stamp=p.base+v.currentTime*(v.reviewScale||1)*1000;
             if(Math.abs(stamp-ui.seek)>(playing?700:250))return false;
             times.push(stamp);
           }

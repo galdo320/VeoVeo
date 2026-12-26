@@ -176,14 +176,21 @@ def exercise(browser, url, password, touch):
         page.evaluate("""()=>{
           window.nextBase=players[0].end;
           ui.seek=nextBase-1500;
-          for(const p of players)p.video.currentTime=(ui.seek-p.base)/1000;
+          for(const p of players)p.video.currentTime=(ui.seek-p.base)/1000/(p.video.reviewScale||1);
         }""")
         # The next WebKit window may start slightly before the boundary to
         # include a keyframe. Check presentation time on both new players.
         page.wait_for_function("""players.every(p=>p.ready&&p.end>nextBase&&
-            p.base+p.video.currentTime*1000>=nextBase&&
-            Math.abs(p.base+p.video.currentTime*1000-ui.seek)<700)""")
+            p.base+p.video.currentTime*(p.video.reviewScale||1)*1000>=nextBase&&
+            Math.abs(p.base+p.video.currentTime*(p.video.reviewScale||1)*1000-ui.seek)<700)""")
         check('Next MP4 window')
+        for rate in (1.5, 2, 2.5, 3, 4, .5, 1):
+            act('speed')
+            act(f'rate:{rate}')
+            page.wait_for_function("""r=>players.every(p=>p.ready&&!p.video.paused&&
+                p.video.playbackRate*(p.video.reviewScale||1)===r)""",arg=rate)
+            page.wait_for_timeout(600)
+            check(f'Audio at {rate}×')
         act('live')
         check('Back to live',live=True)
         act('skip:-10')

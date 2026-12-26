@@ -1,5 +1,13 @@
 # VeoVeo preview validation
 
+## 0.9.14 Recording speed
+
+1. Test 0.5×, 1×, 1.5×, 2×, 2.5×, 3× and 4× in Recordings. Verify that a paused cursor stays fixed, changing speed does not replace a healthy player, the active camera retains audio and the recording time advances at the requested rate. Run across segment boundaries at 1520p and compare the displayed frames across four cameras.
+2. In Activity, try playback, photo comparison, jumping to a match, changing speed during a search and opening all cameras at the same moment. Verify the chosen speed returns when the automatic search stops. Confirm a missing video never enables playback controls.
+3. Check large and small viewports, linked screens, keyboard navigation and touch. Return to Live and verify the live transport and the recording process do not receive the chosen archive rate. Test a fresh install, an update from 0.9.13 and recovery from a failed start.
+
+Run `VEO_TEST_FULL_SIZE=1 python3 -B -m testlab.browser_speed` in the browser lab and repeat with `VEOVEO_TEST_WEBKIT=1`. The check reads the counters in each 1520p picture and in the Activity video. It also measures the longest interval between visible changes. A media clock alone cannot detect keyframe-only playback. For audio, run `python3 -B -m testlab.browser_seek_audio` in the same lab.
+
 ## 0.9.13 Live video timing under load
 
 1. Run the live tap and real-time tests on FFmpeg 5.1 and a current Mac build. Copy a 20 fps stream in bursts. Check that consecutive video packets can be less than 50 ms apart and that reordered pictures keep their composition offsets. Test with and without audio, a one-tick timing difference, and a real gap.

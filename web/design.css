@@ -403,7 +403,10 @@ dialog::backdrop{background:#03061172;-webkit-backdrop-filter:blur(9px);backdrop
 .dateBtn,.range,.liveBtn{border-radius:10px;height:33px}
 .liveBtn.on{color:var(--blue);background:var(--soft)}
 .liveBtn.on .dot{box-shadow:0 0 0 3px color-mix(in srgb,currentColor 13%,transparent)}
-.playerTools .speed{border-radius:8px}
+.playerTools .speed{border-radius:18px;min-width:62px;min-height:38px;justify-content:center;
+  font-weight:600;font-variant-numeric:tabular-nums}
+.playerTools .speed:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+@media(pointer:coarse){.playerTools .speed{min-height:44px}}
 .skip:hover,.playerTools .speed:hover{color:var(--blue)}
 .chart{margin-top:14px}
 .ticks span{color:var(--muted);white-space:nowrap;display:block}

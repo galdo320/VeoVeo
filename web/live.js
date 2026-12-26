@@ -450,7 +450,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     if(!active())return;
     const decodeFailure=historical&&video.error?.code===3&&p.segmentStart&&p.end;
     const failedAt=decodeFailure?Math.max(p.target,Math.min(p.end-1,
-      p.base+Math.round((video.currentTime||0)*1000))):0;
+      p.base+Math.round((reviewSeconds(video)||0)*1000))):0;
     p.cancelProbe?.();
     p.releaseStart?.();
     if(p.engine==='WebRTC'){
@@ -635,7 +635,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   });
   if(historical){
     p.target=p.base;
-    const webkit=/AppleWebKit/.test(navigator.userAgent)&&!/(Chrome|Chromium|Edg|OPR)\//.test(navigator.userAgent);
+    const webkit=reviewWebKit();
     p.flat=!!continuation?.resume || (continuation?.next ? continuation.flat : (webkit ? attempt<2 : attempt>0));
     p.lookup=new AbortController();
     p.watch=setTimeout(fallback,20000);
@@ -643,14 +643,29 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     // A paused seek must also decode the selected frame. Never let the
     // beginning of a file take over the shared clock while seeking.
     let positioned=false;
+    // Keep one stable mapping for the lifetime of the seekable window.
+    // This lets every speed, including 4×, use the same decoder and frame.
+    p.smoothWindow=webkit&&!attempt;
+    // WebKit occasionally needs a muted decode after a seek. Do not
+    // start an idle speculative decoder or move a healthy paused frame.
+    function warm(){
+      if(!webkit||!active()||p.ready)return;
+      clearTimeout(p.decodeTimer);
+      p.decodeTimer=setTimeout(()=>{
+        if(!active()||p.ready||ui.seek===null||!video.paused)return;
+        p.warming=true;
+        video.muted=true;
+        video.play().catch(()=>{});
+      },450);
+    }
     function position(){
       if(!active()||p.ready||ui.seek===null||!p.end||!video.readyState||video.seeking)return;
       if(ui.seek>=p.end)return restartRecording(p,ui.seek);
       const goal=Math.max(0,(ui.seek-p.base)/1000);
-      const offset=Math.min(goal,Math.max(0,video.duration-.05));
+      const offset=Math.min(goal/reviewScale(video),Math.max(0,video.duration-.025));
       // Do this only once. While a slow seek decodes, the other cameras
       // keep advancing. Chasing them on every seeked can starve this tile.
-      if(!positioned&&Math.abs(video.currentTime-offset)>.15){
+      if(!positioned&&Math.abs(video.currentTime-offset)*reviewScale(video)>.15){
         positioned=true;
         video.currentTime=offset;
         return;
@@ -705,21 +720,16 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
         p.clearGap=()=>{video.style.opacity='';indicator('');p.clearGap=null;};
       }
       p.end=p.flat?Math.min(segment.end_ms,p.base+12000):segment.end_ms;
+      video.addEventListener('ended',()=>{
+        // At 4× waiting for the next ruler tick can lose 800 ms of
+        // footage. Hand off on the boundary itself. A damaged or short
+        // file is not allowed to move other cameras across a gap.
+        if(!active()||!p.ready||ui.seek===null||!ui.playing||document.hidden||dragging)return;
+        if(Math.abs(p.base+reviewSeconds(video)*1000-p.end)<150 && p.end-ui.seek<350+250*ui.speed)
+          ui.seek=Math.max(ui.seek,p.end);
+        syncPlayback(p);
+      });
       for(const event of ['loadedmetadata','loadeddata','canplay','seeked'])video.addEventListener(event,position);
-      // WebKit can leave a paused seek at HAVE_METADATA indefinitely. Decode
-      // one frame muted, even for a preloaded tile, then honour the shared
-      // play/pause state. Never play an offscreen speculative next window.
-      const warm=()=>{
-        if(!webkit||!active()||p.ready)return;
-        // A healthy paused decoder should never start the clock. Only nudge
-        // tiles that still have no usable frame after an ordinary seek.
-        p.decodeTimer=setTimeout(()=>{
-          if(!active()||p.ready||ui.seek===null||!video.paused)return;
-          p.warming=true;
-          video.muted=true;
-          video.play().catch(()=>{});
-        },450);
-      };
       if(!continuation?.next)loadRecording(p,video,segment,p.target).then(warm).catch(fallback);
       else if(video.error)fallback();
       else { position();warm(); }
@@ -990,8 +1000,11 @@ async function loadRecording(p,video,segment,at){
   const blob=await res.blob();
   if(p.dead||p.error||p.lookup.signal.aborted)return;
   if(!blob.size||blob.size>24*1024*1024)throw Error('Invalid recording size');
-  video.playbackObject=URL.createObjectURL(blob);
-  video.src=video.playbackObject;
+  let fast=null;
+  if(p.smoothWindow)fast=await fastReviewBlob(blob).catch(()=>null);
+  if(p.dead||p.error||p.lookup.signal.aborted)return;
+  video.defaultPlaybackRate=ui.speed/(fast?2:1);
+  reviewSource(video,fast||blob,fast?2:1);
 }
 function watchRecording(p,retry){
   const video=p.video;
@@ -1027,6 +1040,24 @@ async function recordingAt(p,start){
       segment.end_ms<=Math.max(start,segment.start_ms))throw Error('Invalid recording interval');
   return segment;
 }
+function changeReviewRate(rate){
+  if(!reviewRates.includes(rate))return;
+  ui.speed=rate;
+  if(ui.seek!==null){
+    for(const p of players){
+      if(p.dead||p.error||p.finished||p.base==null)continue;
+      setVideoRate(p.video,rate);
+      setVideoRate(p.next,rate);
+    }
+  }
+  for(const pick of $$('select.reviewSpeed'))pick.value=String(rate);
+  const control=$('#timeline .speed');
+  if(control){
+    control.innerHTML=rateLabel(rate)+icon('chevron-down',13);
+    control.title=t('Playback speed','Velocidad de reproducción')+' · '+rateLabel(rate);
+    control.setAttribute('aria-label',control.title);
+  }
+}
 function playRecording(p){
   p.video.play().catch(err=>{
     // A fast seek, pause or disposal can reject the previous play promise.
@@ -1046,7 +1077,7 @@ function syncPlayback(p) {
     return;
   }
   p.clearGap?.();
-  if(ui.seek>=p.end||v.ended||goal>=v.duration){
+  if(ui.seek>=p.end||v.ended||goal>=v.duration*reviewScale(v)){
     if(ui.playing){
       const at=Math.max(ui.seek,p.end);
       const next=p.next && !p.next.error && p.nextSegment.end_ms>at ? p.next : null;
@@ -1061,14 +1092,29 @@ function syncPlayback(p) {
       if(!segment||p.dead||p.error)return;
       const next=document.createElement('video');
       next.preload='auto';next.playsInline=true;next.muted=true;
+      next.defaultPlaybackRate=ui.speed;
       await loadRecording(p,next,segment,p.end);
       if(p.dead||p.error){releaseMedia(next);return;}
       p.nextSegment=segment;
       p.next=next;
+      // Resolve the keyframe and the three-second lead-in while this
+      // window is still playing. Never play the speculative video.
+      const offset=p.end-(p.flat?windowStart(segment,p.end):segment.start_ms);
+      if(offset>0){
+        const cue=()=>{
+          if(p.next===next&&!p.dead&&!p.error&&next.duration*1000*reviewScale(next)>offset)
+            next.currentTime=offset/1000/reviewScale(next);
+        };
+        if(next.readyState)cue();
+        else next.addEventListener('loadedmetadata',cue,{once:true});
+      }
     }).catch(()=>{}); // A speculative miss is retried at the boundary.
   }
-  if(!v.seeking&&Math.abs(v.currentTime-goal)>.45)v.currentTime=Math.max(0,goal);
-  v.playbackRate=ui.speed;
+  // Compare delay in real time. A decoder starting 150 ms behind at
+  // 4× should not incur a fresh seek on every 200 ms timer tick.
+  const tolerance=ui.playing?Math.max(.45,.22*ui.speed):.15;
+  if(!v.seeking&&Math.abs(reviewSeconds(v)-goal)>tolerance)v.currentTime=Math.max(0,goal)/reviewScale(v);
+  setVideoRate(v,ui.speed);
   if(ui.playing && v.paused)playRecording(p);
   else if(!ui.playing && !v.paused)v.pause();
 }
@@ -1110,7 +1156,7 @@ function tick() {
       for(const p of current){
         const v=p.video;
         if(v.seeking||v.paused||v.readyState<2||stamp-p.lastFrame>850)continue;
-        ui.seek=Math.max(ui.seek,Math.min(p.end,Math.round(p.base+v.currentTime*1000)));
+        ui.seek=Math.max(ui.seek,Math.min(p.end,Math.round(p.base+reviewSeconds(v)*1000)));
       }
     }else if(viable.length){
       // Only step over a shared gap once every camera has resolved its lookup.
@@ -1215,7 +1261,7 @@ function timelineControls() {
     </div>
     <div class="row playerTools">
       ${skip(true)}${btn('play',ui.playing?t('Pause','Pausa'):live?t('Play last 2 minutes','Reproducir últimos 2 minutos'):t('Play','Reproducir'),ui.playing?'pause':'play','play','',16)}${skip(false)}
-      ${btn('speed',t('Playback speed','Velocidad'),'','speed',ui.speed+'×'+icon('chevron-down',13))}
+      ${btn('speed',t('Playback speed','Velocidad de reproducción')+' · '+rateLabel(ui.speed),'','speed',rateLabel(ui.speed)+icon('chevron-down',13))}
     </div>
     <div class="row scale">
       <div class="row range">${btn('scale:-1',t('Zoom out','Alejar'),'minus','icon','',14)}${btn('timeRange',t('Timeline range','Intervalo de tiempo'),'','timeRange',spanLabel())}${btn('scale:1',t('Zoom in','Acercar'),'plus','icon','',14)}</div>
@@ -1270,6 +1316,7 @@ function timelineControls() {
 }
 function goTo(ms,play=ui.seek===null?!!ui.sound:ui.playing,retain=false) {
   ui.seek=ms===null||ms>=now()?null:Math.round(ms);
+  if(ui.seek===null)ui.speed=1;
   ui.playing=ui.seek!==null&&play;
   ui.end=ui.seek===null?null:retain&&ui.seek>=anchor-ui.span&&ui.seek<=anchor?
     anchor:Math.min(now(),ui.seek+ui.span*.55);

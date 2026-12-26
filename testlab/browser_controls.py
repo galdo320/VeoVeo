@@ -50,6 +50,14 @@ def main():
             }""")
             act('enlarge:gate')
             page.wait_for_selector('.feed.enlarged')
+            rate = page.locator('.zoomControls .reviewSpeed')
+            if playback:
+                assert rate.evaluate('s=>s.offsetWidth>0 && s.options.length===7')
+                rate.select_option('3')
+                assert page.evaluate('subject.paused && subject.playbackRate*(subject.reviewScale||1)===3 && ui.speed===3')
+                rate.select_option('1')
+            else:
+                assert rate.count() == 0
             page.wait_for_function("""() => {
               const r=document.querySelector('.feed').getBoundingClientRect();
               return r.width*r.height>originalArea*1.2;
@@ -187,6 +195,12 @@ def main():
         # Play the oldest motion event so its recording has had time to finish.
         page.locator('.eventBody').last.click()
         page.wait_for_function("document.querySelector('.preview video')?.videoWidth===640")
+        event_speed = page.locator('#eventSpeed')
+        assert event_speed.evaluate('s=>[...s.options].map(o=>Number(o.value))') == [.5, 1, 1.5, 2, 2.5, 3, 4]
+        mark = page.eval_on_selector('.preview video', 'v=>{v.pause();return v.currentTime}')
+        event_speed.select_option('1.5')
+        assert page.eval_on_selector('.preview video', 'v=>v.paused && v.playbackRate===1.5')
+        assert abs(page.eval_on_selector('.preview video', 'v=>v.currentTime')-mark) < .1
         act('hold')
         page.get_by_text('Protected until', exact=False).wait_for()
         act('close')
@@ -196,8 +210,10 @@ def main():
         # Leave room for playback, a 10 s forward seek and one closed segment.
         # Jumping beyond the live edge correctly returns to live (ui.seek=null).
         page.wait_for_function('now()-openedEvent.start_ms>=18000', timeout=22000)
+        event_speed.select_option('0.5')
         act('jump')
         playing()
+        assert page.evaluate("ui.speed===.5 && document.querySelector('.media video').playbackRate*(document.querySelector('.media video').reviewScale||1)===.5")
         act('play')
         page.wait_for_function("!ui.playing && document.querySelector('.media video').paused")
         enlarge(True)
@@ -205,11 +221,14 @@ def main():
         snapshot()
         print('PASS · Protected event, paused MP4 zoom, preserved frame and playback JPEG', flush=True)
 
-        act('speed')
-        act('rate:2')
+        for rate in ['1.5', '2.5', '3', '4', '2']:
+            act('speed')
+            act('rate:'+rate)
+            assert page.evaluate('r=>subject.paused && subject.playbackRate*(subject.reviewScale||1)===r && ui.speed===r',float(rate))
+            assert page.eval_on_selector('.speed', 's=>s.title===s.ariaLabel && s.title.endsWith(s.innerText.trim())')
         assert '2×' in page.inner_text('.speed')
         act('play')
-        page.wait_for_function('subject.playbackRate===2 && subject.currentTime>originalTime+.25')
+        page.wait_for_function('subject.playbackRate*(subject.reviewScale||1)===2 && subject.currentTime>originalTime+.25')
         act('play')
         assert page.evaluate('subject.paused')
         act('speed')

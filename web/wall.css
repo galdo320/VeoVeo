@@ -88,6 +88,20 @@ html:has(#app.videoWall),body:has(#app.videoWall){overflow:hidden;overscroll-beh
 .wallControls>span,.wallControls button{display:flex;align-items:center;gap:7px;font-size:14px;font-weight:550}
 .wallControls>span{padding:0 10px;color:#e3e6ed;font-variant-numeric:tabular-nums}
 .wallControls .wallScale{display:flex;gap:2px;border-radius:24px;background:#0004}
+.wallControls select.reviewSpeed,.zoomControls select.reviewSpeed{
+ width:auto;min-width:76px;height:44px;padding:0 8px;font-size:16px;font-weight:550;
+ color-scheme:dark;color:#fff;border:1px solid #ffffff30;border-radius:24px;background-color:#ffffff15
+}
+@media(max-width:535px){
+ .wallControls:has(select.reviewSpeed)>span,.wallControls:has(select.reviewSpeed) svg{display:none}
+ #app.videoWall .wallControls:has(select.reviewSpeed) button{padding-inline:8px}
+}
+@media(max-width:370px){
+ #app.videoWall .wallControls:has(select.reviewSpeed){gap:3px}
+ #app.videoWall .wallControls:has(select.reviewSpeed) button{padding-inline:6px;font-size:13px}
+ .zoomControls:has(select.reviewSpeed){gap:1px;padding:2px}
+ .zoomControls:has(select.reviewSpeed) .sep{display:none}
+}
 #app.videoWall .wallControls button{padding-inline:14px;border-radius:24px;height:44px;color:white;background:transparent}
 #app.videoWall .wallControls button:hover{background:#ffffff26}
 #app.videoWall .wallControls button[aria-pressed=true]{background:#f4f6fa;color:#12161c;box-shadow:0 1px 4px #0003}

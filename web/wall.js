@@ -65,7 +65,7 @@ function revealWall(){
   app.classList.remove('wallIdle');
   clearTimeout(videoWall.timer);
   videoWall.timer=setTimeout(()=>{
-    if(videoWall&&!videoWall.bar.querySelector(':focus-visible'))app.classList.add('wallIdle');
+    if(videoWall&&!videoWall.bar.querySelector(':focus-visible,select:focus'))app.classList.add('wallIdle');
   },2500);
 }
 function mountVideoWall(){
@@ -95,6 +95,7 @@ function mountVideoWall(){
   bar.setAttribute('role','group');
   bar.setAttribute('aria-label',t('Full screen','Pantalla completa'));
   bar.innerHTML=`<span>${icon('layout-grid',16)}${list.length}</span>
+    ${ui.seek===null?'':reviewSelect()}
     <div class="wallScale" role="group" aria-label="${t('Video size','Tamaño de video')}">
       <button type="button" class="wallFit" data-scale="fit" title="${t('Show the entire image','Mostrar la imagen completa')}">
         ${icon('frameFit',16)}${t('Fit','Ajustar')}</button>
@@ -117,6 +118,7 @@ function mountVideoWall(){
   };
   $('.wallExit',bar).onclick=()=>leaveVideoWall();
   wall.bar=bar;
+  bar.onfocusout=revealWall;
   app.append(bar);
   wall.observer=new ResizeObserver(fitWall);
   wall.observer.observe(app);

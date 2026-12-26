@@ -1,6 +1,6 @@
-# VeoVeo 0.9.13 para Mac
+# VeoVeo 0.9.14 para Mac
 
-**Abre `VeoVeo.app`.** Si recibiste el archivo `VeoVeo-0.9.13-macOS-universal.zip`, haz doble clic para descomprimirlo y mueve la app a **Aplicaciones**. La misma app sirve para Mac Intel y Apple silicon. Incluye el grabador, el reproductor y el motor de IA. Puedes usar las cámaras sin descargar modelos, instalar Docker ni abrir Terminal.
+**Abre `VeoVeo.app`.** Si recibiste el archivo `VeoVeo-0.9.14-macOS-universal.zip`, haz doble clic para descomprimirlo y mueve la app a **Aplicaciones**. La misma app sirve para Mac Intel y Apple silicon. Incluye el grabador, el reproductor y el motor de IA. Puedes usar las cámaras sin descargar modelos, instalar Docker ni abrir Terminal.
 
 Esta versión de prueba tiene una firma local. Aún no tiene firma de distribución Developer ID ni notarización de Apple. Si macOS bloquea la copia en otra Mac, conserva las protecciones de seguridad y espera una versión notarizada. El ZIP de fuentes multimedia es solo para desarrollo.
 
@@ -14,6 +14,12 @@ Necesitas macOS 12 Monterey o posterior. Instala las últimas actualizaciones di
 4. Si ya descargaste un modelo en **esta Mac**, también puedes elegir **Incluir Gemma**. La app mide cuánto tarda en describir una imagen de muestra mientras graba y muestra las cuatro señales. La prueba usa los archivos locales del modelo. Puede tardar varios minutos. Si falta memoria, prueba con E2B o deja las descripciones apagadas.
 
 La prueba es breve. Antes de depender de esta Mac para grabar día y noche, verifica también tus cámaras reales, la conexión y el espacio disponible.
+
+### Ver grabaciones a otra velocidad
+
+En **Grabaciones**, pulsa **1×** junto a los controles de reproducción. En **Actividad**, abre un aviso y usa **Velocidad** debajo del video. Puedes escoger 0.5×, 1×, 1.5×, 2×, 2.5×, 3× o 4×, incluso si el video está en pausa. El cambio se aplica a las cámaras que estás revisando. Si quieres oír un detalle o revisar un movimiento rápido, vuelve a 1× o a 0.5×.
+
+Los videos guardados y las descargas conservan su duración original. Al volver a **En vivo** se restablece 1×.
 
 ## 2. Elige dónde grabar
 

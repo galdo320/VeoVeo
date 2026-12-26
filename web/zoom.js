@@ -202,6 +202,7 @@ function enlargeCamera(tile){
   tile.insertAdjacentHTML('beforeend',`<button class="zoomMap" type="button" hidden aria-label="${mapHint}" title="${mapHint}">
     <canvas width="320" height="180" aria-hidden="true"></canvas><i aria-hidden="true"></i>
   </button><div class="zoomControls" role="group" aria-label="${t('Digital zoom','Zoom digital')}">
+    ${ui.seek===null?'':reviewSelect()+'<i class="sep"></i>'}
     ${btn('zoomOut',t('Zoom out','Alejar'),'minus')}
     ${btn('zoomReset',t('Reset zoom','Restablecer zoom'),'','zoomReadout','1×')}
     ${btn('zoomIn',t('Zoom in','Acercar'),'plus')}
