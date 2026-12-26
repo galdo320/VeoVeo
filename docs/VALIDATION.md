@@ -1,5 +1,11 @@
 # VeoVeo preview validation
 
+## 0.9.13 Live video timing under load
+
+1. Run the live tap and real-time tests on FFmpeg 5.1 and a current Mac build. Copy a 20 fps stream in bursts. Check that consecutive video packets can be less than 50 ms apart and that reordered pictures keep their composition offsets. Test with and without audio, a one-tick timing difference, and a real gap.
+2. Feed four 2688 × 1520 H.264 sources with independent audio into the recorder. Try sources running at 94%, 100%, 101% and 106% of their nominal speed. After warmup, compare the outgoing video and audio clocks with elapsed time over at least 50 seconds. Check for accumulating skew and verify that recording and fallback outputs retain their own time bases.
+3. Repeat the rendered-frame and recording checks below. Include a long viewing session and a new viewer joining a running recorder. Distinguish an input stall from player delay. Report scene-to-display delay only for a readable reference clock in the scene.
+
 ## 0.9.12 Connections, playback delay and recovery
 
 Use isolated accounts, test media and throwaway recording folders. Keep all private camera data outside source control.

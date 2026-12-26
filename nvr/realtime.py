@@ -97,10 +97,11 @@ def _preview_input(cid):
 # series of near-zero frame intervals followed by a long hold. The tap's
 # MPEG-TS demuxer recovers nominal frame durations from the H.264 stream.
 # Predict one frame ahead, then follow 1/16 of the error to track slow
-# drift. Re-anchor on real gaps or absent timing. Keep distinct PTS/DTS
-# intact for reordered pictures. This affects only the WebRTC publisher.
+# drift. Re-anchor on real gaps or absent timing. The tap evaluates the
+# arrival clock separately for PTS and DTS. Ignore sub-millisecond
+# differences while preserving actual reordered pictures.
 _TAP_CLOCK = (
-    "if(gt(N,0)*eq(PTS,DTS)*gt(PREV_OUTDURATION,0)*"
+    "if(gt(N,0)*lte(abs(PTS-DTS),0.0005/TB)*gt(PREV_OUTDURATION,0)*"
     "lte(abs(DTS-PREV_OUTDTS-PREV_OUTDURATION),min(0.15/TB,8*PREV_OUTDURATION)),"
     "TS+15*(PREV_OUTDTS+PREV_OUTDURATION-DTS)/16,TS)"
 )
@@ -110,6 +111,9 @@ def _publish(args, path, audio, *, arrival_clock=False):
     cmd = [C.FFMPEG, '-hide_banner', '-loglevel', 'error'] + args
     filters = 'h264_mp4toannexb,dump_extra=freq=keyframe'
     if arrival_clock:
+        # Keep the filter's time base consistent with the 90 kHz MPEG-TS
+        # packet durations even when FFmpeg selects the camera frame rate.
+        cmd += ['-time_base:v', '1:90000']
         filters += f",setts=pts='{_TAP_CLOCK}':dts='{_TAP_CLOCK}'"
     cmd += ['-map','0:v:0','-c:v','copy','-bsf:v',filters]
     if audio:

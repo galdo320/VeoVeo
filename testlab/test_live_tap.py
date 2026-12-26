@@ -1,4 +1,5 @@
 """Recorder-to-publisher IPC tests with local synthetic media only."""
+import json
 import os
 from pathlib import Path
 import queue
@@ -196,10 +197,42 @@ class TapTests(unittest.TestCase):
             self.assertEqual(cmd[-1], str(Path(C.live_dir('gate', 'main')) / 'index.m3u8'))
             output = cmd[next(i for i, v in enumerate(cmd) if v.endswith('.part'))+1:cmd.index('pipe:12')]
             self.assertIn('mpegts', output)
+            self.assertEqual(cmd.count('-time_base:v'), 1)
+            self.assertEqual(output[output.index('-time_base:v')+1], '1:90000')
             self.assertEqual('0:a:0?' in output, bool(audio))
             self.assertEqual(output[output.index('-c:v')+1], 'copy')
             self.assertEqual(output[output.index('-drop_pkts_on_overflow')+1], '1')
         self.assertNotIn('pipe:12', writer.build_cmd(dict(camera, video_codec='hevc'), tap_fd=12))
+        self.assertNotIn('-time_base:v', writer.build_cmd(camera))
+
+    @unittest.skipUnless(shutil.which(C.FFMPEG) and shutil.which(C.FFPROBE), 'FFmpeg required')
+    def test_live_burst_uses_clock_ticks_not_whole_frames(self):
+        # Stream-copy an unpaced burst below the FIFO capacity, including
+        # reordered video. FFmpeg 5 may otherwise round each tick up to 50 ms.
+        def packets(data):
+            raw = subprocess.check_output([C.FFPROBE, '-v', 'error', '-f', 'mpegts',
+                '-show_packets', '-show_entries', 'packet=pts,dts', '-of', 'json',
+                'pipe:0'], input=data, timeout=15)
+            return [(int(p['dts']), int(p['pts'])-int(p['dts']))
+                    for p in json.loads(raw)['packets']]
+
+        ff = [C.FFMPEG, '-nostdin', '-v', 'error']
+        for b in (0, 2):
+            with self.subTest(b_frames=b):
+                clip = subprocess.check_output(ff + ['-f', 'lavfi', '-i',
+                    'testsrc2=size=128x72:rate=20:duration=1.2', '-c:v', 'libx264',
+                    '-bf', str(b), '-g', '20', '-f', 'mpegts', 'pipe:1'], timeout=15)
+                source = packets(clip)
+                output = subprocess.check_output(ff + ['-f', 'mpegts', '-i', 'pipe:0',
+                    '-map', '0:v', '-c:v', 'copy', *tap.tap_output(1)], input=clip, timeout=15)
+                result = packets(output)
+                self.assertEqual(len(result), 24)
+                self.assertEqual(bool(max(o for _, o in source)), bool(b))
+                for (_, old), (_, new) in zip(source, result):
+                    self.assertLess(abs(new-old), 450)
+                gaps = [v[0]-u[0] for u, v in zip(result, result[1:])]
+                self.assertGreater(min(gaps), 0)
+                self.assertLess(sorted(gaps)[len(gaps)//2], 900)
 
     def test_writer_retries_without_tap_when_ffmpeg_cannot_start(self):
         writer = record.Recorder(self.camera())

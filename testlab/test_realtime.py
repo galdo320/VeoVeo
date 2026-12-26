@@ -113,9 +113,11 @@ class RealtimeTests(unittest.TestCase):
             self.db.execute('UPDATE cameras SET audio=0')
             silent = rt.Source(self.db.execute('SELECT * FROM cameras').fetchone(), 'lab').command
         self.assertNotIn('setts', preview[preview.index('-bsf:v')+1])
+        self.assertNotIn('-time_base:v', preview)
         self.assertNotIn('-af', preview)
         for cmd in (normal, live, silent):
             self.assertIn('setts', cmd[cmd.index('-bsf:v')+1])
+            self.assertEqual(cmd[cmd.index('-time_base:v')+1], '1:90000')
             self.assertEqual(cmd[cmd.index('-c:v')+1], 'copy')
             self.assertNotIn('-re', cmd)
         self.assertIn('libopus', live)
@@ -142,8 +144,11 @@ class RealtimeTests(unittest.TestCase):
         # Alternate nearly simultaneous packets with a long wait, then
         # interrupt both clocks for half a second in the middle.
         args = ['-i', 'pipe:0']
-        jitter = "setts=ts='TS+(mod(N,2)*0.049+gte(TS*TB,2)*0.5)/TB'"
-        source = ts(args + ['-c', 'copy', '-bsf:v', jitter, '-bsf:a', jitter], original)
+        jitter = "TS+(mod(N,2)*0.049+gte(TS*TB,2)*0.5)/TB"
+        # The independent arrival-time evaluations can be one tick apart.
+        source = ts(args + ['-c', 'copy', '-time_base:v', '1:90000',
+                    '-bsf:v', f"setts=pts='{jitter}+1':dts='{jitter}'",
+                    '-bsf:a', f"setts=ts='{jitter}'"], original)
         cmd = rt._publish(args, 'lab', True, arrival_clock=True)
         # Substitute a local TS muxer for the publisher's RTSP sink.
         out = ts(cmd[cmd.index('-i'):cmd.index('-f')], source)

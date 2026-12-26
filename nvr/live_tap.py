@@ -27,9 +27,14 @@ def tap_output(fd, audio=False):
     tick = f"max(if(gt(N,0),PREV_OUTDTS+1,0),(time(0)-{int(time.time())})/TB)"
     stamp = f"setts=ts='{tick}'"
     video = stamp + f":pts='{tick}+if(eq(DTS,PTS),0,max(0,PTS-DTS))'"
+    # In stream-copy mode FFmpeg 5 can give setts a time base of 1/fps.
+    # PREV_OUTDTS+1 would then force a full frame on every packet. A burst
+    # or a camera slightly faster than nominal would permanently advance
+    # video relative to audio. Pin only this output to the MPEG-TS clock.
     # Emit PAT and PMT immediately before each video frame. Repeat the H.264
     # parameter sets at IDRs for readers joining an already running camera.
-    return ['-bsf:v', 'h264_mp4toannexb,dump_extra=freq=keyframe,' + video,
+    return ['-time_base:v', '1:90000',
+            '-bsf:v', 'h264_mp4toannexb,dump_extra=freq=keyframe,' + video,
             *(['-bsf:a', stamp] if audio else []),
             '-max_interleave_delta', '70000',
             '-f', 'fifo', '-fifo_format', 'mpegts', '-queue_size', '48',
