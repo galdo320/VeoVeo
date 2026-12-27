@@ -6,6 +6,7 @@
 2. Check that a late decoder can show current pictures, skips its reference frame and rejects stale output. Verify that the primary video takes over immediately and that playback, sound and session checks are unchanged. Repeat with a short first read, two damaged keyframes, concurrent viewers and local descriptions enabled.
 3. Check upgrade from 0.9.16, automatic rollback and the signed package. Keep field results separate from controlled delays in a local replay.
 4. Test a long first frame alongside a brief gap in AAC and a missing video frame later in the recording. Check that the audio timing, missing frame and encoded packets stay intact. Reject short, ambiguous or conflicting corrections.
+5. Reproduce overlapping interruptions in three live tiles. Keep the two-decoder limit. A busy response can trigger one more attempt within the same deadline. Check cancellation on resume, dismissal, visibility changes and lease expiry. Include one late presentation before a stall and a separate low-rate feed.
 
 ## 0.9.16 Recovery and the first frame
 

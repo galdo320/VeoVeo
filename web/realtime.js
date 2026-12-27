@@ -321,8 +321,11 @@ async function readRecovery(reader,show,timed=false){
 function recoverPicture(p,path,viewer,recording=null){
   if(p.stopPicture||p.dead||document.hidden||(!viewer&&!recording)||!p.video.isConnected||p.video.paused||
       !p.video.requestVideoFrameCallback||p.video===document.pictureInPictureElement)return;
-  const rect=p.video.getBoundingClientRect();
-  if(!rect.width||!rect.height||rect.bottom<=0||rect.top>=innerHeight||rect.right<=0||rect.left>=innerWidth)return;
+  function visible(){
+    const rect=p.video.getBoundingClientRect();
+    return rect.width&&rect.height&&rect.bottom>0&&rect.top<innerHeight&&rect.right>0&&rect.left<innerWidth;
+  }
+  if(!visible())return;
   const abort=new AbortController(), last=p.frameAt;
   let showing,pending,note,timer;
   function clear(img){
@@ -389,8 +392,18 @@ function recoverPicture(p,path,viewer,recording=null){
   if(recording)for(const event of ['pause','seeking','ratechange','ended'])p.video.addEventListener(event,stop);
   const request=recording?{headers:{'X-VeoVeo-Playback':'1'}}:{method:'POST',
     headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'recover-picture',viewer})};
-  fetch('/api/'+path,{...request,mode:'same-origin',redirect:'error',cache:'no-store',signal:abort.signal})
-    .then(r=>{
+  const send=()=>fetch('/api/'+path,{...request,mode:'same-origin',redirect:'error',cache:'no-store',signal:abort.signal});
+  send()
+    .then(async r=>{
+      // Another tile may be releasing one of the two recovery decoders.
+      // Keep the initial deadline, abort signal and existing viewer lease.
+      if(!recording&&r.status===503&&!abort.signal.aborted){
+        await new Promise(resolve=>setTimeout(resolve,240));
+        if(abort.signal.aborted||p.stopPicture!==stop||p.frameAt!==last||p.dead||document.hidden||
+           p.video.paused||!p.video.isConnected||p.video.parentNode!==p.media||
+           p.video===document.pictureInPictureElement||!visible())return;
+        r=await send();
+      }
       if(r.ok&&r.body?.getReader&&r.headers.get('Content-Type')==='application/octet-stream')
         return readRecovery(r.body.getReader(),recording?timed:show,!!recording);
     }).catch(()=>{}).finally(stop);

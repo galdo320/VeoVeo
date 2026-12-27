@@ -85,6 +85,51 @@ test('only a visible moving player can request an assist, with no cross-origin r
   assert.deepEqual(revoked,['blob:test']);
 });
 
+test('a busy live decoder gets one bounded second chance on the original lease',async()=>{
+  for(const cancel of ['','stop','frame','paused','hidden','detached','offscreen','pip','failed','ended','recorded']){
+    const timers=new Map(),calls=[];
+    const media={},rect={width:300,height:180,left:0,top:0,bottom:180,right:300};
+    const video={paused:false,parentNode:media,isConnected:true,requestVideoFrameCallback(){},
+      addEventListener(){},removeEventListener(){},getBoundingClientRect:()=>rect};
+    const p={video,media,frameAt:42};
+    const document={hidden:false,addEventListener(){},removeEventListener(){}};
+    const ctx=vm.createContext({document,innerWidth:900,innerHeight:600,AbortController,
+      setTimeout(fn,ms){timers.set(ms,fn);return ms;},clearTimeout(ms){timers.delete(ms);},
+      async fetch(url,init){
+        calls.push([url,init]);
+        return {ok:false,status:cancel==='failed'?500:cancel==='ended'?404:503};
+      }});
+    vm.runInContext(script,ctx);
+    if(cancel==='recorded')ctx.recoverPicture(p,'recordings/12',null,{speed:1,clock:()=>0});
+    else ctx.recoverPicture(p,'cameras/gate/webrtc','lease');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(calls.length,1);
+    if(!['failed','ended','recorded'].includes(cancel)){
+      assert.equal(timers.has(1650),true);
+      const retry=timers.get(240);
+      assert.ok(retry);
+      if(cancel==='stop')p.stopPicture();
+      if(cancel==='frame')p.frameAt++;
+      if(cancel==='paused')video.paused=true;
+      if(cancel==='hidden')document.hidden=true;
+      if(cancel==='detached')video.isConnected=false;
+      if(cancel==='offscreen')rect.left=1100;
+      if(cancel==='pip')document.pictureInPictureElement=video;
+      timers.delete(240);
+      retry();
+      await new Promise(resolve=>setImmediate(resolve));
+    }
+    assert.equal(calls.length,cancel?1:2,cancel);
+    if(!cancel){
+      assert.equal(calls[0][0],calls[1][0]);
+      assert.deepEqual(calls[0][1],calls[1][1]);
+      assert.equal(calls[1][1].signal,calls[0][1].signal);
+    }
+    assert.equal(timers.size,0);
+    assert.equal(p.stopPicture,null);
+  }
+});
+
 test('only a live recovery gets extra startup time and a seek cancels recording recovery',()=>{
   const events=new Map(),requests=[],timers=new Map();
   const video={paused:false,isConnected:true,requestVideoFrameCallback(){},

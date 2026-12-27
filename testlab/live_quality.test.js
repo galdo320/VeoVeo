@@ -20,6 +20,24 @@ function viewer(cameras,prefs=new Map()){
   return ctx;
 }
 const channel=(id,width,height)=>({id,width,height,video_codec:'h264',fps:20});
+test('one late presentation does not disarm recovery on a steady live feed',()=>{
+  const ctx=viewer([]);
+  const p={frameAt:100};
+  function next(ms){
+    const stamp=p.frameAt+ms;
+    const armed=ctx.steadyLiveFrames(p,stamp);
+    p.frameAt=stamp;
+    return armed;
+  }
+  assert.deepEqual([50,50,50,50,134,50,33].map(next),[false,false,false,true,true,true,true]);
+  assert.equal(next(160),false);
+  assert.equal(next(225),false);
+  assert.deepEqual([50,50,50,50].map(next),[false,false,false,true]);
+  assert.deepEqual([2000,50,50,50,50].map(next),[false,false,false,false,true]);
+  for(const delay of [0,-1,3000,...Array(12).fill(166),...Array(12).fill(250)])
+    assert.equal(next(delay),false);
+  assert.deepEqual([52,134,51,50,49].map(next),[false,false,false,false,true]);
+});
 const camera=id=>({
   id,name:'Entrance',live:{main:true,sub:true},width:2688,height:1520,
   streams:{

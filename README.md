@@ -114,7 +114,7 @@ For optional descriptions, choose **Gemma 4 E2B** (about 3.91 GB) or **E4B** (ab
 
 ## What's new in 0.9.17
 
-- **Follow the scene while live video recovers.** If a picture arrives a little late during an interruption, VeoVeo can still show it while waiting for normal video to resume. A notice tells you when the picture may be incomplete. Audio continues on the original connection. The original recording stays intact.
+- **Follow the scene while live video recovers.** VeoVeo can use recent pictures while it waits for normal video to resume. If several cameras pause together, a view that has to wait for help can try once more. A notice tells you when the picture may be incomplete. Audio continues on the original connection. The original recording stays intact.
 
 - **Review recordings with a long first frame.** When a brief gap in sound affects the packet count, the player can still shorten an incorrect hold of several seconds if audio timing confirms the correction. Real gaps later in the recording stay visible.
 

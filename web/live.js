@@ -332,6 +332,19 @@ function replaceFeed(p,quality,recovery,peer) {
   else p.media.replaceChildren();
   mountVideo(p.media,c,quality,recovery,peer?{peer}:null);
 }
+// Four of the last five intervals must be short. One delayed callback
+// should not hide a broken keyframe. Start over after an actual stall.
+function steadyLiveFrames(p,stamp){
+  const interval=stamp-p.frameAt;
+  const recent=p.liveIntervals??=[];
+  if(!(interval>0&&interval<225)){
+    recent.length=0;
+    return false;
+  }
+  recent.push(interval);
+  if(recent.length>5)recent.shift();
+  return recent.filter(ms=>ms<=130).length>=4;
+}
 function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},continuation=null) {
   const peer=continuation?.peer;
   const video=peer?.video||continuation?.next||document.createElement('video'), tile=media.parentNode;
@@ -588,8 +601,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       // Time this from the last actual presentation. Waiting for the next
       // status poll can add another 250 ms. Never arm on a low-rate feed.
       clearTimeout(p.pictureTimer);
-      p.regularFrames=stamp-p.frameAt<=130?(p.regularFrames||0)+1:0;
-      if(p.regularFrames>=4&&stamp>=(p.nextPicture||0)){
+      if(steadyLiveFrames(p,stamp)&&stamp>=(p.nextPicture||0)){
         p.pictureTimer=setTimeout(()=>{
           if(!active()||!p.ready||document.hidden||blocked||p.queued||p.frameAt!==stamp||
               (p.resumedAt||0)>stamp||performance.now()-stamp>850||
