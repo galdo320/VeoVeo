@@ -182,6 +182,85 @@ function liveTile(hidden,frameCallbacks=true){
     }};
 }
 
+// Reproduce a shared 316 ms presentation stall, then a second interruption
+// while the first request's rate limit is still in force.
+function consecutiveStalls(lastFrame=6179){
+  const view=liveTile(false);
+  const calls=[],p=view.player;
+  p.recoverPicture=()=>calls.push(view.ctx.performance.now());
+  let index=0;
+  function show(at){
+    view.advance(at-view.ctx.performance.now());
+    view.frame(++index);
+  }
+  for(let at=4495;at<=4745;at+=50)show(at);
+  show(5061);
+  for(let at=5111;at<lastFrame;at+=50)show(at);
+  show(lastFrame);
+  assert.deepEqual(calls,[4970]);
+  return {view,p,calls,show};
+}
+
+test('a real live stall at the end of the recovery cooldown gets its own deadline',()=>{
+  for(const last of [5279,5800,6179,6215,6500]){
+    const {view,p,calls}=consecutiveStalls(last);
+    const due=Math.max(4970+1450,last+225);
+    view.advance(due-last-1);
+    assert.deepEqual(calls,[4970]);
+    view.advance(1);
+    assert.deepEqual(calls,[4970,due]);
+    view.advance(1500);
+    assert.equal(calls.length,2);
+    assert.equal(view.player,p);
+    assert.equal(view.offers.length,1);
+  }
+});
+
+test('a live recovery deferred by the cooldown still requires a visible stalled player',()=>{
+  for(const cause of ['moving','hidden','paused','resumed','disconnected','disposed','queued']){
+    const {view,p,calls,show}=consecutiveStalls();
+    if(cause==='moving')show(6300);
+    if(cause==='hidden')view.ctx.document.hidden=true;
+    if(cause==='paused')p.video.paused=true;
+    if(cause==='resumed')p.resumedAt=6300;
+    if(cause==='disconnected')p.ice.state='disconnected';
+    if(cause==='disposed')p.dead=true;
+    if(cause==='queued')p.queued=true;
+    view.advance(6420-view.ctx.performance.now());
+    assert.deepEqual(calls,[4970],cause);
+  }
+});
+
+test('a recorded stall can outlast a picture cooldown while the audio clock keeps moving',()=>{
+  for(const state of ['moving','stalled','paused','seek','rate','done','slow','frozenClock']){
+    const view=liveTile(false),calls=[];
+    const {ctx}=view;
+    const video={currentTime:4,paused:false,requestVideoFrameCallback(fn){this.show=fn;return 1;}};
+    const p={video,ready:true,c:{id:'gate'},base:0,segmentStart:0,end:60000,nextPicture:1450};
+    ctx.reviewSeconds=v=>v.currentTime;
+    ctx.recoverPicture=(player,path)=>calls.push([ctx.performance.now(),path]);
+    vm.runInContext('ui.seek=4000;ui.speed=1;ui.playing=true;',ctx);
+    if(state==='slow')vm.runInContext('ui.speed=.5;',ctx);
+    ctx.watchRecording(p,()=>assert.fail('unexpected restart'));
+    video.show(1000,{mediaTime:4});
+    view.advance(449);
+    assert.equal(calls.length,0);
+    if(state==='moving')video.show(1449,{mediaTime:4.3});
+    if(state==='paused')video.paused=true;
+    if(state==='seek')video.seeking=true;
+    if(state==='rate')vm.runInContext('ui.speed=2;',ctx);
+    if(state==='done')p.dead=true;
+    if(state!=='frozenClock')video.currentTime+=state==='slow'?.225:.45;
+    view.advance(1);
+    const at=state==='slow'?4225:4450;
+    if(state==='stalled'||state==='slow'){
+      assert.equal(calls.length,1,state);
+      assert.equal(calls[0][0],1450);
+      assert.equal(new URLSearchParams(calls[0][1].split('?')[1]).get('at'),String(at));
+    }else assert.equal(calls.length,0,state);
+  }
+});
+
 test('a hidden tile waits for visibility and restores a suspended peer with audio only once',()=>{
   const view=liveTile(true);
   const {ctx,offers}=view;

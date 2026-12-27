@@ -593,14 +593,18 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     // An adopted tap may stall before its first *visible* callback.
     // Use that decoder's own cadence without advancing playback stats.
     clearTimeout(p.pictureTimer);
-    if(!steady||stamp<(p.nextPicture||0))return;
+    if(!steady)return;
+    // A short interruption can use the previous slot. If the last good
+    // frame arrives during the cooldown, no later frame will arm a timer.
+    // Keep the rate limit, and cancel the deferred check on any new frame.
+    const wait=Math.max(225,Math.ceil((p.nextPicture||0)-performance.now()));
     p.pictureTimer=setTimeout(()=>{
-      if(!active()||(!p.ready&&p.frameAt!=null)||document.hidden||blocked||p.queued||
-          (p.frameAt??p.previewAt)!==stamp||(p.resumedAt||0)>stamp||performance.now()-stamp>850||
+      if(!active()||(!p.ready&&p.frameAt!=null)||document.hidden||blocked||p.queued||video.paused||
+          (p.frameAt??p.previewAt)!==stamp||(p.resumedAt||0)>stamp||performance.now()-stamp>Math.max(850,wait+160)||
           !['connected','completed'].includes(p.ice?.state))return;
       p.nextPicture=performance.now()+1450;
       p.recoverPicture();
-    },225);
+    },wait);
   }
   function measuredFrame(stamp) {
     if(!active())return;
@@ -1070,8 +1074,9 @@ function watchRecording(p,retry){
     clearTimeout(p.pictureTimer);
     p.lastFrame=performance.now();
     last=time;
-    if(!video.requestVideoFrameCallback||!ui.playing||video.paused||p.lastFrame<(p.nextPicture||0))return;
+    if(!video.requestVideoFrameCallback||!ui.playing||video.paused)return;
     const speed=ui.speed;
+    const wait=Math.max(225,160/speed,Math.ceil((p.nextPicture||0)-p.lastFrame));
     // While WebKit waits for a decodable keyframe, the audio clock can
     // still advance. Only cover that interval, never a paused or held seek.
     const clock=()=>p.base+reviewSeconds(video)*1000;
@@ -1084,7 +1089,7 @@ function watchRecording(p,retry){
       const query=new URLSearchParams({cam:p.c.id,start:p.segmentStart,format:'pictures',at,rate:speed});
       p.nextPicture=performance.now()+1450;
       recoverPicture(p,'playback.mp4?'+query,null,{clock,speed});
-    },Math.max(225,160/speed));
+    },wait);
   }
   function sample(_,frame){
     if(p.dead||p.error)return;
