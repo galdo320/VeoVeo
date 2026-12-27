@@ -74,7 +74,7 @@ Once an account exists, a compatible local network can show the recorder to VeoV
 
 The release includes the SPK, a detached RSA signature, the publisher's public key and SHA-256 checksums. The [offline verifier](https://github.com/galdo320/VeoVeo/releases/download/v0.9.18/Verify-VeoVeo.html) includes instructions for an optional OpenSSL check.
 
-- SPK SHA-256 `17f44112e37918afa9d04694ef5e64ff35a73657f59755a6f3306adac63b3cf5`
+- SPK SHA-256 `9f71af5550351ce2d27767b321547f3f99a43ab91a617d334ef3c785da667b15`
 - Public key file SHA-256 `cba60f9dbf626463dd968e754eaaa20691e325cf6bab7219b836c2c65e4a17c5`
 
 The optional [third-party archive](https://github.com/galdo320/VeoVeo/releases/download/v0.9.18/VeoVeo-Synology-Sources-0.9.18.tar) contains Debian source packages, CPython, NumPy, MediaMTX, hls.js and notices. See the included README and manifests for build references, versions and upstream links.

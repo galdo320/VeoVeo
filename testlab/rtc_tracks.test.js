@@ -227,6 +227,24 @@ test('two failed HTTP renewals do not tear down moving video and audio',async t=
   assert.deepEqual(s.failures,[]);
 });
 
+test('live recovery shown between failed renewals keeps the same peer only while it advances',async t=>{
+  const s=await connect(t);
+  const stream=s.p.video.srcObject;
+  s.noNetwork=true;
+  s.p.frameAt=6500;
+  await s.advance(7000);
+  s.p.livePictureAt=7400;
+  await s.advance(750);
+  assert.equal(s.renewals,2);
+  assert.deepEqual(s.failures,[]);
+  assert.equal(s.p.video.srcObject,stream);
+  assert.equal(s.p.frameAt,6500);
+  // A pending request and a stale image prove no further progress.
+  await s.advance(1500);
+  assert.equal(s.renewals,3);
+  assert.deepEqual(s.failures,['WebRTC session ended']);
+});
+
 test('a network retry needs fresh video and cannot extend an expired lease',async t=>{
   const stalled=await connect(t);
   stalled.noNetwork=true;
@@ -246,16 +264,18 @@ test('a network retry needs fresh video and cannot extend an expired lease',asyn
 });
 
 test('an explicit end wins immediately, including during a transport retry',async t=>{
-  const s=await connect(t);
-  s.noNetwork=true;
-  await s.advance(7000);
-  s.p.frameAt=7100;
-  s.ended=true;
-  await s.advance(750);
-  assert.equal(s.p.publisherEnded,true);
-  assert.deepEqual(s.failures,['WebRTC session ended']);
-  await s.advance(10000);
-  assert.equal(s.renewals,2);
+  for(const clock of ['frameAt','livePictureAt']){
+    const s=await connect(t);
+    s.noNetwork=true;
+    await s.advance(7000);
+    s.p[clock]=7100;
+    s.ended=true;
+    await s.advance(750);
+    assert.equal(s.p.publisherEnded,true);
+    assert.deepEqual(s.failures,['WebRTC session ended']);
+    await s.advance(10000);
+    assert.equal(s.renewals,2);
+  }
 });
 
 test('no video after signaling gives a reason and releases the player', async t => {

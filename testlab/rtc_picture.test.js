@@ -95,7 +95,7 @@ test('a rejoining tap may bridge the first frame only at its own main stream siz
     let image,signal;
     const doc={hidden:false,addEventListener(){},removeEventListener(){},createElement:()=>({remove(){}})};
     const ctx=vm.createContext({document:doc,innerWidth:1200,innerHeight:800,setTimeout,clearTimeout,
-      AbortController,Blob,t:x=>x,URL:{createObjectURL:()=> 'blob:picture',revokeObjectURL(){}},
+      performance:{now:()=>250},AbortController,Blob,t:x=>x,URL:{createObjectURL:()=> 'blob:picture',revokeObjectURL(){}},
       Image:class{constructor(){image=this;this.naturalWidth=scenario==='wrong-size'?1280:2688;this.naturalHeight=1520;}
         remove(){this.removed=true;}},
       async fetch(url,init){
@@ -111,11 +111,14 @@ test('a rejoining tap may bridge the first frame only at its own main stream siz
     vm.runInContext(script,ctx);
     ctx.recoverPicture(p,'cameras/gate/webrtc','renewed');
     await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(p.livePictureAt,undefined);
     const delayed=image.onload;
     if(scenario==='ended')p.primaryDuringRecovery(99);
     delayed();
     assert.equal(shown,scenario==='match'?1:0);
+    assert.equal(p.livePictureAt??null,scenario==='match'?250:null);
     if(scenario==='match')p.primaryDuringRecovery(100);
+    assert.equal(p.livePictureAt??null,null);
     assert.equal(image.removed,true);
     assert.equal(signal.aborted,true);
     assert.equal(p.stopPicture,null);

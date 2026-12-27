@@ -347,6 +347,7 @@ function recoverPicture(p,path,viewer,recording=null){
   function stop(){
     if(p.stopPicture!==stop)return;
     p.stopPicture=null;
+    if(!recording)p.livePictureAt=null;
     p.primaryDuringRecovery=null;
     abort.abort();
     clearTimeout(timer);
@@ -395,6 +396,9 @@ function recoverPicture(p,path,viewer,recording=null){
         p.media.append(note);
       }
       p.media.insertBefore(img,note);
+      // Keep this separate from the primary frame clock. The decoder and
+      // stall watchdog must still notice when the original feed recovers.
+      if(!recording)p.livePictureAt=performance.now();
       clear(showing);
       pending=null;
       showing=img;
@@ -668,7 +672,7 @@ function openPeer(p,play,fail){
         // transport errors only while new pictures are still being shown.
         // A failed request never extends the existing 25-second lease.
         const transient=['TypeError','NetworkError','AbortError'].includes(err?.name);
-        const playing=transient&&p.ready&&p.frameAt>failedAt;
+        const playing=transient&&p.ready&&(p.frameAt>failedAt||p.livePictureAt>failedAt);
         if(err?.code!=='ended'&&!p.leaseExpired()&&(failedAt===null||playing)){
           const stamp=performance.now();
           renewRetry=setTimeout(()=>check(stamp),failedAt===null?750:1500);
