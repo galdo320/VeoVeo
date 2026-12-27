@@ -1109,7 +1109,12 @@ function changeReviewRate(rate){
     for(const p of players){
       if(p.dead||p.error||p.finished||p.base==null)continue;
       setVideoRate(p.video,rate);
-      setVideoRate(p.next,rate);
+      // A preloaded file can span several changes of speed. WebKit reads
+      // its default when play starts, before the play promise settles.
+      if(p.next){
+        p.next.defaultPlaybackRate=rate/reviewScale(p.next);
+        setVideoRate(p.next,rate);
+      }
     }
   }
   for(const pick of $$('select.reviewSpeed'))pick.value=String(rate);
@@ -1181,9 +1186,9 @@ function syncPlayback(p) {
       }
     }).catch(()=>{}); // A speculative miss is retried at the boundary.
   }
-  // Compare delay in real time. A decoder starting 150 ms behind at
-  // 4× should not incur a fresh seek on every 200 ms timer tick.
-  const tolerance=ui.playing?Math.max(.45,.22*ui.speed):.15;
+  // Allow the usual startup jitter at ordinary speeds. At 4× a 220 ms
+  // lag used to cost nearly a second of footage before the next check.
+  const tolerance=ui.playing?Math.max(.45,.14*ui.speed):.15;
   if(!v.seeking&&Math.abs(reviewSeconds(v)-goal)>tolerance)v.currentTime=Math.max(0,goal)/reviewScale(v);
   setVideoRate(v,ui.speed);
   if(ui.playing && v.paused)playRecording(p);

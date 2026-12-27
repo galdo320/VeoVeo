@@ -65,6 +65,60 @@ function recorder(kit=true,scale=2){
   context.playRecording(p);
   return {ui,p,video,rates,resolve,reject};
 }
+test('a preloaded recording starts at the latest review speed before play resolves',async()=>{
+  const live=readFileSync(join(__dirname,'../web/live.js'),'utf8');
+  for(const factor of [1,2]){
+    const ui={speed:2,playing:true,seek:12000};
+    const current={defaultPlaybackRate:1,playbackRate:2};
+    let actual,complete;
+    const next={paused:true,reviewScale:factor,defaultPlaybackRate:2/factor,playbackRate:2/factor,
+      play(){
+        this.paused=false;
+        actual=this.defaultPlaybackRate*factor;
+        return new Promise(done=>{complete=done;});
+      }};
+    const p={base:0,video:current,next};
+    const context=vm.createContext({ui,players:[p],navigator:{userAgent:'AppleWebKit'},$:()=>null,$$:()=>[]});
+    vm.runInContext(source,context);
+    vm.runInContext(live.slice(live.indexOf('function changeReviewRate('),live.indexOf('function syncPlayback(')),context);
+    for(const rate of [3,4,.5,1.5,2.5]){
+      context.changeReviewRate(rate);
+      assert.equal(current.defaultPlaybackRate,1);
+      assert.equal(current.playbackRate,rate);
+      assert.equal(next.playbackRate*factor,rate);
+      assert.equal(next.defaultPlaybackRate*factor,rate);
+      assert.equal(next.paused,true);
+    }
+    p.next=null;
+    p.video=next;
+    context.playRecording(p);
+    assert.equal(actual,2.5);
+    assert.equal(next.playbackRate*factor,2.5);
+    complete();await Promise.resolve();
+    assert.equal(next.playbackRate*factor,2.5);
+  }
+});
+test('fast review catches a late camera without seeking the aligned ones',()=>{
+  const live=readFileSync(join(__dirname,'../web/live.js'),'utf8');
+  const ui={speed:4,playing:true,seek:12000};
+  const context=vm.createContext({ui});
+  vm.runInContext(source,context);
+  vm.runInContext(live.slice(live.indexOf('function syncPlayback('),live.indexOf('function restartRecording(')),context);
+  function corrected(lag,scale=2,seeking=false){
+    const video={currentTime:(11-lag)/scale,playbackRate:ui.speed/scale,duration:40,
+      reviewScale:scale,paused:false,seeking};
+    context.syncPlayback({ready:true,base:1000,end:22000,prepared:true,video});
+    return video.currentTime*scale;
+  }
+  for(const scale of [1,2]){
+    assert.equal(corrected(.7,scale),11);
+    assert.equal(corrected(.35,scale),10.65);
+    assert.equal(corrected(.7,scale,true),10.3);
+  }
+  ui.speed=1;
+  assert.equal(corrected(.4),10.6);
+  assert.equal(corrected(.6),11);
+});
 test('WebKit starts at the file clock and commits the latest paused speed after play',async()=>{
   for(const scale of [1,2]){
     const {ui,video,rates,resolve}=recorder(true,scale);
