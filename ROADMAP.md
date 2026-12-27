@@ -1,6 +1,6 @@
 # VeoVeo roadmap
 
-The milestones below describe the intended order of work. Only the 0.8 preview is covered by this source tree. Dates and hardware support depend on testing.
+The milestones below describe the intended order of work. This source tree covers the 0.9 preview series. The 1.0 validation work is still in progress. Dates and hardware support depend on testing.
 
 | Milestone | What changes for the user | Evidence needed |
 | --- | --- | --- |

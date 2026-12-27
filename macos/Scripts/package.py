@@ -36,7 +36,8 @@ service = res / 'Service'
 licenses = res / 'Notices'
 target = '12.0'
 archs = ('arm64', 'x86_64')
-env = dict(os.environ, MACOSX_DEPLOYMENT_TARGET=target, CLANG_MODULE_CACHE_PATH=str(build/'module-cache'))
+modules = Path(os.environ.get('VEO_BUILD_MODULES') or build/'module-cache')
+env = dict(os.environ, MACOSX_DEPLOYMENT_TARGET=target, CLANG_MODULE_CACHE_PATH=str(modules))
 sdk = sp.check_output(['xcrun','--sdk','macosx','--show-sdk-path'],text=True).strip()
 
 
@@ -218,7 +219,7 @@ def frontend():
     for cpu in archs:
         exe = build/('client-'+cpu)
         run('xcrun','swiftc','-O','-whole-module-optimization','-parse-as-library','-module-name','VeoVeo',
-            '-sdk',sdk,'-target',cpu+'-apple-macos'+target,'-module-cache-path',build/'module-cache',
+            '-sdk',sdk,'-target',cpu+'-apple-macos'+target,'-module-cache-path',modules,
             '-file-prefix-map',str(ROOT)+'=.',*sorted((MAC/'Sources').glob('*.swift')),'-o',exe)
         binaries.append(exe)
     fat(bin_dir/'VeoVeo', binaries)

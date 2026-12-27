@@ -66,7 +66,8 @@ def compile_all(work, depot):
     env = {k: v for k, v in os.environ.items() if k in (
         "HOME", "PATH", "TMPDIR", "LANG", "DEVELOPER_DIR", "JOBS")}
     env.update(PYTHONDONTWRITEBYTECODE="1", MACOSX_DEPLOYMENT_TARGET="12.0", LC_ALL="C",
-               CLANG_MODULE_CACHE_PATH=str(build/"module-cache"), GIT_CEILING_DIRECTORIES=str(work))
+               CLANG_MODULE_CACHE_PATH=os.environ.get("VEO_BUILD_MODULES") or str(build/"module-cache"),
+               VEO_BUILD_MODULES=os.environ.get("VEO_BUILD_MODULES", ""), GIT_CEILING_DIRECTORIES=str(work))
     def run(*args):
         print("Building", Path(args[1]).name, flush=True)
         sp.run(args, cwd=work, env=env, check=True)

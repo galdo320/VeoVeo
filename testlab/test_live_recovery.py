@@ -2,6 +2,7 @@
 import io
 import os
 import re
+import select
 import shutil
 import socket
 import stat
@@ -212,6 +213,39 @@ class Recovery(unittest.TestCase):
         self.assertIn('-an',cmd)
         self.assertEqual(cmd[-1],'pipe:1')
         self.assertNotIn('rtsp',' '.join(cmd))
+        self.assertGreaterEqual(int(cmd[cmd.index('-max_packet_size')+1]),live_tap.MAX_GOP)
+        self.assertLessEqual(int(cmd[cmd.index('-max_packet_size')+1]),2*live_tap.MAX_PENDING)
+
+    @unittest.skipUnless(shutil.which(bridge.C.FFMPEG), 'FFmpeg required')
+    def test_short_picture_reaches_decoder_without_waiting_for_another(self):
+        # Keep the feed open after picture 14. Waiting for the next packet
+        # or parsing ahead by one frame both make this test time out.
+        ff = [bridge.C.FFMPEG, '-v','error','-nostdin']
+        sample = subprocess.check_output(ff + ['-f','lavfi','-i',
+            'testsrc2=size=640x360:rate=20:duration=1.1','-c:v','libx264',
+            '-threads','1','-bf','0','-g','40','-preset','ultrafast',
+            '-f','mpegts','pipe:1'], timeout=15)
+        data = subprocess.check_output(ff + ['-f','mpegts','-i','pipe:0',
+            '-map','0:v:0','-c:v','copy',*live_tap.tap_output(1)], input=sample,timeout=15)
+        starts = [i for i in range(0,len(data),live_tap.TS)
+                  if data[i:i+3] == b'\x47\x41\x00']
+        self.assertEqual(len(starts),22)
+        limit = starts[15] - 2*live_tap.TS
+        self.assertEqual(data[limit:limit+3], b'\x47\x40\x00')
+        cmd = bridge._command(0)
+        # Isolate the transport from wall-clock jitter. Selection against
+        # the live clock is checked in the separate delayed-packet test.
+        cmd[cmd.index('-vf')+1] = "select='eq(n,14)'"
+        sender, receiver = socket.socketpair()
+        with sender, receiver, subprocess.Popen(
+                cmd, stdin=receiver, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+            try:
+                sender.settimeout(3)
+                sender.sendall(data[:limit])
+                self.assertTrue(select.select([proc.stdout], [], [], 3)[0])
+                self.assertEqual(os.read(proc.stdout.fileno(), 2), b'\xff\xd8')
+            finally:
+                proc.kill()
 
     @unittest.skipUnless(shutil.which(bridge.C.FFMPEG), 'FFmpeg required')
     def test_live_filter_handles_delayed_packets_without_showing_the_primer(self):
@@ -221,9 +255,10 @@ class Recovery(unittest.TestCase):
             cmd = bridge._command(2000)
         expression = cmd[cmd.index('-vf') + 1]
 
-        def selected(lateness):
+        def selected(lateness, origin=0):
             clock = f'max(0,t-2+{lateness})'
-            vf = expression.replace('time(0)', clock) + ',showinfo=checksum=0'
+            vf = (f'setpts=PTS+{origin}/TB,' + expression.replace('time(0)', clock)
+                  + ',showinfo=checksum=0')
             result = subprocess.run(
                 [cmd[0], '-nostdin', '-hide_banner', '-nostats', '-filter_threads', '1',
                  '-f', 'lavfi', '-i', 'color=size=64x48:rate=20:duration=3.5',
@@ -239,6 +274,10 @@ class Recovery(unittest.TestCase):
                 self.assertLessEqual(times[0], 2.1)
                 self.assertTrue(all(b-a >= .11 for a,b in zip(times, times[1:])))
                 self.assertLessEqual(times[-1], 3.5)
+        # The demuxer can retain a nonzero epoch at a live join. That
+        # must never make the old keyframe or a late picture eligible.
+        self.assertEqual(selected(.120, 3), selected(.120))
+        self.assertEqual(selected(.335, 3), [])
         self.assertEqual(selected(.335), [])
         self.assertEqual(selected(1.0), [])
 

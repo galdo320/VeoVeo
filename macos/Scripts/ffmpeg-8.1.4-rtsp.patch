@@ -67,3 +67,255 @@
  
      if (!av_dict_get(o->g->format_opts, "scan_all_pmts", NULL, AV_DICT_MATCH_CASE)) {
          av_dict_set(&o->g->format_opts, "scan_all_pmts", "1", AV_DICT_DONT_OVERWRITE);
+--- a/libavformat/tcp.c
++++ b/libavformat/tcp.c
+@@ -45,6 +45,10 @@
+     int recv_buffer_size;
+     int send_buffer_size;
+     int tcp_nodelay;
++    /* Private to a recording connection. Pull already available TCP bytes
++     * in bursts instead of polling separately for '$', length and payload. */
++    uint8_t *veo_rx;
++    int veo_pos, veo_size;
+     int tcp_keepalive;
+ #if !HAVE_WINSOCK2_H
+     int tcp_mss;
+@@ -237,6 +241,9 @@
+ 
+     h->is_streamed = 1;
+     s->fd = fd;
++    if (!s->listen && (h->flags & AVIO_FLAG_READ) &&
++        getenv("VEOVEO_RTSP_BURST") && !strcmp(getenv("VEOVEO_RTSP_BURST"), "1"))
++        s->veo_rx = av_malloc(65536); /* NULL falls back to ordinary reads. */
+ 
+     freeaddrinfo(ai);
+     return 0;
+@@ -271,10 +278,26 @@
+     TCPContext *s = h->priv_data;
+     int ret;
+ 
++    if (s->veo_rx && s->veo_pos < s->veo_size && size > 0)
++        goto buffered;
+     if (!(h->flags & AVIO_FLAG_NONBLOCK)) {
+         ret = ff_network_wait_fd_timeout(s->fd, 0, h->rw_timeout, &h->interrupt_callback);
+         if (ret)
+             return ret;
++    }
++    if (s->veo_rx && size > 0 && size < 65536) {
++        /* One recv, never MSG_WAITALL. The caller keeps the original
++         * interrupt callback, exact-read boundaries and EOF semantics. */
++        ret = recv(s->fd, s->veo_rx, 65536, 0);
++        if (ret <= 0)
++            return ret ? ff_neterrno() : AVERROR_EOF;
++        s->veo_size = ret;
++        s->veo_pos = 0;
++buffered:
++        ret = FFMIN(size, s->veo_size - s->veo_pos);
++        memcpy(buf, s->veo_rx + s->veo_pos, ret);
++        s->veo_pos += ret;
++        return ret;
+     }
+     ret = recv(s->fd, buf, size, 0);
+     if (ret == 0)
+@@ -315,6 +338,7 @@
+ static int tcp_close(URLContext *h)
+ {
+     TCPContext *s = h->priv_data;
++    av_freep(&s->veo_rx);
+     closesocket(s->fd);
+     return 0;
+ }
+--- a/libavformat/rtpdec.h
++++ b/libavformat/rtpdec.h
+@@ -145,7 +145,17 @@
+     struct RTPPacket *next;
+ } RTPPacket;
+ 
++/* Never store pictures, endpoint information or credentials here. */
++typedef struct VeoReception {
++    int enabled, video, ordered, fu_open, broken_valid;
++    uint32_t raw_ssrc, ordered_ssrc, fu_time, broken_time;
++    uint16_t raw_seq, ordered_seq;
++    int64_t report_at;
++    uint64_t packets, jumps, absent, restored, duplicate, late, broken;
++} VeoReception;
++
+ struct RTPDemuxContext {
++    VeoReception veo;
+     AVFormatContext *ic;
+     AVStream *st;
+     int payload_type;
+--- a/libavformat/rtpdec.c
++++ b/libavformat/rtpdec.c
+@@ -549,6 +549,11 @@
+     s->ic                  = s1;
+     s->st                  = st;
+     s->queue_size          = queue_size;
++    if (st && queue_size == 2 && getenv("VEOVEO_RTSP_BURST") &&
++        !strcmp(getenv("VEOVEO_RTSP_BURST"), "1")) {
++        s->veo.video = st->codecpar->codec_id == AV_CODEC_ID_H264;
++        s->veo.enabled = s->veo.video || st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO;
++    }
+ 
+     av_log(s->ic, AV_LOG_VERBOSE, "setting jitter buffer size to %d\n",
+            s->queue_size);
+@@ -679,6 +684,72 @@
+                    s->base_timestamp;
+ }
+ 
++/* Only the dedicated interleaved recording input opts in. Count the
++ * negotiated clear RTP payload before sorting, then check the ordered
++ * fragments. A jump on arrival may heal. A missing sequence at release
++ * does not, by itself, establish which network hop lost data. */
++static void veo_arrival(RTPDemuxContext *s, const uint8_t *buf)
++{
++    VeoReception *v = &s->veo;
++    const uint16_t seq = AV_RB16(buf + 2);
++    const uint32_t ssrc = AV_RB32(buf + 8);
++    if (v->packets && v->raw_ssrc == ssrc && (int16_t)(seq - v->raw_seq) > 1)
++        v->jumps++;
++    v->packets++;
++    v->raw_seq = seq;
++    v->raw_ssrc = ssrc;
++}
++
++static void veo_ordered(RTPDemuxContext *s, const uint8_t *data, int len,
++                        uint16_t seq, uint32_t ts, uint32_t ssrc)
++{
++    VeoReception *v = &s->veo;
++    int64_t now = av_gettime_relative();
++    int diff = (int16_t)(seq - v->ordered_seq);
++    int fu = len >= 2 && (data[0] & 31) == 28 && (data[1] & 31) == 5;
++    int start = fu && (data[1] & 0x80);
++    int end = fu && (data[1] & 0x40);
++    int gap = v->ordered && v->ordered_ssrc == ssrc && diff > 1 && diff < 3000;
++    int changed = 0;
++    if (gap)
++        v->absent += diff - 1;
++    if (v->ordered_ssrc != ssrc)
++        v->fu_open = v->broken_valid = 0;
++    if (v->video) {
++        if (v->fu_open && (gap || !fu || start || v->fu_time != ts)) {
++            if (!v->broken_valid || v->broken_time != v->fu_time) {
++                v->broken_time = v->fu_time;
++                v->broken_valid = changed = 1;
++                v->broken++;
++            }
++            v->fu_open = 0;
++        }
++        if (fu && !start && !v->fu_open && gap &&
++            (!v->broken_valid || v->broken_time != ts)) {
++            v->broken_time = ts;
++            v->broken_valid = changed = 1;
++            v->broken++;
++        }
++        if (fu) {
++            v->fu_open = !end;
++            v->fu_time = ts;
++        }
++    }
++    v->ordered = 1;
++    v->ordered_seq = seq;
++    v->ordered_ssrc = ssrc;
++    /* Bounded, constant-format diagnostics. The demuxer never waits on
++     * another process for a picture or makes another camera connection. */
++    if (!v->report_at || now - v->report_at >= 1000000 ||
++        ((gap || changed) && now - v->report_at >= 250000)) {
++        v->report_at = now;
++        av_log(s->ic, AV_LOG_WARNING,
++               "VeoVeo RX %c %"PRIu64" %"PRIu64" %"PRIu64" %"PRIu64" %"PRIu64" %"PRIu64" %"PRIu64"\n",
++               v->video ? 'V' : 'A', v->packets, v->jumps, v->absent,
++               v->restored, v->duplicate, v->late, v->broken);
++    }
++}
++
+ static int rtp_parse_packet_internal(RTPDemuxContext *s, AVPacket *pkt,
+                                      const uint8_t *buf, int len)
+ {
+@@ -742,6 +813,9 @@
+         len -= ext;
+         buf += ext;
+     }
++
++    if (s->veo.enabled)
++        veo_ordered(s, buf, len, seq, timestamp, ssrc);
+ 
+     if (s->handler && s->handler->parse_packet) {
+         rv = s->handler->parse_packet(s->ic, s->dynamic_protocol_context,
+@@ -772,6 +846,7 @@
+     }
+     s->seq       = 0;
+     s->queue_len = 0;
++    s->veo.ordered = s->veo.fu_open = s->veo.broken_valid = 0;
+     s->prev_ret  = 0;
+ }
+ 
+@@ -824,9 +899,12 @@
+         int pkt_missed  = s->queue->seq - s->seq - 1;
+ 
+         if (pkt_missed < 0)
+-            pkt_missed += UINT16_MAX;
+-        av_log(s->ic, AV_LOG_WARNING,
+-               "RTP: missed %d packets\n", pkt_missed);
++            pkt_missed += UINT16_MAX + 1;
++        if (s->veo.enabled)
++            av_log(s->ic, AV_LOG_WARNING, "VeoVeo gap %c %d\n",
++                   s->veo.video ? 'V' : 'A', pkt_missed);
++        else
++            av_log(s->ic, AV_LOG_WARNING, "RTP: missed %d packets\n", pkt_missed);
+     }
+ 
+     /* Parse the first packet in the queue, and dequeue it */
+@@ -885,12 +963,35 @@
+         rtcp_update_jitter(&s->statistics, timestamp, arrival_ts);
+     }
+ 
+-    if ((s->seq == 0 && !s->queue) || s->queue_size <= 1) {
++    if (s->veo.enabled) {
++        if ((buf[1] & 0x7f) != s->payload_type)
++            return -1;
++        veo_arrival(s, buf);
++    }
++    if (((s->veo.video ? !s->veo.ordered : s->seq == 0) && !s->queue) ||
++        s->queue_size <= 1) {
+         /* First packet, or no reordering */
+         return rtp_parse_packet_internal(s, pkt, buf, len);
+     } else {
+         uint16_t seq = AV_RB16(buf + 2);
+         int16_t diff = seq - s->seq;
++        if (s->veo.video) {
++            RTPPacket *p;
++            if (!diff) {
++                s->veo.duplicate++;
++                return -1;
++            }
++            if (diff < 0)
++                s->veo.late++;
++            for (p = s->queue; p; p = p->next) {
++                if (p->seq == seq) {
++                    s->veo.duplicate++;
++                    return -1;
++                }
++            }
++            if (diff == 1 && s->queue)
++                s->veo.restored++;
++        }
+         if (diff < 0) {
+             /* Packet older than the previously emitted one, drop */
+             av_log(s->ic, AV_LOG_WARNING,
+@@ -908,6 +1009,15 @@
+             *bufptr = NULL;
+             /* Return the first enqueued packet if the queue is full,
+              * even if we're missing something */
++            /* No delay for ordered input. Give a small displacement
++             * inside a burst a chance to heal. Never extend across a
++             * different timestamp, past the marker or beyond 16 slots.
++             * Test age on arrivals, without waiting on another timer. */
++            if (s->veo.video && s->queue_len < 16 && diff <= 16 &&
++                !(buf[1] & 0x80) &&
++                AV_RB32(s->queue->buf + 4) == AV_RB32(buf + 4) &&
++                av_gettime_relative() - s->queue->recvtime < 10000)
++                return -1;
+             if (s->queue_len >= s->queue_size) {
+                 av_log(s->ic, AV_LOG_WARNING, "jitter buffer full\n");
+                 return rtp_parse_queued_packet(s, pkt);

@@ -326,8 +326,8 @@ function recoverPicture(p,path,viewer,recording=null){
     return rect.width&&rect.height&&rect.bottom>0&&rect.top<innerHeight&&rect.right>0&&rect.left<innerWidth;
   }
   if(!visible())return;
-  const abort=new AbortController(), last=p.frameAt;
-  let showing,pending,note,timer;
+  const abort=new AbortController(), initial=p.frameAt;
+  let showing,pending,note,timer,last=initial;
   function clear(img){
     if(!img)return;
     img.onload=img.onerror=null;
@@ -337,6 +337,7 @@ function recoverPicture(p,path,viewer,recording=null){
   function stop(){
     if(p.stopPicture!==stop)return;
     p.stopPicture=null;
+    p.primaryDuringRecovery=null;
     abort.abort();
     clearTimeout(timer);
     document.removeEventListener('visibilitychange',stop);
@@ -345,8 +346,20 @@ function recoverPicture(p,path,viewer,recording=null){
     clear(showing);
     note?.remove();
   }
+  // A burst of queued pictures can reach the screen immediately before a
+  // damaged keyframe. Bound the grace period by time, independent of fps.
+  // Never leave the overlay up or extend the original start-up deadline.
+  if(!recording)p.primaryDuringRecovery=stamp=>{
+    if(showing||stamp-initial>650||stamp<=last||p.frameAt!==last||
+       p.dead||document.hidden||p.video.paused||!p.video.isConnected||
+       p.video.parentNode!==p.media||p.video===document.pictureInPictureElement||!visible())return stop();
+    clear(pending);
+    pending=null;
+    last=stamp;
+  };
   function show(bytes,at){
     if(abort.signal.aborted||p.dead||document.hidden||p.frameAt!==last||p.video.paused)return stop();
+    if(last!==initial&&performance.now()-last<225)return;
     clear(pending);
     const img=pending=new Image();
     img.alt='';
@@ -399,7 +412,14 @@ function recoverPicture(p,path,viewer,recording=null){
       // Keep the initial deadline, abort signal and existing viewer lease.
       if(!recording&&r.status===503&&!abort.signal.aborted){
         await new Promise(resolve=>setTimeout(resolve,240));
-        if(abort.signal.aborted||p.stopPicture!==stop||p.frameAt!==last||p.dead||document.hidden||
+        // A queued frame can race the busy response. Give the primary
+        // its normal 225 ms, once. Cancel the retry if video keeps moving.
+        const quietSince=last;
+        if(last!==initial&&!abort.signal.aborted){
+          const grace=Math.ceil(last+225-performance.now());
+          if(grace>0)await new Promise(resolve=>setTimeout(resolve,grace));
+        }
+        if(abort.signal.aborted||p.stopPicture!==stop||last!==quietSince||p.frameAt!==last||p.dead||document.hidden||
            p.video.paused||!p.video.isConnected||p.video.parentNode!==p.media||
            p.video===document.pictureInPictureElement||!visible())return;
         r=await send();

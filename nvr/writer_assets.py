@@ -17,15 +17,15 @@ import threading
 
 from . import common as C
 
-VERSION = '0.9.17'
+VERSION = '0.9.18'
 ROOT = 'https://github.com/galdo320/VeoVeo/releases/download/v' + VERSION + '/'
 BUNDLED = Path('/usr/local/share/veoveo')
 # gzip size and SHA-256, executable size and SHA-256
 PINS = {
-    'amd64': (1635089, 'd9ba9050cefd2f21c4c178c2a9247b3427b7f9d547cd509373be620175d78115',
-              3755776, '3e6b7c2237550a9a1b37a106bc8b430aa4946af53a9c6ec6bf020c2b2d9883e6'),
-    'arm64': (1590076, 'df1aac987f8e05901da64ddb6a1f3ebee5e002ccc63905d6cb316c827dca7b54',
-              3277216, 'ec40a1ccaa6fc8d84f57e0fabb3e85a398047b77cdf8ecc580977ee88adc8a1a'),
+    'amd64': (1636288, '5a376f2b5382add9636f09bb2679ed03fbbaa777039a2bcfba368cb772fb6fc2',
+              3757232, '85bfe1838de6a366998fe6d92abcd93ec066f207d1b11bb2a58897115549dbce'),
+    'arm64': (1590809, '9d1acc2b773823eb98b28db20a7d11c45155410101f2c72ed9e4db4e079fda6a',
+              3278656, 'ca4b77942f079fd45fdd918bb688085b71b02e27130a4d95e28fa9bf88f01c40'),
 }
 _available = False
 

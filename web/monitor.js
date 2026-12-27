@@ -234,6 +234,19 @@ function recordingReport(result) {
       'Solo se prueba una muestra del último archivo cerrado. Los huecos se calculan con el índice.'))+'</small>';
 }
 
+function receptionRows(health,row) {
+  if(!health?.rtp_monitor)return '';
+  const video=health.rtp_video, audio=health.rtp_audio;
+  const count=n=>Number.isSafeInteger(n)&&n>=0;
+  if(!count(video?.packets)||!video.packets)return '';
+  return [
+    [t('Video packets missing · this connection','Paquetes de video que faltaron · esta conexión'),video.missing],
+    [t('Video packets put back in order','Paquetes de video que se pudieron reordenar'),video.reordered],
+    [t('Incomplete keyframes detected','Cuadros clave incompletos detectados'),video.incomplete_idr],
+    [t('Missing audio packets · this connection','Paquetes de audio que faltaron · esta conexión'),audio?.missing]
+  ].filter(([,value])=>count(value)).map(([name,value])=>row(name,value)).join('');
+}
+
 function inputReport(result){
   const messages={
     busy:t('A comparison is active or just finished. Try again shortly.','Hay una comparación activa o reciente. Inténtalo en un momento.'),
@@ -388,6 +401,7 @@ function drawDiagnostics(panel) {
     ${health.rtp_monitor&&typeof health.drain_writer==='boolean'?row(t('Recording mode','Modo de grabación'),
       health.drain_writer?t('Extra protection on disconnect','Protección adicional al desconectarse'):t('Standard','Estándar')):''}
     ${health.arrival_clock?row(t('Recording clock','Reloj de grabación'),t('Recorder · packet arrival','Grabador · llegada de paquetes')):''}
+    ${receptionRows(health,row)}
     ${health.rtp_monitor?row(t('Missing input RTP packets · total','Paquetes RTP faltantes en la entrada · total'),health.rtp_missing??0):''}
     ${health.rtp_monitor&&health.rtp_last_missing_ms?row(t('Last input RTP gap','Último salto RTP en la entrada'),
       dayLabel(health.rtp_last_missing_ms)+' · '+timeOf(health.rtp_last_missing_ms,true)):''}

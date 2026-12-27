@@ -33,7 +33,7 @@ class APIContract(unittest.TestCase):
         self.handler.session = lambda: {'user': 'admin'}
         self.info = {'video_codec': 'h264', 'width': 640, 'height': 360, 'fps': 10, 'audio_codec': ''}
         self.form = {'name': 'Patio', 'username': 'abc@xyz', 'password': 'a/&? +#b',
-                     'url_main': 'rtsps://patio.invalid:8554/camera/main?token=private',
+                     'url_main': 'rtsps://patio.invalid:8554/camera/main?token=stub',
                      'url_sub': 'rtsp://patio.invalid:8554/small'}
 
     def post(self, path, data):
@@ -64,10 +64,10 @@ class APIContract(unittest.TestCase):
         for url in urls:
             self.assertIn('abc%40xyz:a%2F%26%3F%20%2B%23b@patio.invalid:8554/', url)
         self.assertTrue(urls[0].startswith('rtsps://'))
-        self.assertTrue(urls[0].endswith('/camera/main?token=private'))
+        self.assertTrue(urls[0].endswith('/camera/main?token=stub'))
         self.assertFalse(camera['username'])
         state = json.dumps(api.full_state())
-        for needle in ('abc%40xyz', 'abc@xyz', 'private', '/camera/main', 'a/&? +#b'):
+        for needle in ('abc%40xyz', 'abc@xyz', 'stub', '/camera/main', 'a/&? +#b'):
             self.assertNotIn(needle, state)
 
     def test_no_implicit_streams(self):

@@ -187,6 +187,99 @@ class WriterRecovery(unittest.TestCase):
                 w.supervise()
             self.assertEqual(end.call_args_list, [call(proc, stalled_input=True) if expected else call(proc)])
 
+    def test_per_track_reports_never_substitute_for_written_frames(self):
+        w = self.writer
+        w.stats['rtp_monitor'] = True
+        w.tap = Mock()
+        w.progress('[rtsp @ 0xdecaf] VeoVeo gap A 3')
+        w.tap.discontinuity.assert_not_called()
+        w.progress('[in#0/rtsp @ 0xdecaf] VeoVeo gap V 1')
+        w.tap.discontinuity.assert_called_once_with()
+        for invalid in ('X 10', 'V 0', 'A -1', 'A 5 more', 'A 100000', 'A 1.2'):
+            w.progress('VeoVeo gap ' + invalid)
+        self.assertEqual(w.stats['rtp_missing'], 4)
+        w.progress('[rtsp @ 0xdecaf] VeoVeo RX V 550 2 1 3 2 0 1')
+        w.progress('VeoVeo RX A 203 1 3 0 0 0 0')
+        self.assertEqual(w.stats['rtp_video'], dict(
+            packets=550, jumps=2, missing=1, reordered=3, duplicates=2, late=0, incomplete_idr=1))
+        self.assertEqual(w.stats['rtp_audio']['missing'], 3)
+        self.assertNotIn('decaf', repr(w.stats))
+        self.assertEqual(w.stats['last_frame_ms'], 0)
+        self.assertFalse(w.stats['valid'])
+        self.assertEqual(w.stats['rtp_missing'], 4)  # No double counting.
+        last = w.last_video_input
+        self.now += 1
+        for invalid in ('550 2 1 3 2 0 1', '560 0 0 0 0 0 0', '2', '1234 2 1 3 2 0 -1',
+                        '10000000000000000000 2 1 3 2 0 18446744073709551616',
+                        '1234 2 1 3 2 0 1 and more'):
+            w.progress('VeoVeo RX V ' + invalid)
+        self.assertEqual(w.last_video_input, last)
+        self.assertEqual(w.stats['rtp_video']['packets'], 550)
+        w.reset_reception()
+        self.assertNotIn('rtp_audio', w.stats)
+        self.assertNotIn('rtp_video', w.stats)
+        self.assertIsNone(w.last_video_input)
+        self.assertEqual(w.stats['rtp_missing'], 4)
+
+    def test_shorter_restart_requires_both_inputs_to_stall(self):
+        w = self.writer
+        w.stats.update(rtp_monitor=True, fps=20)
+        w.verified = True
+        w.regular_reports = 8
+        for i in range(1, 8):
+            self.now += 1
+            w.progress(f'VeoVeo RX V {i*100} 0 0 0 0 0 0')
+        w.frame_report = self.now
+        self.now += 4.3
+        self.assertEqual(w.silence_limit(), 7.2)
+        self.now += .6
+        w.progress('VeoVeo RX A 1200 0 0 0 0 0 0')
+        self.assertEqual(w.silence_limit(), 4.8)
+        w.stats['fps'] = 3
+        self.assertEqual(w.silence_limit(), 7.2)
+        w.stats['fps'] = 20
+        w.progress('Thread message queue blocking')
+        self.assertEqual(w.silence_limit(), 7.2)
+        w.last_input_block = None
+        self.assertEqual(w.silence_limit(), 4.8)
+        w.progress('VeoVeo RX V 900 2 1 0 0 0 1')
+        self.assertEqual(w.silence_limit(), 7.2)
+        self.now += 5
+        self.assertEqual(w.silence_limit(), 7.2)  # Require a regular stream again.
+        w.reset_reception()
+        self.assertEqual(w.silence_limit(), 7.2)
+
+    def test_stable_connection_fast_retry_keeps_access_backoff(self):
+        w = self.writer
+        w.cam = lambda: self.camera
+        w.build_cmd = Mock(return_value=[])
+        waits = []
+
+        def wait(delay):
+            waits.append(delay)
+            self.now += delay
+            if len(waits) == 5:
+                w.stop_flag.set()
+
+        def watch(*args):
+            if not waits:
+                self.now += 60
+                w.frames, w.regular_input, w.verified = 1200, 8, True
+                w.publish('recording')
+                return record.SILENT_INPUT
+            self.assertEqual(w.regular_input, 0)
+            w.progress('[rtsp] 401 Unauthorized')
+            return 'Video connection ended'
+
+        w.watchdog = watch
+        w.stop_flag.wait = wait
+        with patch.object(record.LiveTap, 'open', return_value=None), \
+             patch.object(record, 'clear_playlist'), patch.object(C, 'log'), \
+             patch.object(C, 'spawn', return_value=Mock(returncode=1)):
+            w.supervise()
+        self.assertEqual(waits, [0, .5, 1, 2, 4])
+        self.assertEqual(w.stats['last_error'], 'Camera rejected access')
+
     def test_input_rtp_gaps_are_diagnostic_only(self):
         w = self.writer
         w.progress('RTP: missed 15 packets')

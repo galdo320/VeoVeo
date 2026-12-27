@@ -49,6 +49,17 @@ To measure delay, point a test camera at a running millisecond clock and photogr
 
 Confirm that the selected profile has an audio track and audio is enabled for the camera. Tap the speaker to allow playback in the browser. Skipping between clips keeps sound on for the same camera. Muting the tile keeps it silent across jumps. If your browser blocks playback after a jump or after the device wakes up, tap **Tap to restore sound** on that tile. Test a saved clip to separate a camera issue from a live playback issue. WebRTC converts supported source audio to Opus. HLS compatibility depends on the track and browser.
 
+## Understand a freeze
+
+First play the saved video from a few seconds before the pause. If the recording is smooth, check the live player and the connection to your screen. If the recording pauses too, open the camera details. On supported recording connections, the current connection shows separate counts for video and sound.
+
+- **Video packets put back in order** counts pieces recovered in time. They can still be used in the saved video.
+- **Video packets missing** counts gaps seen at the recorder after waiting briefly for late pieces. A gap can start in the camera or on the way to the recorder. This count alone cannot identify where it happened.
+- **Incomplete keyframes** counts recognized breaks in fragmented H.264 pictures that other frames depend on. A completely absent picture may leave no fragment to count. A zero here does not rule out a damaged picture.
+- **Missing audio packets** can affect sound even when the picture is fine.
+
+These counts restart when the camera reconnects. The total input counter can cover more than one connection. If the extra recording helper is unavailable the detailed counts may be absent. Live recovery pictures are only a viewing aid. They cannot restore missing footage.
+
 ## Consecutive damaged keyframes
 
 A viewer may have to wait about four seconds for a usable picture if two successive keyframes are damaged on a stream with two-second spacing. When WebRTC is connected and another sample confirms incoming video without decoding progress, the player allows up to 4.75 seconds from the last displayed frame before falling back. It can resume earlier on the original or the parallel decoder. This limit applies to the wait before fallback. Reconnecting can take additional time. The player cannot restore missing video or repair saved footage.

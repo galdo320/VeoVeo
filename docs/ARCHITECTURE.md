@@ -42,6 +42,12 @@ If the socket is missing, a direct RTSP reader may open a second camera connecti
 
 The current pool allows up to nine simultaneous camera publishers and 32 viewer sessions across them. These are software limits. Real capacity depends on camera session limits, network throughput, decoding and available memory. A separate HLS path handles fallback and other profiles. Video compatibility depends on the browser and codec. H.264 is the recommended starting point.
 
+### Interleaved recording input
+
+The dedicated writer can read up to 64 KiB of available TCP data in one call. It serves the original read boundaries from that buffer. Normal in-order packets go straight through. The H.264 receiver can briefly extend the two-packet queue within one timestamp. Each arrival checks the marker, sequence distance, queue depth and the age of the oldest packet. Extension stops at 16 slots or 10 ms of age on an arrival. This is not a deadline timer for a silent socket. Input reports contain only a track type and numeric counters. They distinguish sequence jumps on arrival from gaps remaining at release and track incomplete fragmented IDR pictures. An audio-only gap does not invalidate an intact video picture.
+
+The recorder can shorten the silent-input timeout only after establishing a regular input and output cadence. Fresh video packets or evidence of a blocked output prevent the early retry. With the standard writer it retains the conservative timeout. Live recovery reads complete access units from the private tap on a separate path and resets their timestamps before deciding which pictures are recent enough to display.
+
 ## Storage and time
 
 | Data | Desktop | Synology |

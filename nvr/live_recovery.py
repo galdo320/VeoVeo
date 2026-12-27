@@ -17,7 +17,7 @@ import threading
 import time
 
 from . import common as C, realtime
-from .live_tap import recovery_path, MAX_GOP_AGE
+from .live_tap import recovery_path, MAX_GOP_AGE, MAX_PENDING
 
 
 MAX_FRAME = 1536 * 1024
@@ -53,10 +53,18 @@ def _command(age):
     waiting = f"if(isnan(prev_selected_t),{elapsed},{edge}-prev_selected_t)"
     # The extra allowance must never reach back before this request.
     window = f"if(gte({waiting},0.230),clip({elapsed},0.140,0.320),0.140)"
-    select_live = (f"select='gt(t,0)*gte(t,{edge}-{window})*"
+    # Without parser lookahead FFmpeg may retain a positive transport
+    # start time. The age in the socket header is relative to the first
+    # picture. Normalize before comparing, or a primer may look current.
+    select_live = (f"setpts=PTS-STARTPTS,select='gt(t,0)*gte(t,{edge}-{window})*"
                    "(isnan(prev_selected_t)+gte(t-prev_selected_t,0.113))'")
+    # The private tap already puts each H.264 access unit in one PES. Deliver
+    # it directly to the recovery decoder without parsing ahead by one more
+    # picture. Avoid the demuxer's small default split within a large IDR.
+    # Leave the main WebRTC parser and the recorded-file decoder alone.
     return [C.FFMPEG, '-nostdin', '-loglevel', 'error', '-filter_threads', '1',
             '-threads', '1', '-max_pixels', '9000000', '-protocol_whitelist', 'pipe',
+            '-fflags', '+noparse+nofillin', '-max_packet_size', str(2 * MAX_PENDING),
             '-analyzeduration', '1', '-probesize', '32768', '-f', 'mpegts', '-i', 'pipe:0',
             *_output(select_live)]
 

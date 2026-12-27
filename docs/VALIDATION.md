@@ -1,5 +1,13 @@
 # VeoVeo preview validation
 
+## 0.9.18 Live recovery, input loss and reconnects
+
+1. Use four H.264 sources with audio and a browser that can show all four streams. Compare the same damaged keyframes with and without 250 ms of input jitter. Delay the browser timer past a queued frame and repeat with a busy recovery decoder. Measure distinct pictures on screen, time on the primary track and sound separately. Verify that stale pictures disappear on a seek, profile change or return to normal playback. Inspect the original files independently.
+2. Set VEO_TEST_WRITER to the recording helper under test. Run python3 -m unittest -v testlab.test_rtsp_bursts with FFmpeg and x264 available. Exercise both Linux architectures and the Mac build. An out-of-order fragment and duplicates across sequence wrap must reproduce the source slice hashes. The unmodified queue is a negative control. Check a permanently missing fragment, a late packet and an audio-only gap separately.
+3. Run python3 -m unittest -v testlab.test_recorder_recovery testlab.test_live_recovery. In a separate integration run, let a high-rate source stabilize and then leave its TCP connection open without sending data. Compare the first new input, first verified file and actual recording gap against the previous release. Keep the other three cameras recording. Repeat with a clean disconnect. Watch for unnecessary retries on a low-rate source or a blocked output.
+4. While local descriptions are running, verify that an interrupted job can resume, all four recordings retain audio, and one offline camera cannot stall the others. Check the recorder with the optional helper unavailable as well.
+5. After updating, inspect the running version, saved clips and per-connection counters. Compare connection time with any change in counters. A new connection starts a new sample. Keep private footage and connection details out of release reports.
+
 ## 0.9.17 Late pictures during live recovery
 
 1. Replay a damaged keyframe at full resolution in a four-camera grid. Compare an on-time source and the same source with a 115 ms delivery delay beginning on the damaged frame. Count distinct visible pictures and measure the longest interval between them. Record the original video pause separately.

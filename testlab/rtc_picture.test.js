@@ -86,14 +86,15 @@ test('only a visible moving player can request an assist, with no cross-origin r
 });
 
 test('a busy live decoder gets one bounded second chance on the original lease',async()=>{
-  for(const cancel of ['','stop','frame','paused','hidden','detached','offscreen','pip','failed','ended','recorded']){
+  for(const cancel of ['','queued','resumed','stop','frame','paused','hidden','detached','offscreen','pip','failed','ended','recorded']){
     const timers=new Map(),calls=[];
+    let now=267;
     const media={},rect={width:300,height:180,left:0,top:0,bottom:180,right:300};
     const video={paused:false,parentNode:media,isConnected:true,requestVideoFrameCallback(){},
       addEventListener(){},removeEventListener(){},getBoundingClientRect:()=>rect};
     const p={video,media,frameAt:42};
     const document={hidden:false,addEventListener(){},removeEventListener(){}};
-    const ctx=vm.createContext({document,innerWidth:900,innerHeight:600,AbortController,
+    const ctx=vm.createContext({document,innerWidth:900,innerHeight:600,AbortController,performance:{now:()=>now},
       setTimeout(fn,ms){timers.set(ms,fn);return ms;},clearTimeout(ms){timers.delete(ms);},
       async fetch(url,init){
         calls.push([url,init]);
@@ -110,17 +111,34 @@ test('a busy live decoder gets one bounded second chance on the original lease',
       assert.ok(retry);
       if(cancel==='stop')p.stopPicture();
       if(cancel==='frame')p.frameAt++;
+      const present=stamp=>{now=stamp;p.primaryDuringRecovery(stamp);p.frameAt=stamp;};
+      if(cancel==='queued'||cancel==='resumed'){
+        present(325);
+        present(358);
+      }
       if(cancel==='paused')video.paused=true;
       if(cancel==='hidden')document.hidden=true;
       if(cancel==='detached')video.isConnected=false;
       if(cancel==='offscreen')rect.left=1100;
       if(cancel==='pip')document.pictureInPictureElement=video;
       timers.delete(240);
+      now=507;
       retry();
       await new Promise(resolve=>setImmediate(resolve));
+      if(cancel==='queued'||cancel==='resumed'){
+        const check=timers.get(76);
+        assert.ok(check);
+        assert.equal(calls.length,1);
+        if(cancel==='resumed')present(539);
+        timers.delete(76);
+        now=583;
+        check();
+        await new Promise(resolve=>setImmediate(resolve));
+      }
     }
-    assert.equal(calls.length,cancel?1:2,cancel);
-    if(!cancel){
+    const retryAllowed=!cancel||cancel==='queued';
+    assert.equal(calls.length,retryAllowed?2:1,cancel);
+    if(retryAllowed){
       assert.equal(calls[0][0],calls[1][0]);
       assert.deepEqual(calls[0][1],calls[1][1]);
       assert.equal(calls[1][1].signal,calls[0][1].signal);
@@ -158,4 +176,90 @@ test('only a live recovery gets extra startup time and a seek cancels recording 
   assert.equal(timers.size,0);
   assert.equal(events.size,0);
   assert.equal(p.stopPicture,null);
+});
+
+test('a queued burst preserves the only live assist until the time limit or the next good picture',async()=>{
+  for(const scenario of ['stalls','burst','steady','late','offscreen','hidden','paused','detached','pip','abandoned']){
+    const created=[],inserted=[],calls=[],revoked=[],listeners=new Map(),timers=new Map();
+    let now=325,send;
+    const media={append(){},insertBefore:img=>inserted.push(img)};
+    const rect={width:300,height:180,left:0,top:0,bottom:180,right:300};
+    const video={paused:false,parentNode:media,isConnected:true,requestVideoFrameCallback(){},
+      videoWidth:2688,videoHeight:1520,getBoundingClientRect:()=>rect};
+    const p={video,media,frameAt:100};
+    const document={hidden:false,createElement:()=>({remove(){}}),
+      addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:name=>listeners.delete(name)};
+    const ctx=vm.createContext({document,innerWidth:800,innerHeight:600,AbortController,Blob,t:x=>x,
+      performance:{now:()=>now},setTimeout(fn,ms){timers.set(ms,fn);return ms;},clearTimeout:ms=>timers.delete(ms),
+      URL:{createObjectURL:()=> 'blob:test',revokeObjectURL:url=>revoked.push(url)},
+      Image:class{constructor(){created.push(this);this.naturalWidth=2688;this.naturalHeight=1520;}
+        remove(){this.removed=true;}},
+      async fetch(url,init){
+        calls.push(init);
+        return {ok:true,headers:{get:()=> 'application/octet-stream'},body:{getReader:()=>({
+          read(){return new Promise(resolve=>{
+            send=()=>resolve({value:new Uint8Array(pack)});
+            init.signal.addEventListener('abort',()=>resolve({done:true}),{once:true});
+          });}
+        })}};
+      }});
+    vm.runInContext(script,ctx);
+    const offer=async()=>{send();await new Promise(resolve=>setImmediate(resolve));};
+    const primary=stamp=>{now=stamp;p.primaryDuringRecovery(stamp);p.frameAt=stamp;};
+    ctx.recoverPicture(p,'cameras/gate/webrtc','lease');
+    await new Promise(resolve=>setImmediate(resolve));
+    await offer();
+    const stale=created[0].onload;
+    primary(385);
+    assert.ok(created[0].removed);
+    stale();
+    assert.equal(inserted.length,0);
+    if(['stalls','burst','steady','abandoned'].includes(scenario)){
+      primary(417);
+      await offer();
+      assert.equal(created.length,1);
+      assert.equal(calls[0].signal.aborted,false);
+      assert.deepEqual([...timers.keys()],[1650]);
+    }
+    if(scenario==='stalls'||scenario==='burst'){
+      if(scenario==='burst'){
+        for(const stamp of [467,517,568]){
+          primary(stamp);
+          await offer();
+          assert.equal(inserted.length,0);
+          assert.equal(calls[0].signal.aborted,false);
+        }
+      }
+      now+=232;
+      await offer();
+      assert.equal(created.length,2);
+      created[1].onload();
+      assert.deepEqual(inserted,[created[1]]);
+      primary(now+12);
+      assert.ok(created[1].removed);
+    }else if(scenario==='abandoned'){
+      timers.get(1650)();
+    }else{
+      if(scenario==='offscreen')rect.left=900;
+      if(scenario==='hidden')document.hidden=true;
+      if(scenario==='paused')video.paused=true;
+      if(scenario==='detached')video.isConnected=false;
+      if(scenario==='pip')document.pictureInPictureElement=video;
+      if(scenario==='steady'){
+        for(let stamp=468;stamp<750;stamp+=50){
+          primary(stamp);
+          await offer();
+          assert.equal(created.length,1);
+        }
+        primary(768);
+      }else primary(scenario==='late'?850:468);
+      assert.equal(inserted.length,0);
+    }
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].signal.aborted,true,scenario);
+    assert.equal(revoked.length,created.length);
+    assert.equal(timers.size+listeners.size,0);
+    assert.equal(p.stopPicture,null);
+    assert.equal(p.primaryDuringRecovery,null);
+  }
 });

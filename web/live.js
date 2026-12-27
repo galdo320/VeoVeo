@@ -337,7 +337,11 @@ function replaceFeed(p,quality,recovery,peer) {
 function steadyLiveFrames(p,stamp){
   const interval=stamp-p.frameAt;
   const recent=p.liveIntervals??=[];
-  if(!(interval>0&&interval<225)){
+  // A queued presentation can cancel the 225 ms timer before WebKit
+  // delivers it. Allow one such gap after a run of fast frames. A second
+  // gap, a discontinuity or a low frame rate must establish cadence again.
+  if(!(interval>0&&interval<450)||
+     (interval>=225&&(recent.length<4||recent.slice(-4).some(ms=>ms>130)))){
     recent.length=0;
     return false;
   }
@@ -586,7 +590,8 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   let progress=performance.now(),position=0,blocked=false;
   function measuredFrame(stamp) {
     if(!active())return;
-    p.stopPicture?.();
+    if(p.primaryDuringRecovery)p.primaryDuringRecovery(stamp);
+    else p.stopPicture?.();
     // The existing decoder won the race to the next good keyframe. An
     // upgrade from HLS or the relay, on the other hand, should keep trying.
     if(p.cancelProbe&&p.ice?.source==='tap'&&checkingLatency!==p)p.cancelProbe();

@@ -22,7 +22,7 @@ def aqara_info(url, **kwargs):
 
 
 def onvif_samples():
-    return [dict(name=name, url='rtsp://10.23.14.24/' + name + '?token=private', **sample(w, h))
+    return [dict(name=name, url='rtsp://10.23.14.24/' + name + '?token=stub', **sample(w, h))
             for name, (w, h) in zip(['Small', 'Main'], [CHANNELS[-1], CHANNELS[1]])]
 
 
@@ -67,7 +67,7 @@ class SetupContract(unittest.TestCase):
         self.assertEqual(self.discover()['existing_id'], 'gate')
         state = api.full_state()
         self.assertEqual(state['cameras'][0]['streams']['sub'], self.info)
-        for secret in ['private', 'cam@test', 'cam%40test', LOGIN['password'], 'rtsp://10.23.14.24/Main']:
+        for secret in ['stub', 'cam@test', 'cam%40test', LOGIN['password'], 'rtsp://10.23.14.24/Main']:
             self.assertNotIn(secret, json.dumps([device, result, state]))
 
     def test_four_onvif_cameras_and_two_more_brands(self):
@@ -127,7 +127,7 @@ class SetupContract(unittest.TestCase):
             with patch.object(setup.onvif_media, 'profiles', return_value=items):
                 status, result = self.post('/api/cameras/profiles', dict(LOGIN, device=device['ticket']))
             self.assertEqual(status, 200)
-            self.assertNotIn('private', json.dumps(result))
+            self.assertNotIn('stub', json.dumps(result))
             return result['ticket'], [s['profile_ref'] for s in result['profiles']]
         with patch.object(setup, 'TTL', -1):
             old, before = read(rows)

@@ -36,6 +36,12 @@ INTERLEAVE_US = '500000'
 SEGMENT_STALL = 'Recording segment did not close'
 SILENT_INPUT = 'Camera timestamps or video frames stopped advancing'
 RTP_MISSED = re.compile(r'RTP: missed ([1-9][0-9]{0,4}) packets?$')
+# Only bounded decimal fields from our recording helper leave the reader.
+# Address prefixes, camera responses and the original line are never saved.
+_RX_PREFIX = r'^(?:\[(?:in#[0-9]+/)?rtsp @ (?:0x)?[0-9a-fA-F]+\] )?VeoVeo '
+_RTP_FIELDS = ('packets', 'jumps', 'missing', 'reordered', 'duplicates', 'late', 'incomplete_idr')
+_RTP_SAMPLE = re.compile(_RX_PREFIX + r'RX ([VA])' + r' ([0-9]{1,20})' * len(_RTP_FIELDS))
+_RTP_GAP = re.compile(_RX_PREFIX + r'gap ([VA]) ([1-9][0-9]{0,4})')
 
 
 def input_failure(line):
@@ -291,6 +297,32 @@ class Recorder(threading.Thread):
         self.input_issue = ''
         self.arrival_clock = False
         self.clock_check_at = 0
+        self.reset_reception()
+
+    def reset_reception(self):
+        """Counters in an RX report start at zero on each camera connection."""
+        self.stats.pop('rtp_video', None)
+        self.stats.pop('rtp_audio', None)
+        self.last_video_input = self.last_input_block = None
+        self.regular_input = 0
+
+    def reception(self, report):
+        kind = 'rtp_video' if report[1] == 'V' else 'rtp_audio'
+        counters = dict(zip(_RTP_FIELDS, map(int, report.groups()[1:])))
+        prev = self.stats.get(kind, {})
+        if (counters['packets'] <= prev.get('packets', 0)
+                or any(v >= 2 ** 64 or v < prev.get(k, 0) for k, v in counters.items())):
+            return
+        self.stats[kind] = counters
+        if kind == 'rtp_video':
+            now = time.monotonic()
+            if self.last_video_input is not None:
+                elapsed = now - self.last_video_input
+                if elapsed > 2.6:
+                    self.regular_input = 0
+                elif elapsed >= .35:
+                    self.regular_input = min(8, self.regular_input + 1)
+            self.last_video_input = now
 
     def cam(self):
         return C.db().execute('SELECT * FROM cameras WHERE id=?', (self.cam_id,)).fetchone()
@@ -451,6 +483,7 @@ class Recorder(threading.Thread):
             self.buffers = {}
             self.frames = 0
             self.input_issue = ''
+            self.reset_reception()
             self.verified = False
             started = time.monotonic()
             reason = 'Video connection ended'
@@ -470,8 +503,10 @@ class Recorder(threading.Thread):
                 # Only the dedicated RTSP writer can opt into input-only
                 # shutdown. Unmodified copies of FFmpeg ignore this hint.
                 env = dict(os.environ, VEOVEO_RTSP_DRAIN='1') if self.stats.get('rtp_monitor') else None
-                if env and self.stats.get('drain_writer') and not native.BUNDLED:
-                    env['VEOVEO_USE_WRITER'] = '1'
+                if env and self.stats.get('drain_writer'):
+                    env['VEOVEO_RTSP_BURST'] = '1'
+                    if not native.BUNDLED:
+                        env['VEOVEO_USE_WRITER'] = '1'
                 self.proc = C.spawn(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
                                     pass_fds=(tap.write_fd,) if tap else (), env=env)
                 if tap:
@@ -577,7 +612,13 @@ class Recorder(threading.Thread):
             # A clean EOF already released the input. Skip just the first
             # sleep, preserving the next retry's nonzero backoff.
             clean_end = established and reason == 'Video connection ended' and self.proc.returncode == 0
-            self.stop_flag.wait(0 if clean_end else backoff)
+            # For a confirmed input loss the old process has already exited
+            # and released its camera slot. Keep backoff on subsequent
+            # failures, including authentication and disk errors.
+            input_lost = (established and self.regular_input >= 5
+                          and reason in (SILENT_INPUT, 'Camera connection reset', 'Camera connection timed out')
+                          and self.proc.returncode is not None)
+            self.stop_flag.wait(0 if clean_end or input_lost else backoff)
             backoff = min(backoff * 2, 30)
 
     def _tail_clock_matches(self, expected_ms, reported_ms):
@@ -690,14 +731,24 @@ class Recorder(threading.Thread):
             # does not establish a damaged video frame or a broken writer.
             # Never persist FFmpeg text, which can contain access details.
             if self.stats.get('rtp_monitor'):
+                sample = _RTP_SAMPLE.fullmatch(line)
+                if sample:
+                    self.reception(sample)
+                    return
+                gap = _RTP_GAP.fullmatch(line)
                 missing = RTP_MISSED.search(line)
-                if missing:
-                    self.stats['rtp_missing'] = self.stats.get('rtp_missing', 0) + int(missing[1])
+                if missing or gap:
+                    count = int(gap[2] if gap else missing[1])
+                    self.stats['rtp_missing'] = self.stats.get('rtp_missing', 0) + count
                     self.stats['rtp_last_missing_ms'] = C.now_ms()
-                    if self.tap:
+                    # The stock helper cannot distinguish the tracks. Be
+                    # conservative there, but keep a known good group for
+                    # new viewers when only an audio packet was missing.
+                    if self.tap and (not gap or gap[1] == 'V'):
                         self.tap.discontinuity()
                     return
                 if 'Thread message queue blocking' in line:
+                    self.last_input_block = time.monotonic()
                     self.stats['input_blocked_ms'] = C.now_ms()
                     return
             issue = input_failure(line)
@@ -737,6 +788,17 @@ class Recorder(threading.Thread):
         # a late progress poll. Retain the conservative threshold during
         # startup and for irregular, low-rate or unsupported streams.
         if self.stats.get('rtp_monitor') and self.regular_reports >= 5:
+            # A second, independent signal comes directly from video RTP,
+            # before decoding or disk writes. Act earlier only when BOTH
+            # signals have gone quiet on a proven, regular connection.
+            # A broken keyframe with packets still arriving is not an outage.
+            now = time.monotonic()
+            if (self.regular_input >= 5 and self.last_video_input is not None
+                    and self.stats.get('fps', 0) >= 10
+                    and now - self.last_video_input >= 4.5
+                    and now - self.frame_report >= 4.5
+                    and (self.last_input_block is None or now - self.last_input_block > 15)):
+                return 4.8
             return 7.2
         return health.FRAME_MS / 1000
 

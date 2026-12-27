@@ -20,6 +20,28 @@ function viewer(cameras,prefs=new Map()){
   return ctx;
 }
 const channel=(id,width,height)=>({id,width,height,video_codec:'h264',fps:20});
+test('a presentation racing the timer keeps recovery armed only after four fast frames',()=>{
+  const ctx=viewer([]);
+  function trace(gaps){
+    const p={frameAt:100};
+    return gaps.map(gap=>{
+      const at=p.frameAt+gap;
+      const result=ctx.steadyLiveFrames(p,at);
+      p.frameAt=at;
+      return result;
+    });
+  }
+  // Two measured callback sequences. The earlier timer can still be
+  // pending when the browser presents the last pictures in a burst.
+  for(const [wait,last] of [[225,47],[283,33],[449,50]]){
+    assert.deepEqual(trace([51,50,49,50,wait,last]),[false,false,false,true,true,true]);
+    assert.deepEqual(trace([51,50,49,wait,last]),[false,false,false,false,false]);
+  }
+  for(const gaps of [[50,50,50,50,450,50],[50,50,50,50,226,32,245,56],
+      [166,166,166,166,250,34],[100,100,100,100,0,42],[50,50,50,50,-1,50]]){
+    assert.equal(trace(gaps).at(-1),false);
+  }
+});
 test('one late presentation does not disarm recovery on a steady live feed',()=>{
   const ctx=viewer([]);
   const p={frameAt:100};

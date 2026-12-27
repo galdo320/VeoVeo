@@ -45,3 +45,17 @@ test('comparison separates video input gaps from recorder gaps and shorter IDRs'
   assert.match(html,/matching both ends<\/span><strong>1</);
   assert.doesNotMatch(html,/undefined/);
 });
+
+test('camera reception counters distinguish audio and video without inventing missing data',()=>{
+  const report={rtp_monitor:true,rtp_video:{packets:200,missing:1,reordered:5,incomplete_idr:1}};
+  const row=(label,n)=>label+'='+n+'|';
+  assert.equal(ctx.receptionRows({},row),'');
+  assert.equal(ctx.receptionRows({...report,rtp_monitor:false},row),'');
+  const video=ctx.receptionRows(report,row);
+  assert.match(video,/Video packets missing · this connection=1/);
+  assert.match(video,/order=5/);
+  assert.match(video,/keyframes detected=1/);
+  assert.doesNotMatch(video,/audio/);
+  assert.match(ctx.receptionRows({...report,rtp_audio:{missing:0}},row),/audio packets · this connection=0/);
+  assert.equal(ctx.receptionRows({...report,rtp_audio:{missing:'<script>'}},row),video);
+});

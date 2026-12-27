@@ -20,6 +20,8 @@ for src in pkgconf-2.5.1 nasm-2.16.03 opus-1.6.1 ffmpeg-8.1.4; do
     fi
   fi
 done
+grep -q 'VEOVEO_RTSP_BURST' ffmpeg-8.1.4/libavformat/tcp.c
+grep -q 'VeoVeo gap' ffmpeg-8.1.4/libavformat/rtpdec.c
 grep -q 'drain_rtsp_enabled' ffmpeg-8.1.4/fftools/ffmpeg.c
 for tool in pkgconf-2.5.1 nasm-2.16.03; do
   if test ! -x "$base/host/bin/${tool%%-*}"; then

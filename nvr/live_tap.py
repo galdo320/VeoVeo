@@ -39,6 +39,9 @@ def tap_output(fd, audio=False):
     # video relative to audio. Pin only this output to the MPEG-TS clock.
     # Emit PAT and PMT immediately before each video frame. Repeat the H.264
     # parameter sets at IDRs for readers joining an already running camera.
+    # Mark the end of short video packets so the local demuxer needn't wait
+    # for another frame. Large pictures still use an unspecified PES size.
+    # This only affects the preview FIFO, never the MP4 muxer.
     return ['-time_base:v', '1:90000',
             '-bsf:v', 'h264_mp4toannexb,dump_extra=freq=keyframe,' + video,
             *(['-bsf:a', stamp] if audio else []),
@@ -46,7 +49,7 @@ def tap_output(fd, audio=False):
             '-f', 'fifo', '-fifo_format', 'mpegts', '-queue_size', '48',
             '-drop_pkts_on_overflow', '1', '-restart_with_keyframe', '1',
             '-attempt_recovery', '1', '-recover_any_error', '1', '-recovery_wait_time', '1',
-            '-format_opts', 'flush_packets=1:mpegts_flags=+pat_pmt_at_frames:pes_payload_size=0:max_interleave_delta=10000',
+            '-format_opts', 'flush_packets=1:mpegts_flags=+pat_pmt_at_frames:pes_payload_size=0:omit_video_pes_length=0:max_interleave_delta=10000',
             'pipe:' + str(fd)]
 
 
