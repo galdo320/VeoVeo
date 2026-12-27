@@ -51,15 +51,21 @@ def needs_arrival_clock(cam_id):
         # audio extends several minutes. No matching gap/overlap is needed
         # when both sample tables prove that the media clock collapsed.
         # A shift of the index alone does not imply a collapsed video track.
+        # Removing an independently verified short first-sample lead is
+        # not evidence that both camera clocks collapsed. Recheck ambiguous
+        # cases with the same bounded metadata budget as suspect files.
         if db.execute("""SELECT 1 FROM segments s JOIN recording_clock c ON c.segment_id=s.id
-                         WHERE s.cam=? AND s.start_ms>=? AND c.old_dur_ms<>s.dur_ms LIMIT 1""",
+                         WHERE s.cam=? AND s.start_ms>=?
+                         AND (c.old_dur_ms<s.dur_ms OR c.old_dur_ms>s.dur_ms+6000) LIMIT 1""",
                       (cam_id, cutoff)).fetchone():
             return True
         budget = 3
         suspect = db.execute("""SELECT s.*,i.inode,i.mtime_ns FROM segments s
-            JOIN recording_identity i ON i.path=s.path WHERE s.cam=? AND s.start_ms>=?
-            AND abs(s.dur_ms - ?) > 3000 ORDER BY s.start_ms DESC LIMIT 2""",
-            (cam_id, cutoff, C.SEGMENT_SECONDS*1000)).fetchall()
+            JOIN recording_identity i ON i.path=s.path
+            LEFT JOIN recording_clock c ON c.segment_id=s.id WHERE s.cam=? AND s.start_ms>=?
+            AND (abs(s.dur_ms - ?) > 3000 OR c.old_dur_ms>s.dur_ms)
+            ORDER BY abs(s.dur_ms - ?) > 3000 DESC, s.start_ms DESC LIMIT 2""",
+            (cam_id, cutoff, C.SEGMENT_SECONDS*1000, C.SEGMENT_SECONDS*1000)).fetchall()
         for row in suspect:
             try:
                 with filmstrip._open(row) as (fd, _):

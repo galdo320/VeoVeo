@@ -139,6 +139,42 @@ class RecordingTiming(unittest.TestCase):
                 decode.assert_called_with(file.fileno(), expected)
 
     @unittest.skipUnless(shutil.which(C.FFMPEG) and shutil.which(C.FFPROBE), 'requires FFmpeg')
+    def test_short_lead_needs_independent_audio_and_preserves_a_later_frame_gap(self):
+        def movie(length, drop):
+            return subprocess.check_output([
+                C.FFMPEG, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=128x72:rate=20:duration=60',
+                '-f', 'lavfi', '-i', f'sine=sample_rate=16000:duration={length}',
+                '-vf', f"select='not(eq(n,{drop}))',setpts='if(eq(N,0),PTS,PTS+16)'", '-vsync', '0',
+                '-c:v', 'libx264', '-threads', '2', '-g', '40', '-sc_threshold', '0', '-bf', '0',
+                '-af','asetpts=PTS+0.064/TB', '-c:a', 'aac', '-movflags', '+frag_keyframe+empty_moov+default_base_moof',
+                '-f', 'mp4', 'pipe:1'], timeout=20)
+        def packets(data):
+            rows = json.loads(subprocess.check_output([
+                C.FFPROBE,'-v','error','-of','json','-show_entries',
+                'packet=stream_index,pts_time,size,pos','pipe:0'], input=data, timeout=10))['packets']
+            return [[row for row in rows if row['stream_index']==i] for i in (0,1)]
+        for drop in (-1,500):
+            with self.subTest(drop=drop):
+                self.assertIsNone(self.inspect(movie(60.8,drop),60800))
+                source = movie(60,drop)
+                fix = self.inspect(source,60800)
+                self.assertTrue(fix.verified_lead)
+                self.assertFalse(fix.rebuilt)
+                self.assertEqual((fix.duration_ms,fix.shift_ms),(60000,800))
+                self.assertEqual(fix,self.inspect(source,60000))
+                result = apply(source,fix)
+                self.assertIsNone(self.inspect(result))
+                before, sound = packets(source)
+                video, audio = packets(result)
+                self.assertEqual(audio,sound)
+                self.assertEqual(len(before),len(video))
+                self.assertEqual([round(float(p['pts_time'])*1000) for p in video],
+                                 [50*i for i in range(1200) if i!=drop])
+                for packet in video+audio:
+                    pos,size = int(packet['pos']),int(packet['size'])
+                    self.assertEqual(source[pos:pos+size],result[pos:pos+size])
+
+    @unittest.skipUnless(shutil.which(C.FFMPEG) and shutil.which(C.FFPROBE), 'requires FFmpeg')
     def test_real_fragmented_mp4_all_1200_frames_and_audio_preserved(self):
         source = subprocess.check_output([
             C.FFMPEG, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=96x64:rate=20:duration=60',

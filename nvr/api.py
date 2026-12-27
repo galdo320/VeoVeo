@@ -16,7 +16,7 @@ from . import protection, storage, onboarding, update_client, monitor, bookmarks
 
 from . import bonjour, screens
 
-VERSION = '0.9.15'
+VERSION = '0.9.16'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
 _account_lock = threading.RLock()
@@ -917,12 +917,14 @@ class Handler(BaseHTTPRequestHandler):
             if not media:
                 return self.send_json({'start_ms': row['start_ms'], 'end_ms': row['start_ms'] + duration})
             if pictures:
-                # Only a single known, pinned recording. Never decode the
-                # wrong timeline if the original needs timestamp repairs.
-                if fix or at >= start+duration:
+                # Only a pinned recording with an unambiguous time mapping.
+                # A first-frame hold is a constant offset for later frames.
+                # A rebuilt clock has no such mapping to the source.
+                if at >= start+duration or (fix and (fix.rebuilt or not 0 < fix.shift_ms <= 6000)):
                     return self.send_error_json(409, 'Preview unavailable.')
                 from . import live_recovery
-                return live_recovery.recorded(self, cam, fd, at-start, duration, float(query['rate'][0]))
+                return live_recovery.recorded(self, cam, fd, at-start, duration, float(query['rate'][0]),
+                                              lead_ms=fix.shift_ms if fix else 0)
             if flat:
                 remaining = start + duration - at
                 if remaining <= 0:

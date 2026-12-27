@@ -98,7 +98,7 @@ def _decode(command, needed, *, stdin=subprocess.DEVNULL, fd=None):
         sources = [proc.stdout, proc.stderr] if timed else [proc.stdout]
         buf, log, frames, stamps = bytearray(), bytearray(), deque(), deque()
         count = 0
-        idle = time.monotonic() + (1.2 if timed else 1)
+        idle = time.monotonic() + (1.2 if timed else 1.35)
         while sources and needed() and time.monotonic() < idle:
             for pipe in select.select(sources, [], [], .12)[0]:
                 piece = os.read(pipe.fileno(), 65536)
@@ -160,11 +160,26 @@ class _Decoder(threading.Thread):
 
     def run(self):
         try:
-            with closing(_pictures(self.cid, self.needed)) as frames:
-                for frame in frames:
-                    with self.changed:
-                        self.latest = (time.monotonic(), frame)
-                        self.changed.notify_all()
+            started = time.monotonic()
+            for attempt in range(2):
+                if attempt:
+                    # A tap can be between pictures when a burst ends.
+                    # Retry only an empty, short read in this worker. Keep
+                    # the original lease, reader cap and absolute deadline.
+                    if self.latest or time.monotonic() - started > .45 or not self.needed():
+                        break
+                    time.sleep(.12)
+                if not self.needed():
+                    break
+                try:
+                    with closing(_pictures(self.cid, self.needed)) as frames:
+                        for frame in frames:
+                            with self.changed:
+                                self.latest = (time.monotonic(), frame)
+                                self.changed.notify_all()
+                except (TimeoutError, ConnectionResetError):
+                    # A missing tap header is also an empty first read.
+                    continue
         except (OSError, ValueError, subprocess.SubprocessError):
             pass  # An optional aid must not interrupt the primary stream.
         finally:
@@ -248,8 +263,8 @@ def serve(handler, cid, session, key):
             worker.readers.discard(key)
 
 
-def recorded(handler, cid, fd, offset, duration, rate):
-    """Advance temporary previews on the original recording clock only."""
+def recorded(handler, cid, fd, offset, duration, rate, *, lead_ms=0):
+    """Match previews to playback, including a verified first-frame hold."""
     session = handler.session()
     if not session:
         return handler.send_error_json(401, 'Sign in again.')
@@ -261,6 +276,10 @@ def recorded(handler, cid, fd, offset, duration, rate):
         # Decode from just before the stalled keyframe. Select original
         # frames, never duplicate missing pictures to simulate progress.
         seek = max(0, offset-round(350+350*rate))
+        # FFmpeg reads the untouched file and reports times relative to -ss.
+        # Translate the input seek only. The filter, duration, bounds and
+        # returned presentation times all stay on the player's timeline.
+        input_seek = seek + lead_ms
         end = min(duration, offset+round(4700*min(rate, 1)))
         delay = max(.100, rate*.113)
         edge = f'{(offset-seek)/1000:.3f}+max(0,time(0)-{time.time():.3f}-0.075)*{rate:.1f}'
@@ -268,7 +287,7 @@ def recorded(handler, cid, fd, offset, duration, rate):
                    f"(isnan(prev_selected_t)+gte(t-prev_selected_t,{delay:.3f}))',showinfo=checksum=0")
         cmd = [C.FFMPEG, '-nostdin', '-hide_banner', '-nostats', '-loglevel', 'info',
                '-filter_threads', '1', '-threads', '1', '-max_pixels', '9000000',
-               '-ss', f'{seek/1000:.3f}', '-t', f'{(end-seek)/1000:.3f}',
+               '-ss', f'{input_seek/1000:.3f}', '-t', f'{(end-seek)/1000:.3f}',
                '-protocol_whitelist', 'file', '-f', 'mov', '-i', C.media_fd(fd),
                *_output(filters)]
         _headers(handler)

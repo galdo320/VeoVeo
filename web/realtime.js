@@ -384,7 +384,7 @@ function recoverPicture(p,path,viewer,recording=null){
     if(age>=-40&&age<=165)show(bytes,at);
   }
   p.stopPicture=stop;
-  timer=setTimeout(stop,1200);
+  timer=setTimeout(stop,recording?1200:1650);
   document.addEventListener('visibilitychange',stop);
   if(recording)for(const event of ['pause','seeking','ratechange','ended'])p.video.addEventListener(event,stop);
   const request=recording?{headers:{'X-VeoVeo-Playback':'1'}}:{method:'POST',

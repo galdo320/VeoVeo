@@ -83,9 +83,10 @@ class PlaybackTests(unittest.TestCase):
             query = f'cam=east&start={self.start+start}&format=pictures&at={self.start+offset}&rate={rate}'
             return self.request(media=True, query=query,
                                 extra={'Sec-Fetch-Site':site,'X-VeoVeo-Playback':marker}, **opts)[0]
-        def serve(handler, cam, fd, offset, duration, rate):
+        def serve(handler, cam, fd, offset, duration, rate, *, lead_ms):
             self.assertEqual(os.fstat(fd).st_ino,path.stat().st_ino)
             self.assertEqual((cam,offset,duration,rate),('east',200,60000,1.5))
+            self.assertIn(lead_ms,(0,1617))
             handler.send_response(200)
         with patch.object(live_recovery, 'recorded', side_effect=serve) as send:
             self.assertEqual(request(auth=False),401)
@@ -100,6 +101,18 @@ class PlaybackTests(unittest.TestCase):
             send.assert_not_called()
             self.assertEqual(request(rate='1.5'),200)
             send.assert_called_once()
+            self.assertEqual(send.call_args.kwargs['lead_ms'],0)
+            send.reset_mock()
+            short = api.filmstrip.TimingFix(60000,(),1617,verified_lead=True)
+            with patch.object(api,'_timing',return_value=short) as clock:
+                for fix in [short._replace(rebuilt=True),short._replace(shift_ms=0),
+                            short._replace(shift_ms=6001)]:
+                    clock.return_value = fix
+                    self.assertEqual(request(rate='1.5'),409)
+                send.assert_not_called()
+                clock.return_value = short
+                self.assertEqual(request(rate='1.5'),200)
+                self.assertEqual(send.call_args.kwargs['lead_ms'],1617)
             path.write_bytes(b'replaced')
             self.assertEqual(request(),503)
             send.assert_called_once()

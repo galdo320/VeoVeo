@@ -31,6 +31,7 @@ class TimingFix(NamedTuple):
     patches: tuple[tuple[int, bytes], ...]
     shift_ms: int
     rebuilt: bool = False
+    verified_lead: bool = False
 
 
 def _metadata(fd):
@@ -249,6 +250,7 @@ def timing_fix(fd, indexed_ms):
     """
     try:
         tracks = {}
+        audio_packets = 0
         times = {}
         stamps = []
         frames = []
@@ -285,6 +287,8 @@ def timing_fix(fd, indexed_ms):
                     seen.add(track)
                     payload += chunk
                     tracks[track] += sum(samples)
+                    if track == audio:
+                        audio_packets += len(samples)
                     if not frames or collapsed:
                         flags, = struct.unpack_from('>I', _box(traf, b'trun')[1])
                         runs.append((pos, track, base, samples, default, tfdt, trun, 8 if flags & 0x200 else 4))
@@ -292,7 +296,7 @@ def timing_fix(fd, indexed_ms):
                         continue
                     if not frames:
                         collapsed = samples.count(1)*2 >= len(samples)
-                        if not collapsed and (trun is None or samples[0] < scale):
+                        if not collapsed and (trun is None or samples[0]*4 < scale):
                             return None
                         first = default, trun
                     else:
@@ -307,13 +311,31 @@ def timing_fix(fd, indexed_ms):
             return None
         nominal = median_low(frames[1:])
         excess = frames[0] - nominal
-        if (excess < scale or not 2*nominal <= scale <= 120*nominal
-                or any(abs(n-nominal) > nominal//2 for n in frames[1:])):
+        if excess*4 < scale or not 2*nominal <= scale <= 120*nominal:
             return None
         raw_ms = round(tracks[video]*1000 / scale)
         corrected = round((tracks[video]-excess)*1000 / scale)
         if min(abs(indexed_ms-raw_ms), abs(indexed_ms-corrected)) > 1000:
             return None
+        verify_lead = excess < scale or any(abs(n-nominal) > nominal//2 for n in frames[1:])
+        if verify_lead:
+            # A short lead is ambiguous without independent evidence. Verify
+            # both the AAC packet count and its own clock before removing
+            # only the extra time in the first sample. Preserve missing
+            # frames later in the minute, including a lost frame at an IDR.
+            if (not audio or audio_packets < 120 or len(frames) < 120 or scale < 1000
+                    or abs(corrected-C.SEGMENT_SECONDS*1000) > 2500
+                    or excess > 6*scale or not _aac_clock(movie, audio_scale)):
+                return None
+            count_ms = round(audio_packets*1024*1000 / audio_scale)
+            timed_ms = round(tracks[audio]*1000 / audio_scale)
+            if (abs(corrected-count_ms) > 400 or abs(count_ms-timed_ms) > 180
+                    or abs(raw_ms-count_ms)-abs(corrected-count_ms) < 200
+                    or abs(raw_ms-timed_ms)-abs(corrected-timed_ms) < 200):
+                return None
+            irregular = [n for n in frames[1:] if abs(n-nominal) > 1]
+            if len(irregular) > 2 or any(abs(n-2*nominal)>1 for n in irregular):
+                return None
         if audio:
             audio_ms = round(tracks[audio]*1000 / audio_scale)
             if abs(corrected-audio_ms) > 1000 or abs(corrected-audio_ms) >= abs(raw_ms-audio_ms):
@@ -322,7 +344,7 @@ def timing_fix(fd, indexed_ms):
             return None
         patches = [(offset, struct.pack('>I', nominal)) for offset in first]
         patches.extend((offset, struct.pack('>Q', stamp-excess)) for offset, stamp in stamps)
-        return TimingFix(corrected, tuple(sorted(patches)), raw_ms-corrected)
+        return TimingFix(corrected, tuple(sorted(patches)), raw_ms-corrected, verified_lead=verify_lead)
     except (OSError, ValueError, IndexError, KeyError, struct.error, TypeError):
         return None
 

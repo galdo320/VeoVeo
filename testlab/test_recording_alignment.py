@@ -62,6 +62,25 @@ class Alignment(unittest.TestCase):
         self.idle()
         self.assertEqual(self.rows(),before)
 
+    def test_verified_first_sample_needs_two_matching_closes_and_is_idempotent(self):
+        from nvr import filmstrip
+        self.add(0,-1000)
+        keep = self.add(1,-1900,duration=60800)
+        self.add(0,-1000,'west')
+        self.add(1,-1900,'west',duration=60800,writer='b')
+        self.add(1,-1900,'north',duration=60800)
+        original = keep.read_bytes()
+        fix = filmstrip.TimingFix(60000,(),800,verified_lead=True)
+        with patch.object(filmstrip, 'timing_fix',return_value=fix):
+            self.idle()
+            self.idle()
+            self.assertEqual(self.rows(),[(0,60000),(58950,60000)])
+            self.assertEqual(self.rows('west'),[(0,60000),(60000,60800)])
+            self.assertEqual(self.rows('north'),[(60000,60800)])
+            self.assertFalse(record_check.needs_arrival_clock('east'))
+        self.assertEqual(keep.read_bytes(),original)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM recording_clock').fetchone()[0],1)
+
     def test_recent_index_playback_identity_original_holds_and_ranges(self):
         self.add(0,-2840)
         path = self.add(1,-3020)

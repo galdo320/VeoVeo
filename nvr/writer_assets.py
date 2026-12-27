@@ -17,7 +17,7 @@ import threading
 
 from . import common as C
 
-VERSION = '0.9.15'
+VERSION = '0.9.16'
 ROOT = 'https://github.com/galdo320/VeoVeo/releases/download/v' + VERSION + '/'
 BUNDLED = Path('/usr/local/share/veoveo')
 # gzip size and SHA-256, executable size and SHA-256

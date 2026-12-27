@@ -1,5 +1,14 @@
 # VeoVeo preview validation
 
+## 0.9.16 Recovery and the first frame
+
+1. Compare the same damaged stream in both releases. Include an empty first read, a slow decoder and two damaged keyframes in a row. Check the video, sound, temporary pictures and the return to normal playback separately. Confirm that no retry survives a closed viewer or an expired session.
+2. Test a short hold at the beginning of a recording with independent audio. Check for false corrections when both tracks agree. Compare every packet before and after a virtual correction. A dropped frame later in the recording must remain visible in the timing.
+3. Check the same clip in a four-camera grid, including a segment boundary. Verify recent index corrections against two file closes from the same writer. Repeat the scan and confirm the original files and their identities are unchanged.
+4. Split a live stream across short reads. Delay closing the file when sound runs behind. Compare the timeline with six or more unique matching pictures spread across the same recording. Repeat with a different writer, repeated pictures, mismatched times and a missing live stream. These cases must fall back to the ordinary timing checks. The matching data must stay in memory.
+5. Repeat with a group of pictures too large for the live join buffer. Check a damaged keyframe later in a file with a verified opening hold. Compare the recovered pictures against numbered source frames at all supported playback speeds. Reject ambiguous repairs, a changed file, and requests at or beyond the corrected end.
+6. Test the signed upgrade from 0.9.15 and automatic rollback. Repeat the checks below with four full-resolution sources and local descriptions enabled.
+
 ## 0.9.15 Live continuity and recording time
 
 1. Run four 2688 × 1520 cameras with distinct audio and visible clocks. Measure source to display, receive to display, and longest interval between visible frames separately. Inspect missing video and decoder errors even when the player remains connected. Run local descriptions during the test.

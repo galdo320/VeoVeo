@@ -84,3 +84,33 @@ test('only a visible moving player can request an assist, with no cross-origin r
   assert.equal(created[0].removed,true);
   assert.deepEqual(revoked,['blob:test']);
 });
+
+test('only a live recovery gets extra startup time and a seek cancels recording recovery',()=>{
+  const events=new Map(),requests=[],timers=new Map();
+  const video={paused:false,isConnected:true,requestVideoFrameCallback(){},
+    getBoundingClientRect:()=>({width:90,height:90,bottom:90,right:90,left:0,top:0}),
+    addEventListener:(k,f)=>events.set(k,f),removeEventListener:k=>events.delete(k)};
+  const ctx=vm.createContext({innerHeight:600,innerWidth:800,AbortController,
+    document:{hidden:false,addEventListener(){},removeEventListener(){}},
+    setTimeout(f,t){timers.set(t,f);return t;},clearTimeout:t=>timers.delete(t),
+    fetch(url,request){
+      requests.push(request);
+      return new Promise(resolve=>request.signal.addEventListener('abort',()=>resolve({ok:false})));
+    }});
+  vm.runInContext(script,ctx);
+  const p={video,frameAt:100};
+  ctx.recoverPicture(p,'cameras/gate/webrtc','viewer');
+  ctx.recoverPicture(p,'cameras/gate/webrtc','viewer');
+  assert.deepEqual([...timers.keys()],[1650]);
+  assert.equal(requests.length,1);
+  timers.get(1650)();
+  assert.ok(requests[0].signal.aborted);
+  ctx.recoverPicture(p,'recordings/12',null,{speed:1,clock:()=>0});
+  assert.deepEqual([...timers.keys()],[1200]);
+  assert.equal(requests[1].headers['X-VeoVeo-Playback'],'1');
+  events.get('seeking')();
+  assert.ok(requests[1].signal.aborted);
+  assert.equal(timers.size,0);
+  assert.equal(events.size,0);
+  assert.equal(p.stopPicture,null);
+});

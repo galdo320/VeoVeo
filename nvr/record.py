@@ -28,6 +28,7 @@ CLOSED = re.compile(NAME + r'\.mp4')
 PART = re.compile(NAME + r'\.part')
 _closed = queue.Queue(maxsize=256)
 _writers = set()
+_arrivals = {}
 _writers_lock = threading.Lock()
 # The segmenter and its child MP4 muxer each buffer packets while waiting
 # for the other track. Bound both waits well below the recorder watchdog.
@@ -461,6 +462,8 @@ class Recorder(threading.Thread):
                 with _writers_lock:
                     if self.prefix:
                         _writers.add(self.prefix)
+                        if tap:
+                            _arrivals[self.cam_id,self.prefix.split('-')[1]] = tap.arrivals
                 self.stats.update(started_ms=C.now_ms(), pending_bytes=0, fps=0, bitrate_bps=0)
                 self.publish('blocked' if blocked else 'starting',
                              'Recording folder unavailable' if blocked else '')
@@ -505,6 +508,8 @@ class Recorder(threading.Thread):
                     self.proc.stderr.close()
                 with _writers_lock:
                     _writers.discard(self.prefix)
+                    if self.prefix:
+                        _arrivals.pop((self.cam_id,self.prefix.split('-')[1]),None)
                 try:
                     clear_playlist(self.cam_id, 'picture', create=False)
                 except OSError:
@@ -893,15 +898,25 @@ def _restore_index(row, *, drift=False):
             or not CLOSED.fullmatch(os.path.basename(row['path']))):
         return False
     with filmstrip._open(row) as (fd, info):
-        if drift:
-            duration = row['dur_ms']
-            start = _drift_start(row['cam'], row['path'], row['start_ms'], duration, info.st_mtime_ns)
-        else:
-            fix = filmstrip.timing_fix(fd, row['dur_ms'])
-            if not fix or not fix.rebuilt:
-                return False
+        duration = row['dur_ms']
+        recent = row['start_ms'] >= C.now_ms() - 86400000
+        # A recent nonstandard duration can be the extra time carried by
+        # the first sample. Never rebase this case on an mtime alone.
+        inspect = not drift or (recent and abs(duration-C.SEGMENT_SECONDS*1000) >= 250)
+        fix = filmstrip.timing_fix(fd, duration) if inspect else None
+        if fix and fix.rebuilt:
             duration = fix.duration_ms
             start = _clock_start(row['start_ms'], row['dur_ms'], duration, info.st_mtime_ns)
+        elif (fix and fix.verified_lead and recent
+              and abs(duration-fix.duration_ms-fix.shift_ms) <= 50):
+            duration = fix.duration_ms
+            start = _drift_start(row['cam'], row['path'], row['start_ms'], duration, info.st_mtime_ns)
+            if start is None:
+                return False
+        elif drift:
+            start = _drift_start(row['cam'], row['path'], row['start_ms'], duration, info.st_mtime_ns)
+        else:
+            return False
         if start is None:
             return False
         db = C.db()
@@ -1128,7 +1143,14 @@ class Indexer(threading.Thread):
             if raw is not None:
                 start = _clock_start(original, raw, dur, st.st_mtime_ns) or original
             else:
-                start = _drift_start(cam['id'], path, original, dur, st.st_mtime_ns) or original
+                from . import frame_time
+                match = CLOSED.fullmatch(path.name)
+                with _writers_lock:
+                    stamps = _arrivals.get((cam['id'],match[2])) if match else None
+                # Match only the same camera and writer. Never hold a writer
+                # lock across file I/O or delay indexing for a missing sample.
+                anchor = frame_time.matched_start(path,st,list(stamps),original,dur) if stamps else None
+                start = anchor or _drift_start(cam['id'], path, original, dur, st.st_mtime_ns) or original
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 current = path.stat(follow_symlinks=False)

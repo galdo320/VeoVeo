@@ -3,6 +3,7 @@
 The optional FFmpeg output has its own lossy FIFO. A dedicated thread drains
 its pipe even when there is no client. No browser can open the private socket.
 """
+from collections import deque
 import os
 import selectors
 import socket
@@ -11,7 +12,7 @@ import struct
 import threading
 import time
 
-from . import common as C
+from . import common as C, frame_time
 
 
 def tap_path(cid):
@@ -132,6 +133,8 @@ class LiveTap:
         self.recovery = self.recovery_id = self.recovery_reader = None
         self.damaged = self.previous = b''
         self.previous_start = 0
+        self.arrivals = deque(maxlen=128)
+        self.stamp_prefix = None
 
     def open_recovery(self, cid):
         # Optional, separate local reader. A regular publisher must never
@@ -251,7 +254,7 @@ class LiveTap:
             buf.extend(data)
         else:
             buf = bytearray(data)
-            deadline = time.monotonic() + (.85 if client is self.recovery_reader else .4)
+            deadline = time.monotonic() + (1.2 if client is self.recovery_reader else .4)
         try:
             del buf[:client.send(buf)]
         except BlockingIOError:
@@ -262,6 +265,33 @@ class LiveTap:
         if bool(buf) != bool(pending):
             self.poll.modify(client, selectors.EVENT_READ | (selectors.EVENT_WRITE if buf else 0))
         self.clients[client] = (buf, deadline) if buf else ()
+
+    def remember_picture(self, start, data, now, unsafe):
+        # The join buffer is discarded for a high-bitrate or long group.
+        # Match the first slice independently. Even split reads only need
+        # a bounded prefix, discarded as soon as the digest is available.
+        if unsafe:
+            self.stamp_prefix = None
+            return
+        limit = frame_time.PREFIX_BYTES
+        if start:
+            when, wall = now, C.now_ms()
+            head = start[:limit]
+        elif self.stamp_prefix:
+            when, wall, head = self.stamp_prefix
+            if now - when > MAX_GOP_IDLE:
+                self.stamp_prefix = None
+                return
+            head += data[:limit-len(head)]
+        else:
+            return
+        if len(head) < limit:
+            self.stamp_prefix = (when, wall, head)
+            return
+        self.stamp_prefix = None
+        key = frame_time.picture_id(head)
+        if key:
+            self.arrivals.append((key, wall))
 
     def forward(self, chunk):
         data = self.tail + chunk
@@ -277,6 +307,8 @@ class LiveTap:
         # an oversized GOP in full. Existing readers always get live data.
         now = time.monotonic()
         unsafe = now < self.unsafe_until
+        if start or self.stamp_prefix:
+            self.remember_picture(start, data, now, unsafe)
         if start:
             self.previous, self.previous_start = self.gop or self.damaged, self.gop_start
             self.gop_start = self.gop_end = now

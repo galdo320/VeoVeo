@@ -106,6 +106,46 @@ class Recovery(unittest.TestCase):
         self.handler = Mock(wfile=io.BytesIO())
         self.handler.session.return_value = self.session
 
+    def test_only_a_brief_empty_start_is_retried_with_the_same_lease(self):
+        for mode, expected, received in (
+                ('empty',2,False), ('later',2,True), ('first',1,True),
+                ('timeout',2,True), ('reset',2,False), ('midread',1,True),
+                ('disconnected',1,False), ('expired',1,False), ('slow',1,False)):
+            with self.subTest(mode=mode):
+                now = [100.]
+                def wait(dt):
+                    if mode == 'disconnected':
+                        worker.readers.clear()
+                    now[0] += dt
+                def read(cid, needed):
+                    self.assertTrue(needed())
+                    self.assertEqual(cid, 'gate')
+                    if mode == 'timeout' and pictures.call_count == 1:
+                        now[0] += .25
+                        raise TimeoutError
+                    if mode == 'reset':
+                        raise ConnectionResetError
+                    if mode == 'midread':
+                        yield b'jpeg'
+                        raise ConnectionResetError
+                    if mode == 'first' or (mode in ('later','timeout') and pictures.call_count == 2):
+                        yield b'jpeg'
+                    elif mode == 'slow':
+                        now[0] += .55
+                with patch.object(bridge,'time', SimpleNamespace(
+                        monotonic=lambda:now[0], sleep=wait)), patch.object(
+                        bridge,'_pictures',side_effect=read) as pictures:
+                    worker = bridge._Decoder('gate')
+                    worker.readers.add('x')
+                    if mode == 'expired':
+                        worker.until = now[0] + .10
+                    expiry = worker.until
+                    worker.run()
+                    self.assertEqual(pictures.call_count, expected)
+                    self.assertEqual(worker.until, expiry)
+                    self.assertTrue(worker.done)
+                    self.assertEqual(worker.latest is not None, received)
+
     def test_requires_current_owner_camera_and_published_tap_lease(self):
         check = lambda: bridge._owns('gate',self.session,'key')
         self.assertTrue(check())
@@ -180,6 +220,17 @@ os.write(2,b'[Parsed_showinfo_1 @ 0xf00] n: 1 pts: 145 pts_time:0.145 test\n')
         with open(os.devnull,'rb') as media:
             self.assertEqual(list(bridge._decode(command,lambda:True,fd=media.fileno())),
                              [(25,b'\xff\xd8one\xff\xd9'),(145,b'\xff\xd8two\xff\xd9')])
+
+    def test_archive_first_frame_shift_only_affects_the_source_seek(self):
+        with open(os.devnull,'rb') as media:
+            def images(cmd, needed, **kwargs):
+                self.assertEqual(cmd[cmd.index('-ss')+1],'3.917')
+                self.assertEqual(cmd[cmd.index('-t')+1],'2.700')
+                yield 700,b'ok'
+                yield 2700,b'outside'
+            with patch.object(bridge,'_decode',images):
+                bridge.recorded(self.handler,'gate',media.fileno(),3000,5000,1,lead_ms=1617)
+                self.assertEqual(self.handler.wfile.getvalue(),struct.pack('!II',2,3000)+b'ok')
 
     def test_archive_uses_pinned_fd_and_stops_at_revocation_or_end(self):
         with open(os.devnull,'rb') as media:
