@@ -248,26 +248,41 @@ class LiveTap:
 
     def send(self, client, data=b''):
         pending = self.clients[client]
+        recovery = client is self.recovery_reader
+        late = False
         if pending:
-            buf, deadline = pending
-            limit = MAX_PENDING * (2 if client is self.recovery_reader else 1)
-            if len(buf) + len(data) > limit or time.monotonic() > deadline:
+            buf, deadline, draining = pending
+            limit = MAX_PENDING * (2 if recovery else 1)
+            # The poller can wake late with a writable publisher. Only a
+            # successful nonblocking write earns a short drain window.
+            # Bound it relative to the original deadline, once per queue.
+            age = time.monotonic() - deadline
+            late = age > 0
+            if len(buf) + len(data) > limit or (late and (recovery or draining or age > .25)):
                 self.drop(client)
                 return
             buf.extend(data)
         else:
             buf = bytearray(data)
-            deadline = time.monotonic() + (1.2 if client is self.recovery_reader else .4)
+            draining = False
+            deadline = time.monotonic() + (1.2 if recovery else .4)
         try:
-            del buf[:client.send(buf)]
+            sent = client.send(buf)
         except BlockingIOError:
-            pass
+            sent = 0
         except OSError:
             self.drop(client)
             return
+        if late and not sent:
+            self.drop(client)
+            return
+        if pending and not recovery and not draining and sent:
+            draining = True
+            deadline += .25
+        del buf[:sent]
         if bool(buf) != bool(pending):
             self.poll.modify(client, selectors.EVENT_READ | (selectors.EVENT_WRITE if buf else 0))
-        self.clients[client] = (buf, deadline) if buf else ()
+        self.clients[client] = (buf, deadline, draining) if buf else ()
 
     def remember_picture(self, start, data, now, unsafe):
         # The join buffer is discarded for a high-bitrate or long group.

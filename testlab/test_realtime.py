@@ -103,6 +103,30 @@ class RealtimeTests(unittest.TestCase):
                 self.assertEqual(rt._pool['lab'].origin,'tap')
                 self.assertEqual(self.post(self.path,dict(viewer=a['viewer'],action='renew'))[0],200)
 
+    def test_retire_failed_tap_before_the_first_picture_request(self):
+        row = self.db.execute("SELECT * FROM cameras WHERE id='lab'").fetchone()
+        for origin in ('tap', 'recorder'):
+            with self.subTest(origin=origin):
+                args = {'tap_only': ['-i', 'unix:feed']} if origin == 'tap' else {'preview': ['-i', 'preview']}
+                source = rt.Source(row, 'lab', **args)
+                rt._pool['lab'] = source
+                source.viewers['test'] = (self.browser, rt.time.monotonic() + rt.LEASE, '/viewer')
+                source.established = True
+                self.spawn.return_value.poll.side_effect = [None, 1]
+                # Drive the worker on this thread with a deterministic clock.
+                # The next poll sees the exit, without waiting for a new offer.
+                with patch.object(source.done, 'wait', return_value=False) as tick, \
+                        patch.object(C, 'close_db'), patch.object(rt, 'end_process'):
+                    source.run()
+                tick.assert_called_once()
+                if origin == 'tap':
+                    self.assertLess(tick.call_args.args[0], .225)
+                else:
+                    self.assertEqual(tick.call_args.args[0], .5)
+                self.assertTrue(source.done.is_set())
+                self.assertNotIn('lab', rt._pool)
+                self.assertFalse(rt._renew('lab', 'test', self.browser, False))
+
     def test_only_live_arrival_clock_tap_corrects_av_jitter(self):
         row = self.db.execute('SELECT * FROM cameras').fetchone()
         with patch.object(rt, '_tap_input', return_value=['-i','unix:/local/feed.sock']):

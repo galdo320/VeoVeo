@@ -7,6 +7,8 @@
 3. Run python3 -m unittest -v testlab.test_recorder_recovery testlab.test_live_recovery. In a separate integration run, let a high-rate source stabilize and then leave its TCP connection open without sending data. Compare the first new input, first verified file and actual recording gap against the previous release. Keep the other three cameras recording. Repeat with a clean disconnect. Watch for unnecessary retries on a low-rate source or a blocked output.
 4. While local descriptions are running, verify that an interrupted job can resume, all four recordings retain audio, and one offline camera cannot stall the others. Check the recorder with the optional helper unavailable as well.
 5. After updating, inspect the running version, saved clips and per-connection counters. Compare connection time with any change in counters. A new connection starts a new sample. Keep private footage and connection details out of release reports.
+6. In a disposable four-stream lab, withhold two consecutive renewal responses per tile while incoming video continues. Check that the moving tracks stay attached. End the local publishers separately while leaving the recorder running, including when the playlist is unavailable. Time the last and first presented pictures, the return of audio and the return of the primary video. Confirm that an expired or revoked viewer loses access.
+7. Simulate a late wakeup with a writable reader and repeat with a blocked one. Verify packet order and the time and size limits on each queue. Check the independent recording files in a separate end-to-end run. Keep any host stalls or missing input visible in the test results.
 
 ## 0.9.17 Late pictures during live recovery
 

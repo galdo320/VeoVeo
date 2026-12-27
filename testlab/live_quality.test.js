@@ -627,6 +627,47 @@ test('a retired publisher gets one immediate shared rejoin before the recorder f
   }
 });
 
+test('a retired tap can rejoin between writer reports without a direct camera offer',async()=>{
+  const view=liveTile(false);
+  Object.assign(view.player.c,{live:{},recording:false,worker_state:'starting'});
+  view.frame(1);
+  view.player.publisherEnded=true;
+  view.offers[0].fail('Ended');
+  await flushRetry(view);
+  assert.equal(view.offers.length,2);
+  assert.equal(view.player.ice.source,'tap');
+  assert.equal(view.player.tapOnly,true);
+  assert.equal(view.player.video.muted,false);
+});
+
+test('no playlist yet respects the RTC cooldown without waiting for a nonexistent HLS player',async()=>{
+  const view=liveTile(false);
+  Object.assign(view.player.c,{live:{},recording:false,worker_state:'starting'});
+  view.ctx.api=async()=>({main:false});
+  view.frame(1);
+  view.offers[0].fail('Peer unavailable');
+  const waiting=view.player;
+  const step=async ms=>{
+    view.advance(ms);
+    await new Promise(resolve=>setImmediate(resolve));
+    view.advance();
+  };
+  await step(0);
+  await step(500);
+  await step(500);
+  assert.equal(view.offers.length,1);
+  assert.equal(waiting.engine,undefined);
+  view.ctx.document.hidden=true;
+  await step(500);
+  assert.equal(view.offers.length,1);
+  view.ctx.document.hidden=false;
+  await step(500);
+  assert.equal(view.offers.length,2);
+  assert.equal(waiting.dead,true);
+  assert.equal(view.player.delivery,'rtc');
+  assert.equal(view.player.video.muted,false);
+});
+
 test('the relay retries only the shared feed without dropping working audio or resetting the global backoff',()=>{
   const view=liveTile(false);
   const p=view.player;

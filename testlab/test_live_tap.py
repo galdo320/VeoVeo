@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from nvr import common as C, live_tap as tap, record
 
@@ -159,6 +159,79 @@ class TapTests(unittest.TestCase):
         client = self.connect()
         self.wait_for(lambda: len(feed.clients) == 1)
         self.assertIsNone(next(iter(feed.clients.values())))
+
+    def test_writable_publisher_can_drain_after_a_late_wakeup_in_byte_order(self):
+        feed = tap.LiveTap()
+        feed.poll = Mock()
+        listener = Mock()
+        sent = bytearray()
+
+        def write(buf):
+            part = buf[:3]
+            sent.extend(part)
+            return len(part)
+
+        listener.send.side_effect = write
+        feed.clients[listener] = (bytearray(b'abcd'), 10, False)
+        with patch.object(tap.time, 'monotonic', side_effect=[10.032, 10.05]):
+            feed.send(listener, b'ef')
+            self.assertEqual(feed.clients[listener], (bytearray(b'def'), 10.25, True))
+            feed.send(listener)
+        self.assertEqual(sent, b'abcdef')
+        self.assertEqual(feed.clients[listener], ())
+        listener.close.assert_not_called()
+
+    def test_a_partial_drain_survives_backpressure_but_cannot_renew_the_deadline(self):
+        feed = tap.LiveTap()
+        feed.poll = Mock()
+        listener = Mock()
+        feed.clients[listener] = (bytearray(b'abcd'), 10, False)
+        listener.send.side_effect = [1, BlockingIOError(), 1]
+        with patch.object(tap.time, 'monotonic', side_effect=[10.032, 10.033, 10.249, 10.251]):
+            feed.send(listener)
+            feed.send(listener, b'ef')
+            feed.send(listener)
+            self.assertEqual(feed.clients[listener], (bytearray(b'cdef'), 10.25, True))
+            feed.send(listener)
+        self.assertFalse(feed.clients)
+        self.assertEqual(listener.send.call_count, 3)
+        listener.close.assert_called_once()
+
+    def test_a_reader_making_progress_can_finish_an_interrupted_join(self):
+        feed = tap.LiveTap()
+        feed.poll = Mock()
+        listener = Mock()
+        feed.clients[listener] = ()
+        listener.send.side_effect = [1, 1, BlockingIOError(), 3]
+        with patch.object(tap.time, 'monotonic', side_effect=[10, 10.39, 10.427, 10.55]):
+            feed.send(listener, b'abcd')
+            feed.send(listener)
+            feed.send(listener, b'e')
+            self.assertEqual(feed.clients[listener], (bytearray(b'cde'), 10.65, True))
+            feed.send(listener)
+        self.assertEqual(feed.clients[listener], ())
+        listener.close.assert_not_called()
+
+    def test_late_wakeup_rejects_an_overfull_queue_or_an_unresponsive_reader(self):
+        for late, result, size, recovery, calls in (
+                (.032, BlockingIOError(), 10, False, 1),
+                (.032, 0, 10, False, 1),
+                (.251, 1, 10, False, 0),
+                (.032, 1, tap.MAX_PENDING, False, 0),
+                (.032, 1, 10, True, 0)):
+            with self.subTest(late=late, size=size, recovery=recovery, result=result):
+                feed = tap.LiveTap()
+                feed.poll = Mock()
+                listener = Mock()
+                listener.send.side_effect = [result]
+                feed.clients[listener] = (bytearray(size), 10, False)
+                if recovery:
+                    feed.recovery_reader = listener
+                with patch.object(tap.time, 'monotonic', return_value=10 + late):
+                    feed.send(listener, b'x')
+                self.assertEqual(listener.send.call_count, calls)
+                self.assertFalse(feed.clients)
+                listener.close.assert_called_once()
 
     def test_slow_reader_is_evicted_and_replacement_gets_new_data(self):
         feed = self.launch()

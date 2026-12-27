@@ -482,10 +482,11 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       rtcFailures.set(c.id,failure);
       for(const map of [rtcFailures,liveFailures])
         if(map.size>128)map.delete(map.keys().next().value);
-      if(p.ready&&p.publisherEnded&&p.ice?.source==='tap'&&p.c.recording&&
+      if(p.ready&&p.publisherEnded&&p.ice?.source==='tap'&&p.c.enabled!==false&&
          performance.now()>=(recovery.sharedRetryAt||0)){
         // The old publisher is gone. A single tap-only offer can join its
         // successor without a second camera connection or a playlist delay.
+        // The writer can be between health reports when the publisher ends.
         recovery.sharedOnce=true;
         recovery.sharedRetryAt=performance.now()+25000;
         delete recovery.recorderOnce;
@@ -963,6 +964,11 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
         if(!active())return;
         Object.assign(p.c.live,fresh);
         if(fresh[quality]||pictureMode(p.c,quality))return startLive();
+        // With no live playlist there is nothing to play or probe in parallel.
+        // Honor the RTC backoff, but don't also wait for a first HLS frame
+        // from a player that was never started.
+        if(recovery.afterRTC&&!document.hidden&&!tile.dataset.wallHls&&wantsRTC(p))
+          return replaceFeed(p,quality,recovery);
         p.checkReady=setTimeout(check,500);
       }catch{if(active())fallback();}
     };

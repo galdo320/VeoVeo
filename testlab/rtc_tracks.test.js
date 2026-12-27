@@ -84,6 +84,7 @@ async function connect(t, {tracks = ['video', 'audio'], audio = true, failStats 
     api: async () => {
       result.renewals++;
       if (result.ended) throw Object.assign(Error('Lease ended'),{code:'ended'});
+      if (result.noNetwork) throw TypeError('Network error');
       if (result.rejectRenewal) throw Error('Lease unavailable');
       return {ok: true};
     },
@@ -207,6 +208,54 @@ test('a transient lease failure retries without replacing either track',async t=
   assert.equal(s.p.video.srcObject,stream);
   assert.equal(s.plays,1);
   assert.deepEqual(s.failures,[]);
+});
+
+test('two failed HTTP renewals do not tear down moving video and audio',async t=>{
+  const s=await connect(t);
+  const stream=s.p.video.srcObject;
+  s.noNetwork=true;
+  await s.advance(7000);
+  s.p.frameAt=7500;
+  await s.advance(750);
+  assert.equal(s.renewals,2);
+  assert.deepEqual(s.failures,[]);
+  s.noNetwork=false;
+  await s.advance(1500);
+  assert.equal(s.renewals,3);
+  assert.equal(s.p.video.srcObject,stream);
+  assert.equal(s.plays,1);
+  assert.deepEqual(s.failures,[]);
+});
+
+test('a network retry needs fresh video and cannot extend an expired lease',async t=>{
+  const stalled=await connect(t);
+  stalled.noNetwork=true;
+  stalled.p.frameAt=6999;
+  await stalled.advance(7750);
+  assert.deepEqual(stalled.failures,['WebRTC session ended']);
+  const moving=await connect(t);
+  moving.noNetwork=true;
+  for(let j=0;j<101;j++){
+    moving.p.frameAt=j*250;
+    await moving.advance(250);
+  }
+  assert.equal(moving.p.leaseExpired(),true);
+  await moving.advance(1500);
+  assert.deepEqual(moving.failures,['WebRTC session ended']);
+  assert.ok(moving.renewals<=20);
+});
+
+test('an explicit end wins immediately, including during a transport retry',async t=>{
+  const s=await connect(t);
+  s.noNetwork=true;
+  await s.advance(7000);
+  s.p.frameAt=7100;
+  s.ended=true;
+  await s.advance(750);
+  assert.equal(s.p.publisherEnded,true);
+  assert.deepEqual(s.failures,['WebRTC session ended']);
+  await s.advance(10000);
+  assert.equal(s.renewals,2);
 });
 
 test('no video after signaling gives a reason and releases the player', async t => {

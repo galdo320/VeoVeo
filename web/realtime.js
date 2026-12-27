@@ -350,7 +350,7 @@ function recoverPicture(p,path,viewer,recording=null){
   // damaged keyframe. Bound the grace period by time, independent of fps.
   // Never leave the overlay up or extend the original start-up deadline.
   if(!recording)p.primaryDuringRecovery=stamp=>{
-    if(showing||stamp-initial>650||stamp<=last||p.frameAt!==last||
+    if(initial==null||showing||stamp-initial>650||stamp<=last||p.frameAt!==last||
        p.dead||document.hidden||p.video.paused||!p.video.isConnected||
        p.video.parentNode!==p.media||p.video===document.pictureInPictureElement||!visible())return stop();
     clear(pending);
@@ -366,8 +366,13 @@ function recoverPicture(p,path,viewer,recording=null){
     img.className='recoveredPicture';
     img.onload=()=>{
       if(abort.signal.aborted||pending!==img)return;
+      // Only a replacement tap can be waiting for its first video dimensions.
+      // Validate that picture against the same main stream's advertised size.
+      const rejoining=initial==null&&!recording&&p.tapOnly&&p.recovery?.lostAt!=null;
+      const width=p.video.videoWidth||(rejoining&&p.c.width);
+      const height=p.video.videoHeight||(rejoining&&p.c.height);
       if(p.frameAt!==last||p.dead||p.video.paused||!p.video.isConnected||p.video.parentNode!==p.media||
-         img.naturalWidth!==p.video.videoWidth||img.naturalHeight!==p.video.videoHeight)return stop();
+         img.naturalWidth!==width||img.naturalHeight!==height)return stop();
       if(recording&&Math.abs(recording.clock()-at)>180*recording.speed){
         clear(pending);
         pending=null;
@@ -424,6 +429,10 @@ function recoverPicture(p,path,viewer,recording=null){
            p.video===document.pictureInPictureElement||!visible())return;
         r=await send();
       }
+      // Confirm an ended publisher on the lease endpoint. A missing helper
+      // alone must never close an otherwise valid viewer on an older server.
+      if(!recording&&r.status===404&&!abort.signal.aborted&&p.stopPicture===stop&&
+         p.frameAt===initial&&!p.dead&&!document.hidden)p.checkStall?.();
       if(r.ok&&r.body?.getReader&&r.headers.get('Content-Type')==='application/octet-stream')
         return readRecovery(r.body.getReader(),recording?timed:show,!!recording);
     }).catch(()=>{}).finally(stop);
@@ -574,6 +583,10 @@ function openPeer(p,play,fail){
       started=true;
       p.video.srcObject=stream;
       play();
+      // Only after a confirmed publisher exit, and only with the new lease.
+      // The first presentation cancels this assist. It never counts as live.
+      if(p.tapOnly&&p.recovery?.lostAt!=null&&p.frameAt==null&&
+         performance.now()-p.recovery.lostAt<3500)p.recoverPicture?.();
     }
   };
   pc.onconnectionstatechange=()=>{
@@ -631,7 +644,7 @@ function openPeer(p,play,fail){
       statsTimer=setTimeout(pollStats,p.measuringDelay?1300:2000);
     }
     statsTimer=setTimeout(pollStats,p.measuringDelay?600:3000);
-    const check=async(retry=false)=>{
+    const check=async(failedAt=null)=>{
       if(closed||checking||document.hidden)return;
       clearTimeout(renewRetry);
       checking=true;
@@ -640,9 +653,14 @@ function openPeer(p,play,fail){
         renewedAt=Date.now();
       }catch(err){
         if(closed)return;
-        // One missed HTTP response doesn't mean a live publisher is gone.
-        if(!retry&&err?.code!=='ended'&&!p.leaseExpired()){
-          renewRetry=setTimeout(()=>check(true),750);
+        // An explicit end always wins. After one missed retry, tolerate
+        // transport errors only while new pictures are still being shown.
+        // A failed request never extends the existing 25-second lease.
+        const transient=['TypeError','NetworkError','AbortError'].includes(err?.name);
+        const playing=transient&&p.ready&&p.frameAt>failedAt;
+        if(err?.code!=='ended'&&!p.leaseExpired()&&(failedAt===null||playing)){
+          const stamp=performance.now();
+          renewRetry=setTimeout(()=>check(stamp),failedAt===null?750:1500);
         }else{
           p.publisherEnded=err?.code==='ended';
           fail(t('WebRTC session ended','La sesión WebRTC terminó'));

@@ -213,7 +213,9 @@ class Source(threading.Thread):
             self.command = None
             while self._publishing():
                 self.ready.set()
-                if self.done.wait(.5):
+                # Retire a dead local tap before a viewer requests a
+                # recovery picture for it. Other sources keep their cadence.
+                if self.done.wait(.125 if self.origin == 'tap' else .5):
                     break
                 old = []
                 with _lock:
