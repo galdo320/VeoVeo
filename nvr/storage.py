@@ -249,6 +249,11 @@ def delete_segment(row, keep, version=None):
     def remove(current, keep):
         if version is not None and C.setting('retention_revision', '0') != version:
             return 0
+        # Recheck after the batch selection, under the same write lock as
+        # the hold and reader checks. Do not defer a perfectly good file
+        # or deduct its bytes from a quota when the *successor* is offline.
+        if not _latest_present(current['cam'], current['start_ms']):
+            return 0
         freed = _delete_segment(current, keep) if journaled else 0
         if not freed and current['path'] not in keep:
             # A stale or replaced file must neither be unlinked nor occupy a
@@ -288,9 +293,9 @@ def _finish_unlinks(root):
             except FileNotFoundError:
                 # Only the recorded intent, plus a present sibling on this
                 # mount, is evidence for repairing a missing index entry.
-                sibling = db.execute('SELECT path FROM segments WHERE cam=(SELECT cam FROM segments WHERE id=?) '
-                                     'AND path<>? ORDER BY start_ms DESC LIMIT 1', (segment, path)).fetchone()
-                if not sibling or not C.root_ok(sibling[0]) or not os.path.isfile(sibling[0]):
+                missing = db.execute('SELECT cam,start_ms FROM segments WHERE id=? AND path=?',
+                                     (segment, path)).fetchone()
+                if not missing or not _latest_present(*missing):
                     continue
                 db.execute('DELETE FROM segments WHERE id=? AND path=?', (segment, path))
             except OSError:
@@ -299,27 +304,49 @@ def _finish_unlinks(root):
 
 
 
-def _delete_segment(row, keep):
+def _matches_volume(row):
+    """Check a closed file on this volume, including identity where recorded."""
     path = row['path']
-    if path in keep:
-        return 0
+    if not path or not row['cam'] or (row['size'] or 0) <= 0 or (row['dur_ms'] or 0) <= 0:
+        return False
     root = C.recording_root()
     rel = os.path.relpath(path, root)
     if not C.SAFE_ID.fullmatch(row['cam']):
-        return 0
+        return False
     camera = re.escape(row['cam'])
     # Only recognized indexed segment names may be unlinked. Skip open parts,
     # aliases, linked files and files which changed since validation.
     pattern = camera + r'/\d{4}-\d{2}-\d{2}/\d{2}/(?:\d{4}|\d{13}-[a-f0-9]{16}-\d{8,})\.mp4'
     if (not C.root_ok(path) or os.path.realpath(path) != os.path.join(os.path.realpath(root), rel)
             or not re.fullmatch(pattern, rel)):
-        return 0
+        return False
     try:
         st = os.stat(path, follow_symlinks=False)
         identity = C.db().execute('SELECT inode,mtime_ns FROM recording_identity WHERE path=?', (path,)).fetchone()
         if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size != row['size']
                 or identity and tuple(identity) != (st.st_ino, st.st_mtime_ns)):
-            return 0
+            return False
+        return True
+    except OSError:
+        return False
+
+
+def _latest_present(camera, after=None):
+    # One indexed lookup, even for a camera with years of footage. A stale
+    # last row is not proof that an older, real recording can be erased.
+    latest = C.db().execute('SELECT * FROM segments WHERE cam=? ORDER BY start_ms DESC LIMIT 1',
+                            (camera,)).fetchone()
+    if not latest or (after is not None and latest['start_ms'] <= after):
+        return False
+    return _matches_volume(latest)
+
+
+def _delete_segment(row, keep):
+    path = row['path']
+    if path in keep or not _matches_volume(row):
+        return 0
+    rel = os.path.relpath(path, C.recording_root())
+    try:
         os.remove(path)
     except FileNotFoundError:
         # A disconnected filesystem is not evidence that the index is stale.
@@ -414,6 +441,14 @@ def run_once():
             return
         if not left or time.monotonic() - start >= 2:
             return
+        if excess is not None and not reserve:
+            # The newest row never enters the FIFO, so it never becomes a
+            # deferred row. Do not let its stale size expire other cameras.
+            for camera in stats['per_camera']:
+                if camera['segments'] and (cam is None or camera['id'] == cam):
+                    if time.monotonic() - start >= 2 or not _latest_present(camera['id']):
+                        blocked = True
+                        return
         batch = min(left, 16) if reserve or relative else left
         removed_before = result['removed']
         rows = protection.candidates(batch, cutoff, cam)

@@ -129,7 +129,7 @@
  }
 --- a/libavformat/rtpdec.h
 +++ b/libavformat/rtpdec.h
-@@ -145,7 +145,17 @@
+@@ -145,7 +145,21 @@
      struct RTPPacket *next;
  } RTPPacket;
  
@@ -138,12 +138,16 @@
 +    int enabled, video, ordered, fu_open, broken_valid, picture_open;
 +    uint32_t raw_ssrc, ordered_ssrc, fu_time, broken_time;
 +    uint16_t raw_seq, ordered_seq;
-+    int64_t report_at;
++    int64_t report_at, epoch_at;
++    uint32_t ordered_time;
 +    uint64_t packets, jumps, absent, restored, duplicate, late, broken;
 +} VeoReception;
 +
  struct RTPDemuxContext {
 +    VeoReception veo;
++    /* Keep a single possible restart packet separate from the reorder queue. */
++    uint8_t *veo_candidate;
++    int veo_len;
      AVFormatContext *ic;
      AVStream *st;
      int payload_type;
@@ -161,7 +165,7 @@
  
      av_log(s->ic, AV_LOG_VERBOSE, "setting jitter buffer size to %d\n",
             s->queue_size);
-@@ -679,6 +684,72 @@
+@@ -679,6 +684,73 @@
                     s->base_timestamp;
  }
  
@@ -217,6 +221,7 @@
 +        }
 +    }
 +    v->ordered = 1;
++    v->ordered_time = ts;
 +    v->ordered_seq = seq;
 +    v->ordered_ssrc = ssrc;
 +    /* Bounded, constant-format diagnostics. The demuxer never waits on
@@ -234,7 +239,7 @@
  static int rtp_parse_packet_internal(RTPDemuxContext *s, AVPacket *pkt,
                                       const uint8_t *buf, int len)
  {
-@@ -741,6 +812,12 @@
+@@ -741,6 +813,12 @@
          // skip past RTP header extension
          len -= ext;
          buf += ext;
@@ -247,7 +252,7 @@
      }
  
      if (s->handler && s->handler->parse_packet) {
-@@ -756,6 +833,13 @@
+@@ -756,6 +834,13 @@
          return AVERROR(EINVAL);
      }
  
@@ -261,15 +266,16 @@
      // now perform timestamp things....
      finalize_packet(s, pkt, timestamp);
  
-@@ -772,6 +856,7 @@
+@@ -772,6 +857,8 @@
      }
      s->seq       = 0;
      s->queue_len = 0;
 +    s->veo.ordered = s->veo.fu_open = s->veo.broken_valid = 0;
++    av_freep(&s->veo_candidate);
      s->prev_ret  = 0;
  }
  
-@@ -824,9 +909,12 @@
+@@ -824,9 +911,12 @@
          int pkt_missed  = s->queue->seq - s->seq - 1;
  
          if (pkt_missed < 0)
@@ -285,7 +291,82 @@
      }
  
      /* Parse the first packet in the queue, and dequeue it */
-@@ -885,12 +973,35 @@
+@@ -837,6 +927,74 @@
+     s->queue = next;
+     s->queue_len--;
+     return rv;
++}
++
++/* A sender can restart its sequence without closing the TCP socket.
++ * A lone old fragment, a timestamp wrap, or an ordinary hole must not
++ * trigger a reset. Only consider a self-contained decoder entry point,
++ * then insist on a second adjacent packet in the same new picture.
++ * Receiver and sender timestamps are never rewritten by this check. */
++static int veo_epoch(RTPDemuxContext *s, AVPacket *pkt, uint8_t **bufptr, int len)
++{
++    uint8_t *b = *bufptr;
++    VeoReception *v = &s->veo;
++    const uint32_t src = AV_RB32(b + 8);
++    const uint32_t stamp = AV_RB32(b + 4);
++    const uint16_t seq = AV_RB16(b + 2);
++    const int jump = (int16_t)(seq - s->seq);
++    const int32_t delta = stamp - v->ordered_time;
++    const int changed = src != v->ordered_ssrc;
++    const int clock_jump = changed && (delta < -90000 || delta > 360000);
++    const int renumbered = delta > 0 && delta <= 90000 &&
++                           (jump <= -32 || (changed && (jump < 0 || jump > 16)));
++    if (s->veo_candidate) {
++        uint8_t *old = s->veo_candidate;
++        const uint16_t first = AV_RB16(old + 2);
++        int accept = !s->queue && seq == (uint16_t)(first + 1) &&
++                     AV_RB32(old + 4) == stamp && AV_RB32(old + 8) == src &&
++                     len >= 15 && !(b[0] & 0x3f) && !(b[12] & 0x80) &&
++                     (b[12] & 31) > 0 && (b[12] & 31) <= 28 &&
++                     av_gettime_relative() - v->epoch_at < 100000;
++        s->veo_candidate = NULL;
++        if (accept && clock_jump) {
++            /* This is a new sender clock, not just a new packet counter.
++             * Close on the previous picture. Do not invent new timestamps
++             * or feed an unrelated epoch through the current muxer. */
++            av_free(old);
++            av_log(s->ic, AV_LOG_WARNING, "VeoVeo clock change V\n");
++            return AVERROR_EOF;
++        }
++        if (accept && enqueue_packet(s, b, len) >= 0) {
++            int ret;
++            *bufptr = NULL;
++            rtp_init_sequence(&s->statistics, first);
++            s->statistics.probation = 0;
++            v->ordered = v->broken_valid = v->fu_open = 0;
++            av_log(s->ic, AV_LOG_WARNING, "VeoVeo resync V\n");
++            ret = rtp_parse_packet_internal(s, pkt, old, s->veo_len);
++            av_free(old);
++            return ret;
++        }
++        av_free(old);
++    }
++    if (!s->queue && v->ordered && len >= 14 && len <= 65535 &&
++        !(b[0] & 0x3f) && !(b[1] & 0x80) && !(b[12] & 0x80) &&
++        (renumbered || clock_jump)) {
++        int type = b[12] & 31;
++        int start = type == 7 || type == 8 || type == 5 ||
++                    (type == 28 && len > 14 && (b[13] & 0xdf) == 0x85) ||
++                    (type == 24 && len >= 17 && AV_RB16(b + 13) > 0 &&
++                     AV_RB16(b + 13) <= len - 15 && (b[15] & 31) == 7);
++        if (start) {
++            /* Take the demuxer's padded buffer like enqueue_packet(). */
++            s->veo_candidate = b;
++            *bufptr = NULL;
++            v->epoch_at = av_gettime_relative();
++            s->veo_len = len;
++            return -1;
++        }
++    }
++    return 2;
+ }
+ 
+ static int rtp_parse_one_packet(RTPDemuxContext *s, AVPacket *pkt,
+@@ -885,12 +1043,42 @@
          rtcp_update_jitter(&s->statistics, timestamp, arrival_ts);
      }
  
@@ -294,6 +375,13 @@
 +        if ((buf[1] & 0x7f) != s->payload_type)
 +            return -1;
 +        veo_arrival(s, buf);
++        if (s->veo.video && (s->veo_candidate ||
++            AV_RB32(buf + 8) != s->veo.ordered_ssrc ||
++            (int16_t)(AV_RB16(buf + 2) - s->seq) <= -32)) {
++            int restart = veo_epoch(s, pkt, bufptr, len);
++            if (!*bufptr || restart != 2)
++                return restart;
++        }
 +    }
 +    if (((s->veo.video ? !s->veo.ordered : s->seq == 0) && !s->queue) ||
 +        s->queue_size <= 1) {
@@ -322,7 +410,7 @@
          if (diff < 0) {
              /* Packet older than the previously emitted one, drop */
              av_log(s->ic, AV_LOG_WARNING,
-@@ -908,6 +1019,15 @@
+@@ -908,6 +1096,15 @@
              *bufptr = NULL;
              /* Return the first enqueued packet if the queue is full,
               * even if we're missing something */
@@ -344,7 +432,7 @@
  typedef struct RTSPState {
      const AVClass *class;             /**< Class for private options. */
      URLContext *rtsp_hd; /* RTSP TCP connection handle */
-+    int veo_picture_open;
++    int veo_picture_open, veo_clock_changed;
 +    int64_t veo_finish_by;
  
      /** number of items in the 'rtsp_streams' variable */
@@ -400,7 +488,18 @@
              av_dict_free(&proto_opts);
              err = ret;
              goto fail;
-@@ -2476,11 +2501,13 @@
+@@ -2446,7 +2471,9 @@
+     RTSPStream *rtsp_st, *first_queue_st = NULL;
+     int64_t wait_end = 0;
+ 
+-    if (rt->nb_byes == rt->nb_rtsp_streams)
++    /* Flushing a delayed picture can cause the caller to read again
++     * after EOF. Never let that read enter a different sender clock. */
++    if (rt->veo_clock_changed || rt->nb_byes == rt->nb_rtsp_streams)
+         return AVERROR_EOF;
+ 
+     /* get next frames from the same RTP packet */
+@@ -2476,11 +2503,13 @@
      if (rt->transport == RTSP_TRANSPORT_RTP) {
          int i;
          int64_t first_queue_time = 0;
@@ -414,6 +513,17 @@
              queue_time = ff_rtp_queued_packet_time(rtpctx);
              if (queue_time && (queue_time - first_queue_time < 0 ||
                                 !first_queue_time)) {
+@@ -2519,6 +2548,10 @@
+         ret = ff_rdt_parse_packet(rtsp_st->transport_priv, pkt, &rt->recvbuf, len);
+     } else if (rt->transport == RTSP_TRANSPORT_RTP) {
+         ret = ff_rtp_parse_packet(rtsp_st->transport_priv, pkt, &rt->recvbuf, len);
++        if (ret == AVERROR_EOF && ((RTPDemuxContext *)rtsp_st->transport_priv)->veo.video) {
++            rt->veo_clock_changed = 1;
++            return AVERROR_EOF;
++        }
+         if (rtsp_st->feedback) {
+             AVIOContext *pb = NULL;
+             if (rt->lower_transport == RTSP_LOWER_TRANSPORT_CUSTOM)
 --- a/libavformat/internal.h
 +++ b/libavformat/internal.h
 @@ -313,6 +313,7 @@

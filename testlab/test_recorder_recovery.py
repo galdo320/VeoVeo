@@ -134,6 +134,20 @@ class WriterShutdown(unittest.TestCase):
         child.wait.side_effect = waits
         return child
 
+    def test_group_signal_leaves_time_for_one_final_picture(self):
+        child = self.child([0])
+        record.end_process(child, group_stop=True)
+        child.wait.assert_called_once_with(timeout=.4)
+        child.terminate.assert_not_called()
+        child.kill.assert_not_called()
+
+    def test_group_signal_cannot_extend_the_shutdown_deadline(self):
+        child = self.child([subprocess.TimeoutExpired('ffmpeg', .4), 0])
+        record.end_process(child, group_stop=True)
+        self.assertEqual(child.wait.call_args_list, [call(timeout=.4), call(timeout=3.6)])
+        child.terminate.assert_called_once_with()
+        child.kill.assert_not_called()
+
     def test_normal_exit_keeps_one_termination_and_full_grace(self):
         child = self.child([0])
         record.end_process(child)
@@ -180,6 +194,45 @@ class WriterShutdown(unittest.TestCase):
 
 
 class WriterRecovery(unittest.TestCase):
+    def test_gap_uses_the_last_confirmed_picture_before_a_delayed_flush(self):
+        w = self.writer
+        w.cam = lambda: self.camera
+        w.build_cmd = Mock(return_value=[])
+        proc = Mock(stdout=io.BytesIO(), stderr=io.BytesIO(), returncode=255)
+        epoch = 1700000000000
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(record, '_closed', record.queue.Queue()))
+
+        def watch(*args):
+            w.verified = True
+            w.state = 'recording'
+            w.epoch = epoch
+            w.prefix = f'{epoch}-12345678abcdef00-'
+            w.pending = base / (w.prefix + '00000000.part')
+            w.pending.write_bytes(b'closed')
+            w.last_start = w.fragment = w.byte_count = 0
+            w.frame_report = w.last_progress = w.rate_start = self.now
+            proc.stdout.write(f'{w.pending.name},0,60\n'.encode())
+            proc.stdout.seek(0)
+            w.buffers = {proc.stdout: b'', proc.stderr: b''}
+            w.stats.update(rtp_monitor=True, last_frame_ms=epoch+59950, last_write_ms=epoch+58000)
+            self.now += 68
+            return record.SILENT_INPUT
+
+        w.watchdog = watch
+        w.stop_flag.wait = lambda delay: w.stop_flag.set()
+        with patch.object(record.LiveTap, 'open', return_value=None), \
+             patch.object(record, 'clear_playlist'), patch.object(C, 'spawn', return_value=proc), \
+             patch.object(record, 'finish_segment', side_effect=lambda cam, path, start: path), \
+             patch.object(C, 'now_ms', side_effect=lambda: epoch + int((self.now-100)*1000)), \
+             patch.object(C, 'log'), patch.object(record, 'end_process'):
+            w.supervise()
+        self.assertEqual(w.stats['last_write_ms'], epoch + 68000)
+        self.assertEqual(w.gap_start, epoch + 60000)
+        self.assertIsNone(w.stalled_tail)
+        w.close_gap(epoch + 69000)
+        self.assertEqual(w.gap_end - w.gap_start, 9000)
+
     def test_only_established_monitored_stalls_expedite_shutdown(self):
         stall = 'Camera timestamps or video frames stopped advancing'
         for verified, monitor, reason, quitting, expected in (
@@ -188,7 +241,8 @@ class WriterRecovery(unittest.TestCase):
                 (True, False, stall, False, False),
                 (True, True, 'Video connection ended', False, False),
                 (True, True, 'Recording file stopped advancing', False, False),
-                (True, True, stall, True, False)):
+                (True, True, stall, True, False),
+                (True, True, stall, 'drain', False)):
             w = record.Recorder(self.camera)
             w.cam = lambda: self.camera
             w.flush_gap = Mock()
@@ -198,6 +252,7 @@ class WriterRecovery(unittest.TestCase):
             def watch(*args):
                 w.verified = verified
                 w.stats['rtp_monitor'] = monitor
+                w.stats['drain_writer'] = quitting == 'drain'
                 if quitting:
                     w.service_stop.set()
                 return reason
@@ -206,9 +261,13 @@ class WriterRecovery(unittest.TestCase):
             w.stop_flag.wait = lambda delay: w.stop_flag.set()
             with patch.object(record.LiveTap, 'open', return_value=None), \
                  patch.object(record, 'clear_playlist'), patch.object(C, 'spawn', return_value=proc), \
-                 patch.object(C, 'log'), patch.object(record, 'end_process') as end:
+                 patch.object(record.native, 'BUNDLED', False), patch.object(C, 'log'), \
+                 patch.object(record, 'end_process') as end:
                 w.supervise()
-            self.assertEqual(end.call_args_list, [call(proc, stalled_input=True) if expected else call(proc)])
+            if quitting == 'drain':
+                end.assert_called_once_with(proc, group_stop=True)
+            else:
+                self.assertEqual(end.call_args_list, [call(proc, stalled_input=True) if expected else call(proc)])
 
     def test_unfinished_last_picture_is_a_close_not_a_packet_count(self):
         w = self.writer
@@ -224,6 +283,26 @@ class WriterRecovery(unittest.TestCase):
         w.reset_reception()
         w.progress(line)
         self.assertEqual(w.stats['incomplete_tails'], 2)
+        self.assertNotIn('rtp_missing', w.stats)
+        self.assertNotIn('decaf', repr(w.stats))
+        self.assertFalse(w.stats['valid'])
+
+    def test_signal_changes_never_count_as_missing_packets_or_new_video(self):
+        w = self.writer
+        prefix = '[in#0/rtsp @ 0xdecaf] VeoVeo '
+        w.stats['rtp_monitor'] = False
+        w.progress('VeoVeo resync V')
+        w.stats['rtp_monitor'] = True
+        for ignored in ('resync A', 'clock change', 'clock change V extra', 'resync V 5'):
+            w.progress(prefix + ignored)
+        self.assertNotIn('video_clock_changes', w.stats)
+        self.assertNotIn('video_resyncs', w.stats)
+        w.progress(prefix + 'resync V')
+        w.progress('VeoVeo clock change V')
+        w.reset_reception()
+        w.progress('VeoVeo resync V')
+        self.assertEqual(w.stats['video_clock_changes'], 1)
+        self.assertEqual(w.stats['video_resyncs'], 2)
         self.assertNotIn('rtp_missing', w.stats)
         self.assertNotIn('decaf', repr(w.stats))
         self.assertFalse(w.stats['valid'])
@@ -357,6 +436,41 @@ class WriterRecovery(unittest.TestCase):
         self.enterContext(patch.object(record, 'storage_ready', return_value=True))
         self.now = 100.
         self.enterContext(patch.object(record.time, 'monotonic', side_effect=lambda: self.now))
+
+    def test_busy_database_cannot_hide_a_disconnect_from_the_watchdog(self):
+        w = self.writer
+        w.publish('recording')
+        w.flush_gap.side_effect = record.sqlite3.OperationalError('busy')
+        w.open_gap(60000)
+        w.publish('reconnecting')
+        self.assertEqual(w.state, 'reconnecting')
+        self.assertFalse(w.stats['valid'])
+        self.assertEqual(w.saved_state, 'recording')
+        w.flush_gap.side_effect = None
+        w.publish('reconnecting')
+        w.publish('reconnecting')
+        self.assertEqual(C.set_worker_state.call_args_list,
+                         [call(w.cam_id, w.role, phase, '') for phase in ('recording', 'reconnecting')])
+
+    def test_last_picture_times_are_bounded_and_private_to_one_writer(self):
+        with patch.object(record, '_recent_arrivals', {}), patch.object(record, '_arrivals', {}):
+            samples = [('a' * 32, i) for i in range(130)]
+            for writer in range(129):
+                key = ('gate', str(writer))
+                with record._writers_lock:
+                    record._arrivals[key] = samples
+                    record._retire_arrivals(key)
+            self.assertFalse(record._arrivals)
+            self.assertEqual(len(record._recent_arrivals), 128)
+            self.assertFalse(record._arrival_samples(('gate', '0')))
+            self.assertFalse(record._arrival_samples(('east', '128')))
+            self.assertEqual(record._arrival_samples(key), samples[2:])
+            samples.clear()
+            record._arrival_samples(key).clear()
+            self.assertEqual(len(record._arrival_samples(key)), 128)
+            self.now += 120
+            self.assertFalse(record._arrival_samples(key))
+            self.assertNotIn(key, record._recent_arrivals)
 
     def run_reports(self, reports):
         """One second per poll, via the actual FFmpeg progress parser."""

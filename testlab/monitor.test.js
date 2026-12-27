@@ -62,4 +62,8 @@ test('camera reception counters distinguish audio and video without inventing mi
   const tail='Incomplete final pictures · total=2|';
   assert.equal(ctx.receptionRows({...report,incomplete_tails:2},row),video+tail);
   assert.equal(ctx.receptionRows({rtp_monitor:true,incomplete_tails:2},row),tail);
+  assert.equal(ctx.receptionRows({...report,video_resyncs:-1,video_clock_changes:'123'},row),video);
+  assert.equal(ctx.receptionRows({...report,video_resyncs:0,video_clock_changes:0},row),video);
+  assert.equal(ctx.receptionRows({rtp_monitor:true,video_resyncs:1,video_clock_changes:3},row),
+    'Video sequences recovered · total=1|Video clock changes · total=3|');
 });

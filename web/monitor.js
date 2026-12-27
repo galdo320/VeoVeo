@@ -238,15 +238,18 @@ function receptionRows(health,row) {
   if(!health?.rtp_monitor)return '';
   const video=health.rtp_video, audio=health.rtp_audio;
   const count=n=>Number.isSafeInteger(n)&&n>=0;
-  const tails=health.incomplete_tails;
-  const finalRow=count(tails)&&tails>0?row(t('Incomplete final pictures · total','Últimas imágenes incompletas · total'),tails):'';
-  if(!count(video?.packets)||!video.packets)return finalRow;
+  const totals=[
+    [t('Incomplete final pictures · total','Últimas imágenes incompletas · total'),health.incomplete_tails],
+    [t('Video sequences recovered · total','Secuencias de video recuperadas · total'),health.video_resyncs],
+    [t('Video clock changes · total','Cambios en el reloj del video · total'),health.video_clock_changes]
+  ].filter(([,n])=>count(n)&&n>0).map(([name,n])=>row(name,n)).join('');
+  if(!count(video?.packets)||!video.packets)return totals;
   return [
     [t('Video packets missing · this connection','Paquetes de video que faltaron · esta conexión'),video.missing],
     [t('Video packets put back in order','Paquetes de video que se pudieron reordenar'),video.reordered],
     [t('Incomplete keyframes detected','Cuadros clave incompletos detectados'),video.incomplete_idr],
     [t('Missing audio packets · this connection','Paquetes de audio que faltaron · esta conexión'),audio?.missing]
-  ].filter(([,value])=>count(value)).map(([name,value])=>row(name,value)).join('')+finalRow;
+  ].filter(([,value])=>count(value)).map(([name,value])=>row(name,value)).join('')+totals;
 }
 
 function inputReport(result){

@@ -42,8 +42,38 @@ class Camera(fakecam.Handler):
         mode = self.server.scenario
         seq = 65530
         for frame, unit in enumerate(self.stream.aus):
-            packets, seq = fakecam.rtp_packets(unit, seq, frame * self.stream.tick, 12345)
+            if frame == 20 and mode in ('renumber', 'new-counter'):
+                seq -= 16000
+            src = 12345
+            stamp = frame * self.stream.tick
+            if mode == 'wrap-clock':
+                stamp -= 20 * self.stream.tick
+            if frame >= 20:
+                if mode in ('new-counter', 'forward', 'back'):
+                    src = 45678
+                if mode in ('forward', 'back'):
+                    stamp += (80 if mode == 'forward' else -80) * 90000
+            packets, seq = fakecam.rtp_packets(unit, seq, stamp, src)
             data = [interleave(0, p) for p, _ in packets]
+            if frame == 20:
+                if mode in ('forward', 'back'):
+                    # The sender keeps writing after the new keyframe. Even
+                    # if the parser drains a delayed picture after EOF, this
+                    # connection must never expose a new-epoch timestamp.
+                    self.server.finished.set()
+                    for i in range(20, 24):
+                        if i > 20:
+                            packets, seq = fakecam.rtp_packets(
+                                self.stream.aus[i], seq, stamp + (i - 20) * self.stream.tick, src)
+                        try:
+                            self.connection.sendall(b''.join(interleave(0, p) for p, _ in packets))
+                        except (BrokenPipeError, ConnectionResetError):
+                            return
+                    break
+                if mode == 'stray':
+                    # A single unrelated SPS cannot trigger a restart.
+                    stale, _ = fakecam.rtp_packets(unit, seq - 16000, stamp, 54321)
+                    data.insert(0, interleave(0, stale[0][0]))
             if frame == 0:
                 # Wrap through zero, including when a hole straddles it.
                 if mode == 'delayed':
@@ -154,9 +184,38 @@ class BurstTests(unittest.TestCase):
         reports = re.findall(r'VeoVeo RX ([AV])((?: [0-9]+){7})$', result.stderr, re.M)
         counters = {kind: list(map(int, data.split())) for kind, data in reports}
         self.assertEqual('V' in counters, enabled, result.stderr[-500:])
-        self.assertEqual(len(actual), len(self.expected), result.stderr[-500:])
-        self.assertEqual(actual[1:], self.expected[1:])
-        return actual[0] == self.expected[0], counters, result.stderr
+        expected = self.expected[:20] if mode in ('forward', 'back') else self.expected
+        self.assertEqual(len(actual), len(expected), result.stderr[-500:])
+        self.assertEqual(actual[1:], expected[1:])
+        return actual[0] == expected[0], counters, result.stderr
+
+    def test_counter_restarts_at_a_clean_keyframe(self):
+        for mode in ('new-counter', 'renumber'):
+            with self.subTest(scenario=mode):
+                ok, _, err = self.capture(mode)
+                self.assertTrue(ok)
+                self.assertEqual(err.count('VeoVeo resync V'), 1, err[-500:])
+                self.assertNotIn('VeoVeo gap', err)
+                self.assertNotIn('VeoVeo clock change', err)
+
+    def test_new_sender_clock_does_not_stretch_the_old_file(self):
+        for mode in ('forward', 'back'):
+            with self.subTest(scenario=mode):
+                ok, _, err = self.capture(mode)
+                self.assertTrue(ok)
+                self.assertEqual(err.count('VeoVeo clock change V'), 1, err[-500:])
+                path = self.root / (mode + 'True.mp4')
+                duration = subprocess.check_output(['ffprobe', '-v', 'error',
+                    '-show_entries', 'format=duration', '-of', 'csv=p=0', str(path)], timeout=10)
+                self.assertAlmostEqual(float(duration), 1.0, delta=.051)
+
+    def test_wrap_and_unconfirmed_counter_restart_leave_video_intact(self):
+        for mode in ('wrap-clock', 'stray'):
+            with self.subTest(scenario=mode):
+                ok, _, err = self.capture(mode)
+                self.assertTrue(ok)
+                self.assertNotIn('VeoVeo resync', err)
+                self.assertNotIn('VeoVeo clock change', err)
 
     def test_valid_displaced_and_repeated_fragments(self):
         for mode in ('normal', 'delayed', 'repeat', 'queued'):

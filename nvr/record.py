@@ -29,6 +29,7 @@ PART = re.compile(NAME + r'\.part')
 _closed = queue.Queue(maxsize=256)
 _writers = set()
 _arrivals = {}
+_recent_arrivals = {}
 _writers_lock = threading.Lock()
 # The segmenter and its child MP4 muxer each buffer packets while waiting
 # for the other track. Bound both waits well below the recorder watchdog.
@@ -44,6 +45,7 @@ _RTP_FIELDS = ('packets', 'jumps', 'missing', 'reordered', 'duplicates', 'late',
 _RTP_SAMPLE = re.compile(_RX_PREFIX + r'RX ([VA])' + r' ([0-9]{1,20})' * len(_RTP_FIELDS))
 _RTP_GAP = re.compile(_RX_PREFIX + r'gap ([VA]) ([1-9][0-9]{0,4})')
 _TRUNCATED_TAIL = re.compile(_RX_PREFIX + 'incomplete final H264 fragment')
+_VIDEO_BOUNDARY = re.compile(_RX_PREFIX + r'(resync|clock change) V')
 
 
 def input_failure(line):
@@ -138,9 +140,46 @@ def fresh_playlist(cam_id, quality='main'):
         return False
 
 
-def end_process(proc, *, stalled_input=False):
+def _retire_arrivals(key):
+    # Called with _writers_lock after the tap has closed. The indexer may
+    # pick up a final file by directory scan or from the queue after exit.
+    stamps = _arrivals.pop(key, None)
+    if not stamps:
+        return
+    now = time.monotonic()
+    while _recent_arrivals:
+        first = next(iter(_recent_arrivals))
+        if len(_recent_arrivals) < 128 and _recent_arrivals[first][0] > now:
+            break
+        del _recent_arrivals[first]
+    # Only picture fingerprints and arrival times, never encoded frames.
+    _recent_arrivals[key] = now + 120, tuple(stamps)[-128:]
+
+
+def _arrival_samples(key):
+    with _writers_lock:
+        if key in _arrivals:
+            return list(_arrivals[key])
+        saved = _recent_arrivals.get(key)
+        if saved and saved[0] > time.monotonic():
+            return list(saved[1])
+        _recent_arrivals.pop(key, None)
+        return []
+
+
+def end_process(proc, *, stalled_input=False, group_stop=False):
     if not proc or proc.poll() is not None:
         return
+    if group_stop:
+        # The packaged Linux supervisor sends TERM to the whole group.
+        # The first signal lets the network reader finish one open picture.
+        # A second signal during this window also interrupts the muxer.
+        try:
+            proc.wait(timeout=.4)
+            return
+        except subprocess.TimeoutExpired:
+            if proc.poll() is not None:
+                return
     proc.terminate()
     if stalled_input:
         # FFmpeg 5's input interrupt callback needs two termination
@@ -155,7 +194,7 @@ def end_process(proc, *, stalled_input=False):
                 return
             proc.terminate()
     try:
-        proc.wait(timeout=3.5 if stalled_input else 4)
+        proc.wait(timeout=3.5 if stalled_input else (3.6 if group_stop else 4))
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
@@ -284,6 +323,7 @@ class Recorder(threading.Thread):
         self.gap_id = None
         self.gap_start = self.gap_end = None
         self.state = ''
+        self.saved_state = ''
         self.stats = health.read(self.cam_id)
         self.stats.update(active=bool(cam['recording']), valid=False)
         self.clock_segments = self.stats['last_error'] == SEGMENT_STALL
@@ -305,6 +345,7 @@ class Recorder(threading.Thread):
         """Counters in an RX report start at zero on each camera connection."""
         self.stats.pop('rtp_video', None)
         self.stats.pop('rtp_audio', None)
+        self.stalled_end_ms = None
         self.partial_tail_seen = False
         self.last_video_input = self.last_input_block = None
         self.regular_input = 0
@@ -443,11 +484,14 @@ class Recorder(threading.Thread):
             self.stats['last_recovery_ms'] = max(1, round((time.monotonic() - self.recovering_since) * 1000))
             self.recovering_since = None
         self.stats.update(valid=state == 'recording', state=state)
+        # Gap detection must see the actual writer state even if the
+        # database is busy. Retry an unsaved transition on the next pulse.
+        self.state = state
         try:
             self.flush_gap()
-            if state != self.state:
+            if state != self.saved_state:
                 C.set_worker_state(self.cam_id, self.role, state, detail)
-                self.state = state
+                self.saved_state = state
             health.publish(self.cam_id, self.stats)
         except sqlite3.OperationalError:
             # Health samples expire. Never abort the MP4 writer just because
@@ -530,6 +574,9 @@ class Recorder(threading.Thread):
                         # last pre-stop evidence for this exact part only.
                         self.stalled_tail = (self.pending, self.epoch, self.stats['last_frame_ms'])
                         end_process(self.proc, stalled_input=True)
+                    elif (self.service_stop.is_set() and self.stats.get('drain_writer')
+                          and not native.BUNDLED):
+                        end_process(self.proc, group_stop=True)
                     else:
                         end_process(self.proc)
                 if tap:
@@ -547,7 +594,7 @@ class Recorder(threading.Thread):
                 with _writers_lock:
                     _writers.discard(self.prefix)
                     if self.prefix:
-                        _arrivals.pop((self.cam_id,self.prefix.split('-')[1]),None)
+                        _retire_arrivals((self.cam_id, self.prefix.split('-')[1]))
                 try:
                     clear_playlist(self.cam_id, 'picture', create=False)
                 except OSError:
@@ -580,7 +627,7 @@ class Recorder(threading.Thread):
                 tap_start_failures = 0
             tap_enabled = tap_start_failures < 2
             if recording:
-                self.open_gap(self.stats['last_write_ms'] or C.now_ms())
+                self.open_gap(self.stalled_end_ms or self.stats['last_write_ms'] or C.now_ms())
                 if self.recovering_since is None:
                     self.recovering_since = ended
             if (self.arrival_clock and not self.verified and not self.input_issue and
@@ -655,6 +702,11 @@ class Recorder(threading.Thread):
                 self.epoch = reported_ms - end_ms
         start_ms = max(self.epoch + round(float(begin) * 1000), self.last_start + 1)
         path = finish_segment(self.cam_id, self.pending, start_ms)
+        # Closing the muxer may flush an old picture many seconds after
+        # capture. Use its proven media end for the interruption while
+        # preserving the actual write time in the storage heartbeat.
+        self.stalled_end_ms = (expected_ms if self._tail_clock_matches(expected_ms, reported_ms)
+                               and expected_ms <= reported_ms else None)
         self.last_start = start_ms
         self.note_write(path.stat().st_size, path)
         self.pending = self.pending.parent / (
@@ -737,6 +789,13 @@ class Recorder(threading.Thread):
             # does not establish a damaged video frame or a broken writer.
             # Never persist FFmpeg text, which can contain access details.
             if self.stats.get('rtp_monitor'):
+                boundary = _VIDEO_BOUNDARY.fullmatch(line)
+                if boundary:
+                    # Record the action. Neither a new sequence nor a clock
+                    # discontinuity tells us how many packets went missing.
+                    counter = 'video_resyncs' if boundary[1] == 'resync' else 'video_clock_changes'
+                    self.stats[counter] = self.stats.get(counter, 0) + 1
+                    return
                 if _TRUNCATED_TAIL.fullmatch(line):
                     # A disconnect in the middle of a slice does not tell us
                     # how many packets were lost. Count that close only once.
@@ -1220,11 +1279,10 @@ class Indexer(threading.Thread):
             else:
                 from . import frame_time
                 match = CLOSED.fullmatch(path.name)
-                with _writers_lock:
-                    stamps = _arrivals.get((cam['id'],match[2])) if match else None
+                stamps = _arrival_samples((cam['id'], match[2])) if match else None
                 # Match only the same camera and writer. Never hold a writer
                 # lock across file I/O or delay indexing for a missing sample.
-                anchor = frame_time.matched_start(path,st,list(stamps),original,dur) if stamps else None
+                anchor = frame_time.matched_start(path,st,stamps,original,dur) if stamps else None
                 start = anchor or _drift_start(cam['id'], path, original, dur, st.st_mtime_ns) or original
             with db:
                 db.execute('BEGIN IMMEDIATE')

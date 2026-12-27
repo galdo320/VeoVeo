@@ -292,6 +292,56 @@ class Volume(unittest.TestCase):
         self.assertTrue(older.exists() and newest.exists())
         self.assertEqual(storage.usage()['segments'],3)
 
+    def test_a_missing_newest_row_cannot_cost_the_last_file(self):
+        saved, missing = self.clip('a',1,4), self.clip('a',2,4)
+        missing.unlink()
+        self.policy(1)
+        for _ in range(2):
+            self.assertEqual(storage.run_once()['removed'],0)
+            self.assertTrue(saved.exists())
+            self.assertEqual(storage.usage()['segments'],2)
+        self.assertFalse(self.db.execute('SELECT 1 FROM recording_unlink').fetchone())
+        self.now+=600001
+        self.disk=(1000*storage.GB,0,1000*storage.GB)
+        self.policy(1,retention_mode='free',retention_free_gb=1)
+        self.assertEqual(storage.run_once()['removed'],0)
+        self.assertTrue(saved.exists())
+
+    def test_latest_file_is_revalidated_under_lock_after_batch_selection(self):
+        saved, latest = self.clip('a',1,4), self.clip('a',2,4)
+        row=protection.candidates(1)[0]
+        original=latest.with_suffix('.old')
+        latest.rename(original)
+        with latest.open('wb') as replacement:
+            replacement.truncate(10**6)
+        self.assertEqual(storage.delete_segment(row,set()),0)
+        self.assertTrue(saved.exists() and original.exists())
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM recording_unlink').fetchone()[0],0)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM recording_deferred').fetchone()[0],0)
+        latest.unlink()
+        original.rename(latest)
+        self.assertEqual(storage.delete_segment(row,set()),10**6)
+        self.assertFalse(saved.exists())
+        self.assertTrue(latest.exists())
+
+    def test_external_or_linked_newest_cannot_authorize_age_expiry(self):
+        first,latest=self.clip('a',1,10),self.clip('a',2,10)
+        real=self.base/'outside.mp4'
+        latest.rename(real)
+        latest.symlink_to(real)
+        self.policy(10,retention_mode='days',retention_days=1)
+        self.assertEqual(storage.run_once()['removed'],0)
+        self.assertTrue(first.exists() and real.exists())
+        self.assertTrue(latest.is_symlink())
+
+    def test_missing_latest_cannot_spend_another_cameras_quota(self):
+        first, last=self.clip('a',1,10),self.clip('a',2,10)
+        absent=self.clip('b',3,10)
+        absent.unlink()
+        self.policy(2)
+        self.assertEqual(storage.run_once()['removed'],0)
+        self.assertTrue(first.exists() and last.exists())
+
     def test_deferred_replacement_recovers_without_index_loss(self):
         old, newest = self.clip('a',1,4), self.clip('a',2,4)
         saved=old.with_suffix('.saved')

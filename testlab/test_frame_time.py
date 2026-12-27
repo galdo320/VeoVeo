@@ -163,6 +163,22 @@ class FrameTime(unittest.TestCase):
         self.assertEqual(tuple(result),(base,20000))
         self.assertEqual(path.read_bytes(),original)
         self.assertEqual(path.stat().st_mtime_ns,delay)
+        # The last segment can be indexed after the writer disconnects.
+        closed = 'd'*16
+        last = folder/f'{base+63300}-{closed}-00000001.mp4'
+        last.write_bytes(original)
+        stamp = delay + 60000*1000000
+        os.utime(last,ns=(stamp,stamp))
+        samples = [(token,ms+60000) for token,ms in tap.arrivals]
+        key = ('east',closed)
+        with patch.object(record,'_arrivals',{key:samples}), patch.object(record,'_recent_arrivals',{}):
+            with record._writers_lock:
+                record._retire_arrivals(key)
+            record.Indexer().index_one({'id':'east'},last)
+        result = viewer.db.execute('SELECT start_ms,dur_ms FROM segments WHERE path=?',(str(last),)).fetchone()
+        self.assertEqual(tuple(result),(base+60000,20000))
+        self.assertEqual(last.read_bytes(),original)
+        self.assertEqual(last.stat().st_mtime_ns,stamp)
         # Another writer using the same camera must not inherit this match.
         other = folder/f'{base+40000}-{"b"*16}-00000000.mp4'
         other.write_bytes(original)
