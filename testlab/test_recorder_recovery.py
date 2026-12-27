@@ -341,6 +341,69 @@ class WriterRecovery(unittest.TestCase):
         self.assertIsNone(w.last_video_input)
         self.assertEqual(w.stats['rtp_missing'], 4)
 
+    def test_audio_interruption_is_visible_without_stopping_video(self):
+        w = self.writer
+        w.stats['rtp_monitor'] = True
+        for i in range(1, 17):
+            self.now += 1
+            w.progress(f'VeoVeo RX V {i*100} 0 0 0 0 0 0')
+        self.assertNotIn('rtp_audio_idle_ms', w.stats)
+        w.progress('VeoVeo RX A 5 0 0 0 0 0 0')
+        for i in range(17, 30):
+            self.now += 1
+            w.progress(f'VeoVeo RX V {i*100} 0 0 0 0 0 0')
+            w.progress('VeoVeo RX A 5 0 0 0 0 0 0')  # Stale report.
+        self.assertEqual(w.stats['rtp_audio_idle_ms'], 13000)
+        self.assertEqual(w.stats['reconnects'], 0)
+        self.assertFalse(w.stop_flag.is_set())
+        w.progress('VeoVeo RX A 6 0 0 0 0 0 0')
+        self.assertEqual(w.stats['rtp_audio_idle_ms'], 0)
+        w.reset_reception()
+        self.now += 20
+        w.progress('VeoVeo RX V 8 0 0 0 0 0 0')
+        self.assertNotIn('rtp_audio_idle_ms', w.stats)
+
+    def test_audio_gap_allows_a_long_keyframe_interval_only_with_fresh_video(self):
+        w = self.writer
+        w.stats.update(rtp_monitor=True, fps=20)
+        w.verified = True
+        w.last_write = w.last_progress = self.now
+        w.last_pts = w.last_frames = -1
+        w.epoch = 0
+        w.progress('VeoVeo RX A 2 0 0 0 0 0 0')
+        w.progress('frame=40')
+        w.progress('out_time_us=2000000')
+        for i in range(1, 13):
+            self.now += 1
+            w.progress(f'VeoVeo RX V {i*100} 0 0 0 0 0 0')
+            w.progress(f'frame={40+i*20}')
+            w.progress('out_time_us=2000000')
+            w.check_video_during_audio_gap(self.now)
+            self.assertEqual(w.last_progress, self.now if i >= 3 else 100)
+        # Neither arriving video packets alone, nor buffered output alone
+        # after receiving the last packets can keep the recorder alive.
+        self.now += 1
+        w.progress('VeoVeo RX V 1300 0 0 0 0 0 0')
+        w.check_video_during_audio_gap(self.now)
+        self.assertEqual(w.last_progress, 112)
+        self.now += 2
+        w.last_write = self.now
+        w.progress('frame=340')
+        w.check_video_during_audio_gap(self.now)
+        self.assertEqual(w.last_progress, 112)
+        w.progress('VeoVeo RX V 1500 0 0 0 0 0 0')
+        w.verified = False
+        w.check_video_during_audio_gap(self.now)
+        self.assertEqual(w.last_progress, 112)
+        w.verified = True
+        w.last_write -= 15
+        w.check_video_during_audio_gap(self.now)
+        self.assertEqual(w.last_progress, 112)
+        w.last_write = self.now
+        w.progress('VeoVeo RX A 3 0 0 0 0 0 0')
+        w.check_video_during_audio_gap(self.now)
+        self.assertEqual(w.last_progress, 112)
+
     def test_shorter_restart_requires_both_inputs_to_stall(self):
         w = self.writer
         w.stats.update(rtp_monitor=True, fps=20)

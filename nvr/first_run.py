@@ -309,7 +309,7 @@ def _bootstrap_dsm(web_dir):
                            (name, bytes.fromhex(digest), C.DSM_SALT_TAG + bytes.fromhex(salt), C.now_ms()))
                 C.set_setting(OWNER, name)
                 db.execute('DELETE FROM settings WHERE k=?', (KEY,))
-                db.execute('DELETE FROM sessions')
+                _clear_access(db)
                 published.append(_issue_recovery(folder))
             # Only consume the original after the account has committed.
             try:
@@ -332,6 +332,14 @@ def _validate_credentials(user, password, confirm, verifier):
     if password != confirm:
         return 'confirm'
     return None
+
+
+def _clear_access(db):
+    """Revoke owners and linked viewers in the same commit as their account."""
+    if not db.in_transaction:
+        raise RuntimeError('Account revocation requires a transaction')
+    db.execute('DELETE FROM sessions')
+    db.execute('DELETE FROM viewer_links')
 
 
 def change_account(data, authenticated):
@@ -367,7 +375,7 @@ def change_account(data, authenticated):
             db.execute('UPDATE users SET name=?, hash=?, salt=? WHERE name=?', (user, digest, salt, owner))
             C.set_setting(OWNER, user)
             db.execute('DELETE FROM settings WHERE k=?', (PASSKEYS,))
-            db.execute('DELETE FROM sessions')
+            _clear_access(db)
     except (sqlite3.Error, ValueError):
         return 'storage'
     return None
@@ -411,7 +419,7 @@ def _replace_account(data, web_dir, verifier):
                     raise RuntimeError('Missing local administrator.')
                 C.set_setting(OWNER, user)
                 db.execute('DELETE FROM settings WHERE k=?', (PASSKEYS,))
-                db.execute('DELETE FROM sessions')
+                _clear_access(db)
                 published.append(_issue_recovery(folder, verifier))
     except (OSError, RuntimeError, sqlite3.Error, ValueError):
         return 'generic'

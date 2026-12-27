@@ -345,6 +345,8 @@ class Recorder(threading.Thread):
         """Counters in an RX report start at zero on each camera connection."""
         self.stats.pop('rtp_video', None)
         self.stats.pop('rtp_audio', None)
+        self.stats.pop('rtp_audio_idle_ms', None)
+        self.last_audio_input = None
         self.stalled_end_ms = None
         self.partial_tail_seen = False
         self.last_video_input = self.last_input_block = None
@@ -358,8 +360,16 @@ class Recorder(threading.Thread):
                 or any(v >= 2 ** 64 or v < prev.get(k, 0) for k, v in counters.items())):
             return
         self.stats[kind] = counters
-        if kind == 'rtp_video':
-            now = time.monotonic()
+        now = time.monotonic()
+        if kind == 'rtp_audio':
+            self.last_audio_input = now
+            self.stats['rtp_audio_idle_ms'] = 0
+        else:
+            # No new source of retries. Report stopped packet delivery only
+            # after this connection has demonstrably carried audio. A quiet
+            # microphone still produces packets on many cameras.
+            if self.last_audio_input is not None:
+                self.stats['rtp_audio_idle_ms'] = max(0, int((now-self.last_audio_input) * 1000))
             if self.last_video_input is not None:
                 elapsed = now - self.last_video_input
                 if elapsed > 2.6:
@@ -853,6 +863,22 @@ class Recorder(threading.Thread):
             # for newer frames before the watchdog acts on the pre-sync age.
             drain(self.proc.stderr, self.progress)
 
+    def check_video_during_audio_gap(self, now):
+        # With a missing audio channel FFmpeg's aggregate clock can stop
+        # until the next complete fragment, even across the silence limit
+        # on a long GOP. Require new input AND new video output, both fresh.
+        # A stream with frozen video, a delayed poll and unverified or stale
+        # files still have the normal restart and disk deadlines.
+        if (self.verified and self.stats.get('rtp_monitor')
+                and self.last_audio_input is not None
+                and self.stats.get('rtp_audio_idle_ms', 0) >= 3000
+                and self.stats.get('fps', 0) >= 5
+                and self.last_video_input is not None
+                and min(self.frame_report, self.last_video_input) > self.last_progress
+                and now - min(self.frame_report, self.last_video_input) < 2
+                and now - self.last_write < 15):
+            self.credit_video()
+
     def silence_limit(self):
         if not self.verified:
             return 15
@@ -892,6 +918,7 @@ class Recorder(threading.Thread):
             was_verified = self.verified
             self.drain_reports()
             now = time.monotonic()
+            self.check_video_during_audio_gap(now)
             if blocked and storage_ready():
                 return 'Recording storage recovered'
             if self.pending:

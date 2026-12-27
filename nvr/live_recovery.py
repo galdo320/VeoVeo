@@ -33,6 +33,8 @@ def _owns(cid, session, key):
     if not session or not isinstance(key, str) or not 1 <= len(key) <= 64:
         return False
     with realtime._lock:
+        if not realtime._active(session):
+            return False
         for src in realtime._pool.values():
             if src.cid == cid and src.origin == 'tap' and not src.done.is_set():
                 lease = src.viewers.get(key)

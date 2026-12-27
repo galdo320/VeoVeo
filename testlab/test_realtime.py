@@ -358,6 +358,59 @@ class RealtimeTests(unittest.TestCase):
         rt.shutdown()
         self.assertIsNotNone(source.proc.poll())
 
+    def test_logout_before_offer_finishes_cannot_revive_the_link(self):
+        def delayed(method, path, offer=None):
+            if method == 'POST':
+                rt.logout(self.browser)
+            return self.reply(method, path, offer)
+        self.exchange.side_effect = delayed
+        code, reply = self.post(self.path, self.request)
+        self.assertNotEqual(code, 200)
+        self.assertNotIn('answer', reply)
+        self.assertEqual(self.exchange.call_args.args[0], 'DELETE')
+        self.assertFalse(any(s.viewers for s in rt._pool.values()))
+        self.assertNotEqual(rt.request('lab', self.browser, self.request)[0], 200)
+
+    def test_expired_lease_cannot_complete_during_offer(self):
+        def expire(method, path, offer=None):
+            if method == 'POST':
+                with rt._lock:
+                    viewers = rt._pool['lab'].viewers
+                    key, = viewers
+                    viewers[key] = (self.browser, 0, None)
+            return self.reply(method, path, offer)
+        self.exchange.side_effect = expire
+        self.assertNotEqual(self.post(self.path, self.request)[0], 200)
+        self.assertFalse(any(s.viewers for s in rt._pool.values()))
+
+    def test_transient_disconnect_failure_is_scoped_to_one_viewer(self):
+        a = self.post(self.path, self.request)[1]
+        b = rt.request('lab', other := {'user':'guest'}, self.request)[1]
+        self.exchange.reset_mock()
+        self.exchange.side_effect = [OSError('busy'), (204, '', b'')]
+        self.assertEqual(self.post(self.path, dict(action='close', viewer=a['viewer']))[0], 200)
+        self.assertEqual(self.exchange.call_count, 2)
+        self.assertEqual(self.exchange.call_args_list[0], self.exchange.call_args_list[1])
+        self.assertEqual(rt.request('lab', other, dict(action='renew', viewer=b['viewer']))[0], 200)
+        self.exchange.side_effect = self.reply
+
+    def test_unconfirmed_logout_stops_only_the_affected_publisher(self):
+        self.post(self.path, self.request)
+        other = {'user':'other'}
+        still = rt.request('lab', other, self.request)[1]
+        self.db.execute("INSERT INTO cameras(id,name,url_main,audio,video_codec,added_ms) "
+                        "VALUES('away','Away','rtsp://lab.invalid/away',0,'h264',1)")
+        unaffected = rt.request('away', other, self.request)[1]
+        self.exchange.side_effect = [(503, '', b''), (503, '', b''), (204, '', b'')]
+        src = rt._pool['lab']
+        rt.logout(self.browser)
+        self.assertTrue(src.done.wait(2))
+        src.join(2)
+        self.assertFalse(src.is_alive())
+        self.assertEqual(rt.request('lab', other, dict(action='renew', viewer=still['viewer']))[0], 404)
+        self.assertEqual(rt.request('away', other, dict(action='renew', viewer=unaffected['viewer']))[0], 200)
+        self.exchange.side_effect = self.reply
+
     def test_audio_disabled_and_logout(self):
         self.db.execute('UPDATE cameras SET audio=0')
         a=self.post(self.path,self.request)[1]

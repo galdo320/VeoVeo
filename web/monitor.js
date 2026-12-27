@@ -1,5 +1,6 @@
 'use strict';
 function cameraStatus(c) {
+  if(c.enabled===false)return t('Disabled','Desactivada');
   if(c.recording)return t('Recording','Grabando');
   if(c.worker_state==='blocked'||state.storage?.available===false&&c.recording_enabled)return t('Storage unavailable','Almacenamiento no disponible');
   if(c.status==='starting'||c.worker_state==='starting'&&c.status==='online')return t('Connecting','Conectando');
@@ -171,6 +172,11 @@ function cameraAdvice(c,p,failure,audioTrack){
     if(!c.audio)warn(t('Camera audio is off','Audio desactivado'),
       t('To include sound, enable audio in Camera settings. This also affects new recordings.',
         'Para incluir sonido, activa el audio en Ajustes de cámara. Esto también afecta las nuevas grabaciones.'),'info');
+    else if(c.recording&&h.valid&&h.rtp_monitor&&h.rtp_audio?.packets>0&&h.rtp_video?.packets>0&&
+      Number.isSafeInteger(h.rtp_audio_idle_ms)&&h.rtp_audio_idle_ms>=12000)
+      warn(t('Audio stopped reaching the recorder','Dejó de llegar audio al grabador'),
+        t('Video is still recording. Check the latest recording with sound and the audio setting on the camera.',
+          'El video se sigue grabando. Escucha la grabación más reciente y revisa el audio en la cámara.'));
     else if(p&&p.quality!=='main')warn(t('Secondary stream','Flujo secundario'),
       t('Choose Main in the quality menu for camera audio.','Elige Principal en el menú de calidad para escuchar la cámara.'),'info');
     else if(active&&p.media.querySelector('.audioResume'))warn(t('Sound needs a tap','Toca para activar el sonido'),
@@ -245,9 +251,13 @@ function receptionRows(health,row) {
   ].filter(([,n])=>count(n)&&n>0).map(([name,n])=>row(name,n)).join('');
   if(!count(video?.packets)||!video.packets)return totals;
   return [
+    [t('Video packets received','Paquetes de video recibidos'),video.packets],
     [t('Video packets missing · this connection','Paquetes de video que faltaron · esta conexión'),video.missing],
     [t('Video packets put back in order','Paquetes de video que se pudieron reordenar'),video.reordered],
+    [t('Video packets received too late','Paquetes de video que llegaron tarde'),video.late],
+    [t('Repeated video packets','Paquetes de video repetidos'),video.duplicates],
     [t('Incomplete keyframes detected','Cuadros clave incompletos detectados'),video.incomplete_idr],
+    [t('Audio packets received','Paquetes de audio recibidos'),audio?.packets],
     [t('Missing audio packets · this connection','Paquetes de audio que faltaron · esta conexión'),audio?.missing]
   ].filter(([,value])=>count(value)).map(([name,value])=>row(name,value)).join('')+totals;
 }

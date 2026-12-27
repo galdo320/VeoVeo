@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from nvr import api, common as C, screens
+from nvr import api, common as C, first_run, screens
 from testlab import test_dsm_account as fixture
 
 
@@ -182,6 +182,33 @@ class ScreenLinks(unittest.TestCase):
         self.assertEqual(self.call({}, self.owner, '/api/logout')[0], 200)
         self.assertEqual(self.call(poll)[0], 410)
 
+    def test_rename_persists_revocation_even_if_interrupted_before_notice(self):
+        linked = self.link()
+        db = C.db()
+        authenticated = db.execute('SELECT * FROM users').fetchone()
+        self.assertIsNone(first_run.change_account(
+            dict(user='new-owner', current=self.password), authenticated))
+        # Simulate a restart between the database commit and disconnecting
+        # the existing HTTP handlers. No session should reappear.
+        api.SESSIONS.clear()
+        self.assertEqual(first_run.administrator(), 'new-owner')
+        self.assertEqual(db.execute('SELECT COUNT(*) FROM viewer_links').fetchone()[0], 0)
+        for cookie in (self.owner, linked):
+            self.assertEqual(self.call({}, cookie, '/api/me', 'GET')[0], 401)
+
+    def test_rename_rolls_back_if_screen_invalidation_fails(self):
+        linked = self.link()
+        db = C.db()
+        authenticated = db.execute('SELECT * FROM users').fetchone()
+        db.execute("""CREATE TEMP TRIGGER reject_revocation BEFORE DELETE ON viewer_links
+                      BEGIN SELECT RAISE(ABORT, 'simulated write error'); END""")
+        self.assertEqual(first_run.change_account(
+            dict(user='new-owner', current=self.password), authenticated), 'storage')
+        api.SESSIONS.clear()
+        self.assertEqual(first_run.administrator(), self.user)
+        for cookie in (self.owner, linked):
+            self.assertEqual(self.call({}, cookie, '/api/me', 'GET')[0], 200)
+
     def test_tls_and_reset(self):
         kw = dict(tls=True, host='secure.example.org')
         cookie = self.link(**kw)
@@ -189,7 +216,11 @@ class ScreenLinks(unittest.TestCase):
         self.assertEqual(self.call({}, cookie, '/api/me', 'GET', **kw)[0], 200)
         self.assertEqual(self.call({}, cookie, '/api/me', 'GET')[0], 401)
         self.begin()
+        live_sessions = list(api.SESSIONS.values())
+        self.assertGreaterEqual(len(live_sessions), 2)
         api.revoke_access('Test account recovery')
+        self.assertTrue(all(s.get('revoked') for s in live_sessions))
+        self.assertFalse(api.SESSIONS)
         self.assertFalse(screens.pending)
         self.assertEqual(C.db().execute('SELECT COUNT(*) FROM viewer_links').fetchone()[0], 0)
         self.assertEqual(self.call({}, cookie, '/api/me', 'GET', **kw)[0], 401)

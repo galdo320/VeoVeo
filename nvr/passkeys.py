@@ -131,7 +131,7 @@ def serve(h):
                 with C.db() as db:
                     db.execute('BEGIN IMMEDIATE')
                     save(state)
-                    db.execute('DELETE FROM sessions')
+                    first_run._clear_access(db)
                 return h.account_changed('Passkey removed')
             if op in ('register', 'login'):
                 now = time.monotonic()

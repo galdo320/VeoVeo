@@ -561,16 +561,22 @@ def trim_cache(current, target=CLIP_CACHE_BYTES):
 
 
 # ───────────────────────────── HTTP ─────────────────────────────
-def revoke_access(message):
+def revoke_access(message, *, persisted=False):
     global _session_epoch
-    _session_epoch += 1
-    SESSIONS.clear()
-    passkeys.pending.clear()
-    screens.pending.clear()
-    C.db().execute('DELETE FROM viewer_links')
-    realtime.shutdown()
-    preview.shutdown()
-    C.log('web', message)
+    with _account_lock:
+        if not persisted:
+            with C.db() as db:
+                db.execute('BEGIN IMMEDIATE')
+                first_run._clear_access(db)
+        _session_epoch += 1
+        for session in SESSIONS.values():
+            session['revoked'] = True
+        SESSIONS.clear()
+        passkeys.pending.clear()
+        screens.pending.clear()
+        realtime.shutdown()
+        preview.shutdown()
+        C.log('web', message)
 
 
 def console_reset(data):
@@ -580,7 +586,7 @@ def console_reset(data):
         error = first_run.console_recovery(data, WEB_DIR)
         if error:
             return {'ok': False}
-        revoke_access('Local administrator recovered from DSM console')
+        revoke_access('Local administrator recovered from DSM console', persisted=True)
         return {'ok': True, 'user': first_run.administrator()}
 
 
@@ -1052,7 +1058,7 @@ class Handler(BaseHTTPRequestHandler):
             ev = C.db().execute('SELECT thumb FROM events WHERE id=?', (path.split('/')[-1].split('.')[0],)).fetchone()
             if not ev or not ev['thumb'] or not C.root_ok(ev['thumb']):
                 return self.send_error_json(404, 'no thumbnail')
-            return self.send_file(ev['thumb'], 'image/jpeg', 'private, max-age=3600')
+            return self.send_file(ev['thumb'], 'image/jpeg', 'private, no-store')
         if path.startswith('/api/snapshot/'):
             cam = path.split('/')[-1].split('.')[0]
             if not C.SAFE_ID.match(cam):
@@ -1141,7 +1147,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def account_changed(self, message):
         """Called under the account lock after revoking persisted sessions."""
-        revoke_access(message)
+        revoke_access(message, persisted=True)
         return self.send_json({'ok': True}, headers={'Set-Cookie': self.clear_cookie()})
 
     def login(self, data, *, action='login'):

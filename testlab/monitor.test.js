@@ -67,3 +67,17 @@ test('camera reception counters distinguish audio and video without inventing mi
   assert.equal(ctx.receptionRows({rtp_monitor:true,video_resyncs:1,video_clock_changes:3},row),
     'Video sequences recovered · total=1|Video clock changes · total=3|');
 });
+
+test('warn about missing input audio separately from muting or an unconfirmed track',()=>{
+  const local=vm.createContext({t:en=>en,now:()=>200000,state:{storage:{available:true},settings:{}}});
+  vm.runInContext(readFileSync(join(__dirname,'../web/monitor.js'),'utf8'),local);
+  const diagnostics={valid:true,rtp_monitor:true,rtp_video:{packets:1234},rtp_audio:{packets:123},
+    rtp_audio_idle_ms:12000};
+  const cam={enabled:true,status:'online',recording_enabled:true,recording:true,audio:true};
+  const shown=(h={},c={})=>local.cameraAdvice({...cam,...c,diagnostics:{...diagnostics,...h}},null,null,false)
+    .some(note=>note.title==='Audio stopped reaching the recorder');
+  assert.equal(shown(),true);
+  for(const opts of [{valid:false},{rtp_monitor:false},{rtp_audio:null},{rtp_video:null},
+    {rtp_audio_idle_ms:11999},{rtp_audio_idle_ms:0},{rtp_audio_idle_ms:'12000'}])assert.equal(shown(opts),false);
+  for(const opts of [{audio:false},{enabled:false},{recording:false},{status:'offline'}])assert.equal(shown({},opts),false);
+});

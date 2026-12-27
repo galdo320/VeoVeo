@@ -124,7 +124,7 @@ class OptionalSocket(unittest.TestCase):
 
 class Recovery(unittest.TestCase):
     def setUp(self):
-        self.session = object()
+        self.session = {'user':'lab'}
         self.source = SimpleNamespace(cid='gate',origin='tap',done=threading.Event(),
             viewers={'key':(self.session,time.monotonic()+20,'live-lease')})
         self.enterContext(patch.object(realtime, '_pool', {'gate':self.source}))

@@ -31,18 +31,29 @@ def enabled():
 
 def _exchange(method, path, sdp=None):
     # No redirects, proxies, or network destinations from the browser.
-    with closing(HTTPConnection('127.0.0.1', SIGNAL_PORT, timeout=3)) as client:
+    timeout = .5 if method == 'DELETE' else 3
+    with closing(HTTPConnection('127.0.0.1', SIGNAL_PORT, timeout=timeout)) as client:
         client.request(method, path, sdp, {'Content-Type': 'application/sdp'})
         res = client.getresponse()
         return res.status, res.getheader('Location', ''), res.read(65537)
 
 
 def _drop(path):
-    if path:
+    if not path:
+        return True
+    for _ in range(2):
         try:
-            _exchange('DELETE', path)
+            status, _, _ = _exchange('DELETE', path)
+            if 200 <= status < 300 or status in (404, 410):
+                return True
         except (HTTPException, OSError):
-            pass
+            continue
+    return False
+
+
+def _active(session):
+    return (isinstance(session, dict) and not session.get('revoked') and
+            session.get('expires', float('inf')) > time.time())
 
 
 def _offer(text):
@@ -219,14 +230,18 @@ class Source(threading.Thread):
                     break
                 old = []
                 with _lock:
-                    for key, (_, end, uri) in list(self.viewers.items()):
-                        if time.monotonic() >= end:
+                    for key, (owner, end, uri) in list(self.viewers.items()):
+                        if time.monotonic() >= end or not _active(owner):
                             old.append(uri)
                             del self.viewers[key]
                     if not self.viewers:
                         self.done.set()
                 for uri in old:
-                    _drop(uri)
+                    if not _drop(uri):
+                        # Do not leave a revoked viewer on a shared publisher
+                        # when the local media service cannot confirm DELETE.
+                        self.done.set()
+                        break
         finally:
             C.close_db()
             with _lock:
@@ -236,7 +251,8 @@ class Source(threading.Thread):
             self.ready.set()  # Release pending offers even on startup failure.
             end_process(self.proc)
             for uri in paths:
-                _drop(uri)
+                if not _drop(uri):
+                    break  # The publisher has already stopped.
 
     def connect(self, key, offer):
         path = '/' + self.path + '/whep'
@@ -257,12 +273,17 @@ class Source(threading.Thread):
             if not re.fullmatch(re.escape(path)+r'/[a-zA-Z0-9_-]{8,128}', uri):
                 break
             with _lock:
-                if key in self.viewers and not self.done.is_set():
-                    session, _, _ = self.viewers[key]
+                # The exchange ran outside the lock. A logout, timeout or
+                # account change during the POST takes precedence.
+                lease = self.viewers.get(key)
+                if (lease and lease[1] > time.monotonic() and _active(lease[0])
+                        and not self.done.is_set()):
+                    session = lease[0]
                     self.viewers[key] = (session, time.monotonic()+LEASE, uri)
                     self.established = True
                     return {'ok': True, 'answer': answer.decode(), 'viewer': key, 'source': self.origin}
-            _drop(uri)
+            if not _drop(uri):
+                self.done.set()
             break
         return 'media_unavailable'
 
@@ -275,13 +296,14 @@ def _renew(cid, key, session, release):
         viewer = src and src.viewers.get(key)
         if not viewer or viewer[0] is not session or src.done.is_set():
             return False
-        if not release and viewer[1]>time.monotonic():
+        if not release and _active(session) and viewer[1] > time.monotonic():
             src.viewers[key] = (session, time.monotonic()+LEASE, viewer[2])
             return True
         del src.viewers[key]
         if not src.viewers and (cid, 'recorder') in _pool:
             src.retire()
-    _drop(viewer[2])
+    if not _drop(viewer[2]):
+        src.done.set()
     return release
 
 
@@ -298,6 +320,8 @@ def request(cid, session, data):
         return 400, 'invalid_offer'
     key = secrets.token_urlsafe(18)
     with _lock:
+        if not _active(session):
+            return 401, 'ended'
         row = C.db().execute('SELECT * FROM cameras WHERE id=? AND enabled=1', (cid,)).fetchone()
         if not row or (row['video_codec'] or '').lower() not in ('h264','avc'):
             return 409, 'unsupported'
@@ -377,6 +401,8 @@ def stop_camera(cid):
 
 def logout(session):
     with _lock:
+        if isinstance(session, dict):
+            session['revoked'] = True
         for src in _pool.values():
             for key, (owner, _, uri) in list(src.viewers.items()):
                 if owner is session:
