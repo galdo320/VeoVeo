@@ -12,6 +12,44 @@ from testlab import test_playback
 
 
 class FrameTime(unittest.TestCase):
+    @staticmethod
+    def _idr_pair(payload):
+        # These helpers only inspect TS payloads and length-prefixed AVC data.
+        # Stuff a distinct following unit so the digest can't silently straddle it.
+        following = b'\x06' + b'\x9a'*600
+        avc = len(payload).to_bytes(4, 'big') + payload + len(following).to_bytes(4, 'big') + following
+        raw = b'\x00\x00\x01' + payload + b'\x00\x00\x00\x01' + following
+        packets = b''.join(b'\x47\x01\x00\x10' + raw[i:i+184].ljust(184,b'\xff')
+                           for i in range(0,len(raw),184))
+        return frame_time.picture_id(bytes(376)+packets), frame_time._mp4_id(avc,len(avc))
+
+    def test_different_pictures_with_a_shared_top_edge(self):
+        # The first macroblocks are often static. The clock must not require
+        # the moving subject to be in the first 128 bytes.
+        frames = []
+        for i in range(30):
+            payload = b'\x65' + b'@'*380 + bytes([20+i]) + b'Q'*1100
+            key, stored = self._idr_pair(payload)
+            self.assertIsNotNone(stored)
+            self.assertEqual(key,stored)
+            frames.append((key,2000*i))
+        self.assertEqual(len({k for k,_ in frames}),30)
+        live = [(k,1700000000000+pts) for k,pts in frames]
+        self.assertEqual(frame_time.estimate(live,frames,1700000000450,60000,1700000060200),
+                         1700000000000)
+        # Actual duplicate pictures are still ambiguous.
+        same = [(frames[0][0],t) for _,t in frames]
+        self.assertIsNone(frame_time.estimate([(k,1700000000000+t) for k,t in same],
+                                              same,1700000000450,60000,1700000060200))
+
+    def test_small_first_slice_and_incomplete_sample(self):
+        for size in (128,180,256,511,512,800):
+            with self.subTest(size=size):
+                live, recorded = self._idr_pair(b'\x65'+b'A'*(size-1))
+                self.assertIsNotNone(recorded)
+                self.assertEqual(live,recorded)
+        self.assertEqual(self._idr_pair(b'\x65'+b'A'*126),(None,None))
+
     def test_tap_discards_a_stale_or_unsafe_partial_prefix(self):
         tap = live_tap.LiveTap()
         sample = b'x'*564
@@ -24,6 +62,29 @@ class FrameTime(unittest.TestCase):
             self.assertIsNone(tap.stamp_prefix)
             self.assertFalse(tap.arrivals)
             identify.assert_not_called()
+
+    def test_index_accepts_redundant_composition_offsets_only_in_decode_order(self):
+        # Some writers include a composition column even with no B frames.
+        # Only use it to date a fragment whose first picture starts on time.
+        import struct
+        from nvr import filmstrip
+        def box(name, data):
+            return struct.pack('>I4s', len(data)+8, name) + data
+        def fragment(a,b,version=0):
+            header = box(b'tfhd',struct.pack('>IIIII',0x20038,1,7500,1000,0))
+            stamp = box(b'tfdt',struct.pack('>IQ',0x1000000,90000))
+            run = struct.pack('>IIII',0xb05|version,2,200,0)
+            run += struct.pack('>IIIIII',7500,1000,a,7500,1200,b)
+            return header+stamp+box(b'trun',run)
+        good=fragment(0,5319)
+        # The clock-repair path must still reject every composition table.
+        with self.assertRaises(ValueError):
+            filmstrip._run(good,0)
+        self.assertEqual(filmstrip._run(good,0,match_picture=True)[:5],
+                         (1,90000,[7500,7500],200,2200))
+        for a,b,version in ((1,0,0),(0,7500,0),(0,0xffffffff,0),(0,0,0x01000000)):
+            with self.assertRaises(ValueError):
+                filmstrip._run(fragment(a,b,version),0,match_picture=True)
 
     def test_two_clocks_and_conservative_fallback(self):
         nominal = 1700000000000

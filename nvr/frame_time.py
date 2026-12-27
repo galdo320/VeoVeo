@@ -13,9 +13,20 @@ import struct
 from . import filmstrip
 
 
-_SAMPLE = 128
+_MIN_SLICE = 128
+_SAMPLE = 512
 _LIMIT = 1536
 PREFIX_BYTES = 14 * 188
+
+
+def _picture_key(data, pos, size):
+    # The top of a picture can stay identical while the rest changes.
+    # Use more of the same bounded read. Keep short slices comparable
+    # without digesting bytes from the next NAL or a partial prefix.
+    count = _SAMPLE if size >= _SAMPLE else _MIN_SLICE
+    if size < count or pos+count > len(data):
+        return None
+    return hashlib.sha256(data[pos:pos+count]).digest()
 
 
 def picture_id(group):
@@ -45,10 +56,15 @@ def picture_id(group):
     pos = 0
     while (pos := data.find(b'\x00\x00\x01', pos)) >= 0:
         pos += 3
-        if pos+_SAMPLE > len(data):
+        if pos+_MIN_SLICE > len(data):
             return None
         if data[pos] & 31 == 5:
-            return hashlib.sha256(data[pos:pos+_SAMPLE]).digest()
+            end = data.find(b'\x00\x00\x01', pos+1, pos+_SAMPLE+4)
+            if end < 0:
+                return _picture_key(data, pos, _SAMPLE)
+            if data[end-1] == 0:
+                end -= 1
+            return _picture_key(data, pos, end-pos)
     return None
 
 
@@ -63,9 +79,7 @@ def _mp4_id(data, length):
         if not size or pos+size > length or pos >= len(data):
             break
         if data[pos] & 31 == 5:
-            if size >= _SAMPLE and pos+_SAMPLE <= len(data):
-                return hashlib.sha256(data[pos:pos+_SAMPLE]).digest()
-            break
+            return _picture_key(data, pos, size)
         pos += size
     return None
 
@@ -84,10 +98,10 @@ def _stamps(fd, shift):
             for name, origin, traf in filmstrip._boxes(body,pos+8):
                 if name != b'traf':
                     continue
-                track, base, _, offset, length, *_ = filmstrip._run(traf,origin)
+                track, base, _, offset, length, *_ = filmstrip._run(traf,origin,match_picture=True)
                 if track != video:
                     continue
-                # Only the known fragment layout without composition offsets.
+                # The first picture must be displayed at the fragment base.
                 if offset < size+8 or pos+offset+length > end:
                     raise ValueError
                 _, run = filmstrip._box(traf,b'trun')

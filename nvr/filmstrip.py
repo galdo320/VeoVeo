@@ -102,21 +102,23 @@ def _tracks(movie):
     return tracks[b'vide'], tracks.get(b'soun', (None, 0))
 
 
-def _run(traf, origin):
-    """The recorder writes one trun per traf, default-base-is-moof, no B-frame offsets."""
+def _run(traf, origin, *, match_picture=False):
+    """Read one default-base-is-moof run. Retiming never accepts composition offsets."""
     h, header = _box(traf, b'tfhd', origin)
     d, decode = _box(traf, b'tfdt', origin)
     r, run = _box(traf, b'trun', origin)
     flags, track, default, size, _ = struct.unpack('>IIIII', header)
     version, base = struct.unpack('>IQ', decode)
     options, count, offset = struct.unpack_from('>IIi', run)
-    if (flags != 0x20038 or version != 0x01000000 or options & ~0x305 or not options & 1
+    allowed = 0xb05 if match_picture else 0x305
+    if (flags != 0x20038 or version != 0x01000000 or options & ~allowed or not options & 1
             or not 0 < count <= 16384 or not default):
         raise ValueError
     start = 16 if options & 4 else 12
     explicit = bool(options & 0x100)
     sizes = bool(options & 0x200)
-    stride = 4 * (explicit + sizes)
+    composition = bool(options & 0x800)
+    stride = 4 * (explicit + sizes + composition)
     if len(run) != start + count * stride:
         raise ValueError
     durations = ([struct.unpack_from('>I', run, start+i*stride)[0] for i in range(count)]
@@ -125,6 +127,14 @@ def _run(traf, origin):
               if sizes else size * count)
     if not length or not min(durations) or default != durations[0]:
         raise ValueError
+    if composition:
+        # An audio conversion can introduce a composition column without
+        # reordering pictures. Match the first picture only at decode time,
+        # and only if each later picture is presented before the next DTS.
+        for i, duration in enumerate(durations):
+            delay, = struct.unpack_from('>I', run, start+(i+1)*stride-4)
+            if (i == 0 and delay) or delay >= duration:
+                raise ValueError
     return track, base, durations, offset, length, h+8, d+4, r+start if explicit else None
 
 
