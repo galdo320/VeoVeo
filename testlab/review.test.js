@@ -42,6 +42,57 @@ test('source times, speed, pause and pitch are consistent for both clock scales'
   }
 });
 
+// Model a WebKit decoder which starts at its default rate even though the
+// DOM already reports the speed picked during a paused seek.
+function recorder(kit=true,scale=2){
+  const live=readFileSync(join(__dirname,'../web/live.js'),'utf8');
+  const ui={speed:2,seek:1234,playing:true,sound:7};
+  const context=vm.createContext({ui,navigator:{userAgent:kit?'AppleWebKit':'AppleWebKit Chrome/1'},
+    audioBlocked:p=>{p.blocked=true;p.video.muted=true;}});
+  vm.runInContext(source,context);
+  vm.runInContext(live.slice(live.indexOf('function playRecording('),live.indexOf('function syncPlayback(')),context);
+  const rates=[];
+  let rate=ui.speed/scale,resolve,reject;
+  const video={paused:true,defaultPlaybackRate:1/scale,reviewScale:scale,muted:false,
+    get playbackRate(){return rate;},
+    set playbackRate(r){rates.push(r);rate=r;this.actual=r;},
+    play(){
+      this.paused=false;
+      this.actual=kit?this.defaultPlaybackRate:rate;
+      return new Promise((yes,no)=>{resolve=yes;reject=no;});
+    }};
+  const p={video,c:{id:7}};
+  context.playRecording(p);
+  return {ui,p,video,rates,resolve,reject};
+}
+test('WebKit starts at the file clock and commits the latest paused speed after play',async()=>{
+  for(const scale of [1,2]){
+    const {ui,video,rates,resolve}=recorder(true,scale);
+    assert.deepEqual(rates,[1/scale]);
+    ui.speed=3;
+    resolve();await Promise.resolve();
+    assert.deepEqual(rates,[1/scale,3/scale]);
+    assert.equal(video.actual*scale,3);
+  }
+  const {video,rates,resolve}=recorder(false);
+  resolve();await Promise.resolve();
+  assert.deepEqual(rates,[]);
+  assert.equal(video.actual,1);
+});
+test('a late play promise never changes a paused, replaced or discarded recording',async()=>{
+  for(const stop of [s=>s.ui.playing=false,s=>s.ui.seek=null,s=>s.video.paused=true,
+      s=>s.p.video={},s=>s.p.dead=true,s=>s.p.finished=true,s=>s.p.error=true]){
+    const s=recorder();
+    stop(s);s.resolve();await Promise.resolve();
+    assert.deepEqual(s.rates,[.5]);
+  }
+  const s=recorder();
+  s.p.video={muted:false};
+  s.reject({name:'NotAllowedError'});await new Promise(done=>setImmediate(done));
+  assert.equal(s.p.blocked,undefined);
+  assert.equal(s.p.video.muted,false);
+});
+
 test('preview changes only the movie time base and edit rates, never source bytes',async()=>{
   const header=box('ftyp',bytes(0,1));
   const media=box('mdat',bytes(1,9,65536),movie());

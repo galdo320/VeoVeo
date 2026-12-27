@@ -1115,10 +1115,19 @@ function changeReviewRate(rate){
   }
 }
 function playRecording(p){
-  p.video.play().catch(err=>{
+  const v=p.video;
+  // WebKit can expose the requested rate after a paused seek while the
+  // decoder starts at the original rate. Start from its matching clock,
+  // then commit the current choice when playback actually begins.
+  const restore=v.paused&&reviewWebKit()&&v.playbackRate!==v.defaultPlaybackRate;
+  if(restore)v.playbackRate=v.defaultPlaybackRate;
+  v.play().then(()=>{
+    if(restore&&p.video===v&&!p.dead&&!p.error&&!p.finished&&!v.paused&&ui.playing&&ui.seek!==null)
+      setVideoRate(v,ui.speed);
+  }).catch(err=>{
     // A fast seek, pause or disposal can reject the previous play promise.
     // Only an actual autoplay refusal should ask the listener for another tap.
-    if(err.name!=='NotAllowedError'||p.dead||p.error||p.finished||!ui.playing||
+    if(err.name!=='NotAllowedError'||p.video!==v||p.dead||p.error||p.finished||!ui.playing||
        ui.seek===null||ui.sound!==p.c.id||p.video.muted)return;
     audioBlocked(p);
     if(p.video.paused)playRecording(p);
