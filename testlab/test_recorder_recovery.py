@@ -78,6 +78,29 @@ class ClosedFileTiming(unittest.TestCase):
         self.report(190800, 190800)
         self.assertEqual(self.starts[-1], 130800)
 
+    def test_fast_silence_preserves_final_file_before_audio_drains(self):
+        self.report(60000, 60000)
+        w = self.writer
+        # Last picture reached the monitor 587 ms after its media timestamp.
+        # Audio kept arriving for the full timeout while video was silent.
+        w.stalled_tail = (w.pending, w.epoch, self.epoch + 120587)
+        self.report(125470, 125470)
+        self.assertEqual(self.starts, [0, 60000])
+        self.assertEqual(w.epoch, self.epoch)
+        # An unrelated close must still use its own evidence.
+        self.report(185470, 185470)
+        self.assertEqual(self.starts[-1], 125470)
+
+    def test_fast_silence_requires_a_complete_timeout_in_the_same_session(self):
+        w = self.writer
+        end = self.epoch + 60000
+        last = end + 611
+        w.stalled_tail = (w.pending, w.epoch, last)
+        for age in (4800, 4941, 4999, 5000, 7200, 10000, 15000):
+            self.assertTrue(w._tail_clock_matches(end, last + age))
+        for age in (-500, 0, 4799, 15001):
+            self.assertFalse(w._tail_clock_matches(end, last + age))
+
     def test_unrelated_or_stale_tail_cannot_adjust_the_clock(self):
         w = self.writer
         for path, epoch, progress, reported in (
@@ -186,6 +209,24 @@ class WriterRecovery(unittest.TestCase):
                  patch.object(C, 'log'), patch.object(record, 'end_process') as end:
                 w.supervise()
             self.assertEqual(end.call_args_list, [call(proc, stalled_input=True) if expected else call(proc)])
+
+    def test_unfinished_last_picture_is_a_close_not_a_packet_count(self):
+        w = self.writer
+        line = '[rtsp @ 0xdecaf] VeoVeo incomplete final H264 fragment'
+        w.stats['rtp_monitor'] = False
+        w.progress(line)
+        w.stats['rtp_monitor'] = True
+        w.progress(line + ' ignored')
+        self.assertNotIn('incomplete_tails', w.stats)
+        w.progress(line)
+        w.progress(line)
+        self.assertEqual(w.stats['incomplete_tails'], 1)
+        w.reset_reception()
+        w.progress(line)
+        self.assertEqual(w.stats['incomplete_tails'], 2)
+        self.assertNotIn('rtp_missing', w.stats)
+        self.assertNotIn('decaf', repr(w.stats))
+        self.assertFalse(w.stats['valid'])
 
     def test_per_track_reports_never_substitute_for_written_frames(self):
         w = self.writer

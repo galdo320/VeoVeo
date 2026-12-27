@@ -22,10 +22,10 @@ ROOT = 'https://github.com/galdo320/VeoVeo/releases/download/v' + VERSION + '/'
 BUNDLED = Path('/usr/local/share/veoveo')
 # gzip size and SHA-256, executable size and SHA-256
 PINS = {
-    'amd64': (1636288, '5a376f2b5382add9636f09bb2679ed03fbbaa777039a2bcfba368cb772fb6fc2',
-              3757232, '85bfe1838de6a366998fe6d92abcd93ec066f207d1b11bb2a58897115549dbce'),
-    'arm64': (1590809, '9d1acc2b773823eb98b28db20a7d11c45155410101f2c72ed9e4db4e079fda6a',
-              3278656, 'ca4b77942f079fd45fdd918bb688085b71b02e27130a4d95e28fa9bf88f01c40'),
+    'amd64': (1636610, 'd1400fd6b409c9a84209f5f42a49e22f310825a62f3bba6d190fe6a3e69691b3',
+              3757840, '44a002c27167b230351cd78f3603f29c41165136342be3d6ee952cd68be13c0f'),
+    'arm64': (1591366, '12284bdd7332c8cb55e5464c1d85314296edd515e5e7637e06ccbdabfcd142a6',
+              3279184, 'bbb3cfd6ac6d205e49b2e8b5b2cad1c789aa7d156c937db02c58fdc34cb0aab5'),
 }
 _available = False
 

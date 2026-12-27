@@ -58,4 +58,8 @@ test('camera reception counters distinguish audio and video without inventing mi
   assert.doesNotMatch(video,/audio/);
   assert.match(ctx.receptionRows({...report,rtp_audio:{missing:0}},row),/audio packets · this connection=0/);
   assert.equal(ctx.receptionRows({...report,rtp_audio:{missing:'<script>'}},row),video);
+  assert.equal(ctx.receptionRows({...report,incomplete_tails:'<script>'},row),video);
+  const tail='Incomplete final pictures · total=2|';
+  assert.equal(ctx.receptionRows({...report,incomplete_tails:2},row),video+tail);
+  assert.equal(ctx.receptionRows({rtp_monitor:true,incomplete_tails:2},row),tail);
 });

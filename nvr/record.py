@@ -34,6 +34,7 @@ _writers_lock = threading.Lock()
 # for the other track. Bound both waits well below the recorder watchdog.
 INTERLEAVE_US = '500000'
 SEGMENT_STALL = 'Recording segment did not close'
+FAST_SILENCE_MS = 4800
 SILENT_INPUT = 'Camera timestamps or video frames stopped advancing'
 RTP_MISSED = re.compile(r'RTP: missed ([1-9][0-9]{0,4}) packets?$')
 # Only bounded decimal fields from our recording helper leave the reader.
@@ -42,6 +43,7 @@ _RX_PREFIX = r'^(?:\[(?:in#[0-9]+/)?rtsp @ (?:0x)?[0-9a-fA-F]+\] )?VeoVeo '
 _RTP_FIELDS = ('packets', 'jumps', 'missing', 'reordered', 'duplicates', 'late', 'incomplete_idr')
 _RTP_SAMPLE = re.compile(_RX_PREFIX + r'RX ([VA])' + r' ([0-9]{1,20})' * len(_RTP_FIELDS))
 _RTP_GAP = re.compile(_RX_PREFIX + r'gap ([VA]) ([1-9][0-9]{0,4})')
+_TRUNCATED_TAIL = re.compile(_RX_PREFIX + 'incomplete final H264 fragment')
 
 
 def input_failure(line):
@@ -303,6 +305,7 @@ class Recorder(threading.Thread):
         """Counters in an RX report start at zero on each camera connection."""
         self.stats.pop('rtp_video', None)
         self.stats.pop('rtp_audio', None)
+        self.partial_tail_seen = False
         self.last_video_input = self.last_input_block = None
         self.regular_input = 0
 
@@ -628,7 +631,10 @@ class Recorder(threading.Thread):
         path, epoch, last_frame = self.stalled_tail
         return (path == self.pending and self.epoch == epoch and epoch > 0
                 and last_frame >= self.stats['started_ms'] > 0
-                and abs(reported_ms - last_frame - health.FRAME_MS) <= 5000
+                # The fastest watchdog can close this very part before five
+                # seconds of silence. A final report can still arrive over
+                # five seconds after the last encoded video timestamp.
+                and FAST_SILENCE_MS <= reported_ms - last_frame <= health.FRAME_MS + 5000
                 and abs(expected_ms - last_frame) <= 2500)
 
     def complete(self, line):
@@ -731,6 +737,13 @@ class Recorder(threading.Thread):
             # does not establish a damaged video frame or a broken writer.
             # Never persist FFmpeg text, which can contain access details.
             if self.stats.get('rtp_monitor'):
+                if _TRUNCATED_TAIL.fullmatch(line):
+                    # A disconnect in the middle of a slice does not tell us
+                    # how many packets were lost. Count that close only once.
+                    if not self.partial_tail_seen:
+                        self.partial_tail_seen = True
+                        self.stats['incomplete_tails'] = self.stats.get('incomplete_tails', 0) + 1
+                    return
                 sample = _RTP_SAMPLE.fullmatch(line)
                 if sample:
                     self.reception(sample)
@@ -798,7 +811,7 @@ class Recorder(threading.Thread):
                     and now - self.last_video_input >= 4.5
                     and now - self.frame_report >= 4.5
                     and (self.last_input_block is None or now - self.last_input_block > 15)):
-                return 4.8
+                return FAST_SILENCE_MS / 1000
             return 7.2
         return health.FRAME_MS / 1000
 

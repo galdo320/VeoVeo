@@ -10,7 +10,7 @@
  #if CONFIG_QSV
 --- a/fftools/ffmpeg.c
 +++ b/fftools/ffmpeg.c
-@@ -511,6 +511,24 @@
+@@ -511,6 +511,26 @@
  }
  
  const AVIOInterruptCB int_cb = { decode_interrupt_cb, NULL };
@@ -28,14 +28,16 @@
 +
 +static int interrupt_rtsp_input(void *ctx)
 +{
-+    return drain_requested() || decode_interrupt_cb(ctx);
++    /* The RTSP reader may briefly finish an open H.264 picture on the
++     * first TERM. All other AVIO users still see a nonzero interrupt. */
++    return drain_requested() ? 2 : decode_interrupt_cb(ctx);
 +}
 +
 +const AVIOInterruptCB drain_rtsp_cb = { interrupt_rtsp_input, NULL };
  
  static void ffmpeg_cleanup(int ret)
  {
-@@ -4348,11 +4366,14 @@
+@@ -4348,11 +4368,14 @@
      timer_start = av_gettime_relative();
  
  #if HAVE_THREADS
@@ -129,7 +131,7 @@
  
 +/* Never store pictures, endpoint information or credentials here. */
 +typedef struct VeoReception {
-+    int enabled, video, ordered, fu_open, broken_valid;
++    int enabled, video, ordered, fu_open, broken_valid, picture_open;
 +    uint32_t raw_ssrc, ordered_ssrc, fu_time, broken_time;
 +    uint16_t raw_seq, ordered_seq;
 +    int64_t report_at;
@@ -228,17 +230,34 @@
  static int rtp_parse_packet_internal(RTPDemuxContext *s, AVPacket *pkt,
                                       const uint8_t *buf, int len)
  {
-@@ -757,6 +828,9 @@
+@@ -756,6 +827,12 @@
+         // skip past RTP header extension
          len -= ext;
          buf += ext;
-     }
++    }
 +
-+    if (s->veo.enabled)
++    if (s->veo.enabled) {
++        if (s->veo.video)
++            s->veo.picture_open = !(flags & RTP_FLAG_MARKER);
 +        veo_ordered(s, buf, len, seq, timestamp, ssrc);
+     }
  
      if (s->handler && s->handler->parse_packet) {
-         rv = s->handler->parse_packet(s->ic, s->dynamic_protocol_context,
-@@ -787,6 +861,7 @@
+@@ -771,6 +848,13 @@
+         return AVERROR(EINVAL);
+     }
+ 
++    if (s->veo.video && st && rv >= 0) {
++        /* Track only accepted fragments of coded H.264 slices. A missing
++         * RTP marker alone does not prove that a picture is truncated. */
++        ffstream(st)->veo_unfinished_fu = len >= 3 && (buf[0] & 31) == 28 &&
++            (buf[1] & 31) >= 1 && (buf[1] & 31) <= 5 && !(buf[1] & 0x40);
++    }
++
+     // now perform timestamp things....
+     finalize_packet(s, pkt, timestamp);
+ 
+@@ -787,6 +871,7 @@
      }
      s->seq       = 0;
      s->queue_len = 0;
@@ -246,7 +265,7 @@
      s->prev_ret  = 0;
  }
  
-@@ -839,9 +914,12 @@
+@@ -839,9 +924,12 @@
          int pkt_missed  = s->queue->seq - s->seq - 1;
  
          if (pkt_missed < 0)
@@ -262,7 +281,7 @@
      }
  
      /* Parse the first packet in the queue, and dequeue it */
-@@ -900,12 +978,35 @@
+@@ -900,12 +988,35 @@
          rtcp_update_jitter(&s->statistics, timestamp, arrival_ts);
      }
  
@@ -299,7 +318,7 @@
          if (diff < 0) {
              /* Packet older than the previously emitted one, drop */
              av_log(s->ic, AV_LOG_WARNING,
-@@ -923,6 +1024,15 @@
+@@ -923,6 +1034,15 @@
              *bufptr = NULL;
              /* Return the first enqueued packet if the queue is full,
               * even if we're missing something */
@@ -315,3 +334,108 @@
              if (s->queue_len >= s->queue_size) {
                  av_log(s->ic, AV_LOG_WARNING, "jitter buffer full\n");
                  return rtp_parse_queued_packet(s, pkt);
+--- a/libavformat/rtsp.h
++++ b/libavformat/rtsp.h
+@@ -225,6 +225,8 @@
+ typedef struct RTSPState {
+     const AVClass *class;             /**< Class for private options. */
+     URLContext *rtsp_hd; /* RTSP TCP connection handle */
++    int veo_picture_open;
++    int64_t veo_finish_by;
+ 
+     /** number of items in the 'rtsp_streams' variable */
+     int nb_rtsp_streams;
+--- a/libavformat/rtsp.c
++++ b/libavformat/rtsp.c
+@@ -1722,6 +1722,25 @@
+     ffurl_closep(&rt->rtsp_hd);
+ }
+ 
++/* Limit a requested shutdown to the current interleaved picture. Cutting
++ * the TCP reader between two FU-A packets flushes a broken slice to MP4.
++ * Do not sleep or read ahead here. A second signal, a missing marker or a
++ * stalled socket must never leave the recorder waiting for another frame. */
++static int veo_rtsp_interrupt(void *opaque)
++{
++    AVFormatContext *s = opaque;
++    RTSPState *rt = s->priv_data;
++    int request = ff_check_interrupt(&s->interrupt_callback);
++    int64_t now;
++
++    if (request != 2 || !rt->veo_picture_open)
++        return request != 0;
++    now = av_gettime_relative();
++    if (!rt->veo_finish_by)
++        rt->veo_finish_by = now + 120000;
++    return now >= rt->veo_finish_by;
++}
++
+ int ff_rtsp_connect(AVFormatContext *s)
+ {
+     RTSPState *rt = s->priv_data;
+@@ -1905,12 +1924,18 @@
+         av_dict_free(&options);
+     } else {
+         int ret;
++        AVIOInterruptCB boundary = { veo_rtsp_interrupt, s };
++        AVIOInterruptCB *interrupt = &s->interrupt_callback;
+         /* open the tcp connection */
+         ff_url_join(tcpname, sizeof(tcpname), lower_rtsp_proto, NULL,
+                     host, port,
+                     "?timeout=%"PRId64, rt->stimeout);
++        if (s->iformat && s->interrupt_callback.callback &&
++            getenv("VEOVEO_RTSP_DRAIN") && !strcmp(getenv("VEOVEO_RTSP_DRAIN"), "1") &&
++            getenv("VEOVEO_RTSP_BURST") && !strcmp(getenv("VEOVEO_RTSP_BURST"), "1"))
++            interrupt = &boundary;
+         if ((ret = ffurl_open_whitelist(&rt->rtsp_hd, tcpname, AVIO_FLAG_READ_WRITE,
+-                       &s->interrupt_callback, NULL, s->protocol_whitelist, s->protocol_blacklist, NULL)) < 0) {
++                       interrupt, NULL, s->protocol_whitelist, s->protocol_blacklist, NULL)) < 0) {
+             err = ret;
+             goto fail;
+         }
+@@ -2250,11 +2275,13 @@
+     if (rt->transport == RTSP_TRANSPORT_RTP) {
+         int i;
+         int64_t first_queue_time = 0;
++        rt->veo_picture_open = 0;
+         for (i = 0; i < rt->nb_rtsp_streams; i++) {
+             RTPDemuxContext *rtpctx = rt->rtsp_streams[i]->transport_priv;
+             int64_t queue_time;
+             if (!rtpctx)
+                 continue;
++            rt->veo_picture_open |= rtpctx->veo.picture_open;
+             queue_time = ff_rtp_queued_packet_time(rtpctx);
+             if (queue_time && (queue_time - first_queue_time < 0 ||
+                                !first_queue_time)) {
+--- a/libavformat/internal.h
++++ b/libavformat/internal.h
+@@ -379,6 +379,7 @@
+     /* av_read_frame() support */
+     enum AVStreamParseType need_parsing;
+     struct AVCodecParserContext *parser;
++    int veo_unfinished_fu;
+ 
+     /**
+      * Number of frames that have been demuxed during avformat_find_stream_info()
+--- a/libavformat/demux.c
++++ b/libavformat/demux.c
+@@ -1254,8 +1254,18 @@
+             for (unsigned i = 0; i < s->nb_streams; i++) {
+                 AVStream *const st  = s->streams[i];
+                 FFStream *const sti = ffstream(st);
+-                if (sti->parser && sti->need_parsing)
++                if (sti->parser && sti->need_parsing) {
++                    /* The camera went away mid-slice. Only the open NAL is
++                     * incomplete. Keep all earlier packets and flush audio. */
++                    if (sti->veo_unfinished_fu && st->codecpar->codec_id == AV_CODEC_ID_H264) {
++                        av_log(s, AV_LOG_WARNING, "VeoVeo incomplete final H264 fragment\n");
++                        av_parser_close(sti->parser);
++                        sti->parser = NULL;
++                        sti->veo_unfinished_fu = 0;
++                        continue;
++                    }
+                     parse_packet(s, pkt, st->index, 1);
++                }
+             }
+             /* all remaining packets are now in parse_queue =>
+              * really terminate parsing */

@@ -76,6 +76,36 @@ class Camera(fakecam.Handler):
         self.connection.shutdown(socket.SHUT_WR)
 
 
+class StopCamera(fakecam.Handler):
+    """Pause inside an IDR or predicted picture until the recorder receives TERM."""
+
+    def pump(self):
+        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        seq = 65000
+        for frame, unit in enumerate(self.stream.aus):
+            packets, seq = fakecam.rtp_packets(unit, seq, frame * self.stream.tick, 12345)
+            data = [interleave(0, p) for p, _ in packets]
+            if frame == self.server.cut:
+                split = len(data) // 2
+                if split < 2 or packets[split][0][12] & 31 != 28:
+                    return
+                self.connection.sendall(b''.join(data[:split]))
+                self.server.open_slice.set()
+                if not self.server.terminate.wait(5):
+                    return
+                if self.server.finish:
+                    time.sleep(.04)
+                    try:
+                        self.connection.sendall(b''.join(data[split:]))
+                    except OSError:
+                        return
+                # Model an input that stays connected, even if its video stops.
+                self.server.closed.wait(5)
+                return
+            self.connection.sendall(b''.join(data))
+            time.sleep(.018)
+
+
 def fingerprints(stream):
     return [hashlib.sha256(unit['nals'][-1]).digest() for unit in stream.aus]
 
@@ -162,3 +192,58 @@ class BurstTests(unittest.TestCase):
         self.assertNotIn('VeoVeo gap V', err)
         self.assertEqual(counts['A'][2], 1)
         self.assertEqual(counts['V'][2], 0)
+
+    def check_stop(self, frame, finish):
+        writer = os.environ['VEO_TEST_WRITER']
+        name = 'stop-%d-%s' % (frame, finish)
+        dest = self.root / (name + '.mp4')
+        with patch.object(fakecam, 'MTU', 1440), fakecam.Server(('127.0.0.1', 0), StopCamera) as server:
+            server.cam = fakecam.Cam({'main': self.stream}, 1)
+            server.cut, server.finish = frame, finish
+            server.open_slice = threading.Event()
+            server.terminate = threading.Event()
+            server.closed = threading.Event()
+            thread = threading.Thread(target=server.serve_forever, args=(.03,), daemon=True)
+            thread.start()
+            try:
+                url = 'rtsp://127.0.0.1:%d/main' % server.server_address[1]
+                cmd = [writer, '-nostdin', '-hide_banner', '-loglevel', 'warning', '-thread_queue_size',
+                       '128', '-reorder_queue_size', '2', '-analyzeduration', '300000', '-probesize',
+                       '300000', '-rtsp_transport', 'tcp', '-timeout', '3000000', '-i', url,
+                       '-map', '0:v:0', '-c:v', 'copy', '-f', 'mp4', str(dest)]
+                with subprocess.Popen(cmd, stderr=subprocess.PIPE, text=True,
+                                      env=dict(os.environ, VEOVEO_RTSP_BURST='1', VEOVEO_RTSP_DRAIN='1')) as proc:
+                    try:
+                        self.assertTrue(server.open_slice.wait(6))
+                        time.sleep(.12)
+                        proc.terminate()
+                        server.terminate.set()
+                        errors = proc.communicate(timeout=2)[1]
+                        self.assertIn(proc.returncode, (0, 255), errors[-500:])
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+            finally:
+                server.terminate.set()
+                server.closed.set()
+                server.shutdown()
+                thread.join(2)
+        self.assertEqual('VeoVeo incomplete final H264 fragment' in errors, not finish)
+        annex = dest.with_suffix('.h264')
+        subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-i', str(dest), '-map', '0:v',
+                        '-c', 'copy', '-bsf:v', 'h264_mp4toannexb', str(annex)],
+                       check=True, stderr=subprocess.PIPE, timeout=10)
+        self.assertEqual(fingerprints(fakecam.Stream(annex, 20)), self.expected[:frame + int(finish)])
+        subprocess.run(['ffmpeg', '-v', 'error', '-xerror', '-nostdin', '-threads', '1', '-i',
+                        str(dest), '-map', '0:v', '-f', 'null', '-'],
+                       check=True, stderr=subprocess.PIPE, timeout=10)
+
+    def test_stop_waits_for_the_end_of_the_current_picture(self):
+        for frame in (30, 31):
+            with self.subTest(frame=frame):
+                self.check_stop(frame, True)
+
+    def test_stop_preserves_the_complete_prefix_if_the_camera_stalls_mid_slice(self):
+        for frame in (30, 31):
+            with self.subTest(frame=frame):
+                self.check_stop(frame, False)
