@@ -45,8 +45,16 @@ def _command(age):
     # Start decoding *before* the fault for reference pictures. Discard
     # the primer and pictures older than the live edge, including time
     # spent starting the child. Only encode the selected frames.
-    edge = f"{age/1000:.3f}+time(0)-{time.time():.3f}"
-    select_live = f"select='gte(t,{edge}-0.140)*(isnan(prev_selected_t)+gte(t-prev_selected_t,0.113))'"
+    elapsed = f"max(0,time(0)-{time.time():.3f})"
+    edge = f"({age/1000:.3f}+{elapsed})"
+    # A late burst after the primer can put every new picture just outside
+    # the normal 140 ms window. Only widen it when nothing fresh was
+    # selected. Stay near the live edge, never drain the old GOP as video.
+    waiting = f"if(isnan(prev_selected_t),{elapsed},{edge}-prev_selected_t)"
+    # The extra allowance must never reach back before this request.
+    window = f"if(gte({waiting},0.230),clip({elapsed},0.140,0.320),0.140)"
+    select_live = (f"select='gt(t,0)*gte(t,{edge}-{window})*"
+                   "(isnan(prev_selected_t)+gte(t-prev_selected_t,0.113))'")
     return [C.FFMPEG, '-nostdin', '-loglevel', 'error', '-filter_threads', '1',
             '-threads', '1', '-max_pixels', '9000000', '-protocol_whitelist', 'pipe',
             '-analyzeduration', '1', '-probesize', '32768', '-f', 'mpegts', '-i', 'pipe:0',

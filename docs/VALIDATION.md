@@ -1,5 +1,11 @@
 # VeoVeo preview validation
 
+## 0.9.17 Late pictures during live recovery
+
+1. Replay a damaged keyframe at full resolution in a four-camera grid. Compare an on-time source and the same source with a 115 ms delivery delay beginning on the damaged frame. Count distinct visible pictures and measure the longest interval between them. Record the original video pause separately.
+2. Check that a late decoder can show current pictures, skips its reference frame and rejects stale output. Verify that the primary video takes over immediately and that playback, sound and session checks are unchanged. Repeat with a short first read, two damaged keyframes, concurrent viewers and local descriptions enabled.
+3. Check upgrade from 0.9.16, automatic rollback and the signed package. Keep field results separate from controlled delays in a local replay.
+
 ## 0.9.16 Recovery and the first frame
 
 1. Compare the same damaged stream in both releases. Include an empty first read, a slow decoder and two damaged keyframes in a row. Check the video, sound, temporary pictures and the return to normal playback separately. Confirm that no retry survives a closed viewer or an expired session.

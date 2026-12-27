@@ -1,9 +1,12 @@
 """Local recovery must never bootstrap a new camera, lease or recording."""
 import io
 import os
+import re
+import shutil
 import socket
 import stat
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -209,6 +212,35 @@ class Recovery(unittest.TestCase):
         self.assertIn('-an',cmd)
         self.assertEqual(cmd[-1],'pipe:1')
         self.assertNotIn('rtsp',' '.join(cmd))
+
+    @unittest.skipUnless(shutil.which(bridge.C.FFMPEG), 'FFmpeg required')
+    def test_live_filter_handles_delayed_packets_without_showing_the_primer(self):
+        # Use the real filter with a deterministic arrival clock. The first
+        # two seconds stand for pictures preceding the damaged keyframe.
+        with patch.object(bridge, 'time', SimpleNamespace(time=lambda: 0)):
+            cmd = bridge._command(2000)
+        expression = cmd[cmd.index('-vf') + 1]
+
+        def selected(lateness):
+            clock = f'max(0,t-2+{lateness})'
+            vf = expression.replace('time(0)', clock) + ',showinfo=checksum=0'
+            result = subprocess.run(
+                [cmd[0], '-nostdin', '-hide_banner', '-nostats', '-filter_threads', '1',
+                 '-f', 'lavfi', '-i', 'color=size=64x48:rate=20:duration=3.5',
+                 '-an', '-vf', vf, '-f', 'null', '-'],
+                stderr=subprocess.PIPE, check=True, timeout=10, text=True)
+            return [float(t) for t in re.findall(r'pts_time:\s*([\d.]+)', result.stderr)]
+
+        for delay in (0, .120, .200, .310):
+            with self.subTest(delay=delay):
+                times = selected(delay)
+                self.assertGreaterEqual(len(times), 7)
+                self.assertGreaterEqual(times[0], 1.85 if delay < .14 else 2)
+                self.assertLessEqual(times[0], 2.1)
+                self.assertTrue(all(b-a >= .11 for a,b in zip(times, times[1:])))
+                self.assertLessEqual(times[-1], 3.5)
+        self.assertEqual(selected(.335), [])
+        self.assertEqual(selected(1.0), [])
 
     def test_only_paired_timestamps_from_the_filter_leave_the_decoder(self):
         command = [sys.executable, '-c', r"""
