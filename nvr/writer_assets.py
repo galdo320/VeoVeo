@@ -95,8 +95,12 @@ def _install(arch):
         with (BUNDLED / name).open('rb') as src:
             data = src.read(limit + 1)
     except FileNotFoundError:
-        from . import release_feed
-        data = release_feed._fetch(ROOT + name, limit)
+        # The dashboard stages only application modules. release_feed is
+        # exclusive to the image supervisor, outside this worker's package.
+        # Reuse the app's bounded GitHub client with this writer's pinned
+        # URL and length. No remote-access service is initialized here.
+        from .tailnet import download
+        data = download(ROOT + name, limit)
     program = expand(data, arch)
     folder = _folder(arch)
     for root in (folder.parent, folder):

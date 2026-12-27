@@ -4,10 +4,12 @@ import hashlib
 import os
 from pathlib import Path
 import stat
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
-from nvr import common as C, release_feed, writer_assets as writer
+from nvr import common as C, release_feed, tailnet, writer_assets as writer
 
 
 def pin(data):
@@ -29,7 +31,7 @@ class WriterTests(unittest.TestCase):
             patch.object(C, 'DATA_DIR', str(self.root)),
             patch.object(C, 'FFMPEG', 'ffmpeg'),
             patch.object(C, 'log'),
-            patch.object(release_feed, '_fetch', return_value=self.data),
+            patch.object(tailnet, 'download', return_value=self.data),
         ]
         for p in patchers:
             p.start()
@@ -54,18 +56,54 @@ class WriterTests(unittest.TestCase):
             self.assertEqual(exe.call_count,1)
         writer._install('amd64')
         self.assertEqual(self.target.read_bytes(), self.program)
-        release_feed._fetch.assert_not_called()
+        tailnet.download.assert_not_called()
 
     def test_valid_cache_is_offline_and_altered_assets_fail_closed(self):
         writer._install('amd64')
-        release_feed._fetch.assert_called_once_with(writer.ROOT + self.name, len(self.data))
+        tailnet.download.assert_called_once_with(writer.ROOT + self.name, len(self.data))
         writer._install('amd64')
-        release_feed._fetch.assert_called_once()
+        tailnet.download.assert_called_once()
         with self.assertRaises(ValueError):
             writer.expand(self.data+b'x', 'amd64')
         with patch.dict(writer.PINS, amd64=(*pin(self.data), *pin(b'wrong'))):
             with self.assertRaises(ValueError):
                 writer.expand(self.data, 'amd64')
+
+    def test_upgrade_without_the_image_bootstrap(self):
+        # Simulate the isolated directory an earlier image actually starts.
+        # A checkout or a process with a warm import cache hides this error.
+        app = self.root / 'app'
+        (app / 'nvr').mkdir(parents=True)
+        for source in Path(writer.__file__).parent.glob('*.py'):
+            if release_feed.allowed_file('nvr/' + source.name):
+                (app / 'nvr' / source.name).write_bytes(source.read_bytes())
+        self.assertFalse((app / 'nvr/release_feed.py').exists())
+        (app / 'fixture.gz').write_bytes(self.data)
+        script = r"""
+import io, os, sys, socket, urllib.request
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, str(Path.cwd()))
+from nvr import writer_assets as w
+assert Path(w.__file__).resolve().parent == Path.cwd() / 'nvr'
+w.C.DATA_DIR = str(Path.cwd())
+w.BUNDLED = Path.cwd() / 'empty'
+w.PINS = {'amd64': (int(sys.argv[1]), sys.argv[2], int(sys.argv[3]), sys.argv[4])}
+packed = Path('fixture.gz').read_bytes()
+class Response(io.BytesIO):
+    status = 200
+    headers = {'Content-Length': str(len(packed))}
+with patch.object(socket, 'getaddrinfo', side_effect=AssertionError('network')), \
+        patch.object(urllib.request.OpenerDirector, 'open', return_value=Response(packed)) as fetch:
+    w._install('amd64')
+    w._install('amd64')
+    assert fetch.call_count == 1
+    url = fetch.call_args.args[0]
+    assert getattr(url, 'full_url', url) == w.ROOT + w.asset('amd64')
+    os.close(w.checked_fd('amd64'))
+"""
+        subprocess.run([sys.executable, '-ISB', '-c', script, *map(str, writer.PINS['amd64'])],
+                       cwd=app, check=True, timeout=12)
 
     def test_no_symlink_or_hardlink_execution(self):
         writer._install('amd64')
