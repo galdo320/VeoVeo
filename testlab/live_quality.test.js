@@ -407,6 +407,55 @@ test('a new decoder can take over the shared feed only after presenting frames w
   assert.equal(view.offers.length,2);
 });
 
+test('a fresh probe keeps only its own cadence across a live handoff',()=>{
+  for(const mode of ['stall','burst','atHandoff','low','early','duplicate','stale','hidden','relay','playing']){
+    const view=liveTile(false),original=view.player;
+    const offer=stalledTap(view),p=offer.p,video=p.video;
+    const audio={muted:true,readyState:'live'};
+    Object.assign(video,{paused:false,readyState:4,videoWidth:2688,videoHeight:1520,currentTime:0,
+      srcObject:{getAudioTracks:()=>[audio]}});
+    let count=0;
+    p.recoverPicture=()=>{count++;};
+    if(mode==='relay')p.ice.source='recorder';
+    offer.play();
+    let index=0;
+    const show=gap=>{
+      view.advance(gap);
+      if(!index||mode!=='duplicate'||!audio.muted)index++;
+      video.show(view.ctx.performance.now(),{mediaTime:0,presentedFrames:index});
+    };
+    // Only a handful of callbacks may separate a faster decoder taking
+    // over and a damaged keyframe. The old player had already stalled.
+    const gap=mode==='low'?170:50;
+    if(mode!=='early')for(let i=0;i<6;i++)show(gap);
+    assert.equal(view.player,original);
+    assert.equal(p.frameAt,undefined);
+    assert.equal(count,0);
+    audio.muted=false;
+    show(gap);
+    show(gap);
+    assert.equal(view.player,p);
+    assert.equal(video.muted,false);
+    assert.equal(p.frameAt,undefined);
+    assert.equal(p.ready,false);
+    if(mode==='hidden')view.ctx.document.hidden=true;
+    if(mode==='stale')view.advance(460);
+    if(mode!=='atHandoff')show(gap);
+    if(mode==='burst'){show(269);show(51);}
+    if(mode==='playing')for(let i=0;i<6;i++)show(gap);
+    if(mode==='stale')assert.ok(count<=1);
+    else if(mode!=='burst')assert.equal(count,0);
+    if(mode==='playing')view.ctx.disposePlayer(p);
+    const before=count;
+    view.advance(224);
+    assert.equal(count,before,mode);
+    view.advance(1);
+    if(['stall','atHandoff','burst'].includes(mode))assert.equal(count,1,mode);
+    else assert.equal(count,mode==='stale'?before:0,mode);
+    assert.equal(view.offers.length,2);
+  }
+});
+
 test('continued packets cannot indefinitely postpone recorder recovery or force video-only quality',async()=>{
   const view=liveTile(false),p=view.player;
   vm.runInContext("pref('quality.gate','auto')",view.ctx);

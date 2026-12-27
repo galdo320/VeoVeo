@@ -172,6 +172,15 @@ test('a busy live decoder gets one bounded second chance on the original lease',
         now=583;
         check();
         await new Promise(resolve=>setImmediate(resolve));
+        if(cancel==='resumed'){
+          const next=timers.get(181);
+          assert.ok(next);
+          present(594);present(644);present(699);
+          timers.delete(181);
+          now=764;
+          next();
+          await new Promise(resolve=>setImmediate(resolve));
+        }
       }
     }
     const retryAllowed=!cancel||cancel==='queued';
@@ -182,6 +191,61 @@ test('a busy live decoder gets one bounded second chance on the original lease',
       assert.deepEqual(calls[0][1],calls[1][1]);
       assert.equal(calls[1][1].signal,calls[0][1].signal);
     }
+    assert.equal(timers.size,0);
+    assert.equal(p.stopPicture,null);
+  }
+});
+
+test('a late burst during a busy reply can end in a real stall',async()=>{
+  for(const mode of ['stall','keepsMoving','handoff','left']){
+    let now=267,id=0;
+    const timers=new Map(),media={},calls=[];
+    const video={paused:false,parentNode:media,isConnected:true,requestVideoFrameCallback(){},
+      getBoundingClientRect:()=>({width:300,height:180,left:0,top:0,bottom:180,right:300})};
+    const p={video,media,frameAt:42};
+    if(mode==='handoff'){p.previewAt=42;delete p.frameAt;}
+    const document={hidden:false,addEventListener(){},removeEventListener(){}};
+    const ctx=vm.createContext({document,innerWidth:900,innerHeight:600,AbortController,performance:{now:()=>now},
+      setTimeout(fn,ms){timers.set(++id,[now+ms,fn]);return id;},clearTimeout(k){timers.delete(k);},
+      async fetch(url,init){
+        calls.push([now,url,init]);
+        return {ok:false,status:503};
+      }});
+    const flush=()=>new Promise(resolve=>setImmediate(resolve));
+    async function until(at){
+      while(timers.size){
+        const [key,[due,fn]]=[...timers].sort((a,b)=>a[1][0]-b[1][0])[0];
+        if(due>at)break;
+        timers.delete(key);now=due;fn();await flush();
+      }
+      now=at;
+    }
+    vm.runInContext(script,ctx);
+    ctx.recoverPicture(p,'cameras/gate/webrtc','lease');
+    await flush();
+    // A busy decoder responds before the primary presents its last
+    // delayed frames. The second picture arrives inside the quiet check.
+    for(const t of [462,613]){
+      await until(t);
+      p.primaryDuringRecovery(t);
+      p.frameAt=t;
+    }
+    if(mode==='keepsMoving'){
+      for(const t of [657,707]){
+        await until(t);
+        p.primaryDuringRecovery?.(t);
+        p.frameAt=t;
+      }
+    }
+    if(mode==='left')video.isConnected=false;
+    await until(837);
+    assert.equal(calls.length,1);
+    await until(2000);
+    if(['stall','handoff'].includes(mode)){
+      assert.equal(calls.length,2,mode);
+      assert.equal(calls[1][0],838);
+      assert.strictEqual(calls[0][2].signal,calls[1][2].signal);
+    }else assert.equal(calls.length,1,mode);
     assert.equal(timers.size,0);
     assert.equal(p.stopPicture,null);
   }

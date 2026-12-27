@@ -62,6 +62,29 @@ class OptionalSocket(unittest.TestCase):
         feed.close()
         self.assertFalse(self.path.exists())
 
+    def test_recovery_primer_tracks_video_time_across_a_late_join(self):
+        def key(stamp, *, dts=False):
+            n = stamp % (1 << 33)
+            flags = 0x30 if dts else 0x20
+            pts = bytes((flags | (n >> 29 & 14) | 1, n >> 22 & 255,
+                         (n >> 14 & 254) | 1, n >> 7 & 255, (n << 1 & 254) | 1))
+            header = b'\x00\x00\x01\xe0\x00\x00\x80'
+            data = b'\xc0\x0a' + pts + b'\x11\0\x01\0\x01' if dts else b'\x80\x05' + pts
+            return taps.TABLES + (b'\x47\x41\x00\x31\x01\x40' + header + data).ljust(188, b'\xff')
+
+        for base in (0, 126000, (1 << 33) - 4500):
+            previous, current = key(base), key(base + 180000, dts=True)
+            self.assertEqual(live_tap._join_pts(previous), base)
+            for wall in (1.85, 2, 2.257, 2.405):
+                self.assertEqual(live_tap._reference_span(previous, current, wall), 2)
+            self.assertEqual(live_tap._reference_span(previous, current, 2.6), 2.6)
+            for invalid in (current[:-1], taps.IDR, key(base), key(base-90), key(base+270000)):
+                self.assertEqual(live_tap._reference_span(previous, invalid, 2.2), 2.2)
+            for i in (376, 379, 380, 381, 384, 388, 389, 390, 391, 393, 395):
+                broken = bytearray(current)
+                broken[i] = 255 if i == 380 else 0
+                self.assertIsNone(live_tap._join_pts(broken), i)
+
     def test_primer_avoids_decoding_stale_deltas_and_preserves_split_payloads(self):
         idr = taps.IDR + b'\x11' + taps.DELTA + b'\x00'*(live_tap.TS - 1)
         self.assertEqual(live_tap._primer(idr + taps.DELTA*39), idr)

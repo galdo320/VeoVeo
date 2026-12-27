@@ -75,6 +75,41 @@ def _join_point(data):
     return None
 
 
+def _join_pts(group):
+    """Read the first video PTS in a join buffer from our fixed TS muxer."""
+    if (len(group) < 3 * TS or group[:3] != b'\x47\x40\x00' or
+            group[TS:TS+3] != b'\x47\x50\x00'):
+        return None
+    # PAT and PMT precede the random-access packet. Its adaptation field
+    # usually includes a PCR and can vary in length. Never read past it
+    # into a following packet or search untrusted slice data for a PES.
+    packet = group[2*TS:3*TS]
+    if (packet[:3] != b'\x47\x41\x00' or packet[3] & 0xf0 != 0x30 or
+            not packet[4] or not packet[5] & 0x40):
+        return None
+    pes = packet[5 + packet[4]:]
+    if (len(pes) < 14 or pes[:4] != b'\x00\x00\x01\xe0' or pes[6] & 0xc0 != 0x80 or
+            not pes[7] & 0x80 or not 5 <= pes[8] <= len(pes)-9):
+        return None
+    a, b, c, d, e = pes[9:14]
+    if a >> 4 != pes[7] >> 6 or not (a & c & e & 1):
+        return None
+    return ((a & 14) << 29) | (b << 22) | ((c & 254) << 14) | (d << 7) | (e >> 1)
+
+
+def _reference_span(previous, group, elapsed):
+    # The decoder normalizes to the primer's PTS. If the new group
+    # arrived in a late burst, wall time between socket reads includes
+    # time absent from the stream. Match the actual distance between the two PTSs.
+    # Keep the full age of this group and the existing expiry checks.
+    a, b = _join_pts(previous), _join_pts(group)
+    if a is not None and b is not None:
+        span = ((b - a) % (1 << 33)) / 90000
+        if 0 < span <= MAX_GOP_AGE and abs(span - elapsed) <= MAX_GOP_IDLE:
+            return span
+    return elapsed
+
+
 def _primer(group):
     # Only used by the optional decoder. We need one picture for error
     # concealment, not two seconds of delta frames. This muxer repeats
@@ -241,7 +276,9 @@ class LiveTap:
             # Give the software decoder one reference for concealment.
             # The age prefix lets it skip the *display* of all previous frames.
             prev = self.previous if now - self.previous_start <= 2*MAX_GOP_AGE else b''
-            age = now - (self.previous_start if prev else self.gop_start)
+            age = now - self.gop_start
+            if prev:
+                age += _reference_span(prev, group, self.gop_start - self.previous_start)
             self.send(client, struct.pack('!I', round(age*1000)) + _primer(prev) + group)
         elif self.gop and time.monotonic() >= self.unsafe_until:
             self.send(client, self.gop)

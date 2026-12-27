@@ -189,9 +189,18 @@ function probeRTC(current,adopt,latency=false){
       poll=setInterval(verify,200);
       if(video.requestVideoFrameCallback){
         const sample={delivery:'rtc'};
-        const frame=(_,meta)=>{
+        const frame=(stamp,meta)=>{
           if(current.cancelProbe!==cancel)return;
-          if(frameAdvanced(sample,meta)){shown++;verify();}
+          if(frameAdvanced(sample,meta)){
+            // These callbacks belong to the same element and peer that
+            // will be revealed. Never borrow timing from the old player.
+            if(p.ice?.source==='tap'&&Number.isFinite(stamp)){
+              p.previewSteady=steadyLiveFrames(p,stamp);
+              p.previewAt=stamp;
+            }
+            shown++;
+            verify();
+          }
           if(current.cancelProbe===cancel)frameToken=video.requestVideoFrameCallback(frame);
         };
         frameToken=video.requestVideoFrameCallback(frame);
@@ -326,7 +335,8 @@ function recoverPicture(p,path,viewer,recording=null){
     return rect.width&&rect.height&&rect.bottom>0&&rect.top<innerHeight&&rect.right>0&&rect.left<innerWidth;
   }
   if(!visible())return;
-  const abort=new AbortController(), initial=p.frameAt;
+  const frame=()=>p.frameAt??p.previewAt;
+  const abort=new AbortController(), initial=frame();
   let showing,pending,note,timer,last=initial;
   function clear(img){
     if(!img)return;
@@ -350,7 +360,7 @@ function recoverPicture(p,path,viewer,recording=null){
   // damaged keyframe. Bound the grace period by time, independent of fps.
   // Never leave the overlay up or extend the original start-up deadline.
   if(!recording)p.primaryDuringRecovery=stamp=>{
-    if(initial==null||showing||stamp-initial>650||stamp<=last||p.frameAt!==last||
+    if(initial==null||showing||stamp-initial>650||stamp<=last||frame()!==last||
        p.dead||document.hidden||p.video.paused||!p.video.isConnected||
        p.video.parentNode!==p.media||p.video===document.pictureInPictureElement||!visible())return stop();
     clear(pending);
@@ -358,7 +368,7 @@ function recoverPicture(p,path,viewer,recording=null){
     last=stamp;
   };
   function show(bytes,at){
-    if(abort.signal.aborted||p.dead||document.hidden||p.frameAt!==last||p.video.paused)return stop();
+    if(abort.signal.aborted||p.dead||document.hidden||frame()!==last||p.video.paused)return stop();
     if(last!==initial&&performance.now()-last<225)return;
     clear(pending);
     const img=pending=new Image();
@@ -371,7 +381,7 @@ function recoverPicture(p,path,viewer,recording=null){
       const rejoining=initial==null&&!recording&&p.tapOnly&&p.recovery?.lostAt!=null;
       const width=p.video.videoWidth||(rejoining&&p.c.width);
       const height=p.video.videoHeight||(rejoining&&p.c.height);
-      if(p.frameAt!==last||p.dead||p.video.paused||!p.video.isConnected||p.video.parentNode!==p.media||
+      if(frame()!==last||p.dead||p.video.paused||!p.video.isConnected||p.video.parentNode!==p.media||
          img.naturalWidth!==width||img.naturalHeight!==height)return stop();
       if(recording&&Math.abs(recording.clock()-at)>180*recording.speed){
         clear(pending);
@@ -417,14 +427,15 @@ function recoverPicture(p,path,viewer,recording=null){
       // Keep the initial deadline, abort signal and existing viewer lease.
       if(!recording&&r.status===503&&!abort.signal.aborted){
         await new Promise(resolve=>setTimeout(resolve,240));
-        // A queued frame can race the busy response. Give the primary
-        // its normal 225 ms, once. Cancel the retry if video keeps moving.
-        const quietSince=last;
-        if(last!==initial&&!abort.signal.aborted){
+        // A burst can end during the quiet check. Follow its last frame
+        // within the original 650 ms grace and 1650 ms startup deadline.
+        // Still send at most one retry, only after 225 ms of silence.
+        while(last!==initial&&!abort.signal.aborted){
           const grace=Math.ceil(last+225-performance.now());
-          if(grace>0)await new Promise(resolve=>setTimeout(resolve,grace));
+          if(grace<=0)break;
+          await new Promise(resolve=>setTimeout(resolve,grace));
         }
-        if(abort.signal.aborted||p.stopPicture!==stop||last!==quietSince||p.frameAt!==last||p.dead||document.hidden||
+        if(abort.signal.aborted||p.stopPicture!==stop||frame()!==last||p.dead||document.hidden||
            p.video.paused||!p.video.isConnected||p.video.parentNode!==p.media||
            p.video===document.pictureInPictureElement||!visible())return;
         r=await send();
@@ -432,7 +443,7 @@ function recoverPicture(p,path,viewer,recording=null){
       // Confirm an ended publisher on the lease endpoint. A missing helper
       // alone must never close an otherwise valid viewer on an older server.
       if(!recording&&r.status===404&&!abort.signal.aborted&&p.stopPicture===stop&&
-         p.frameAt===initial&&!p.dead&&!document.hidden)p.checkStall?.();
+         frame()===initial&&!p.dead&&!document.hidden)p.checkStall?.();
       if(r.ok&&r.body?.getReader&&r.headers.get('Content-Type')==='application/octet-stream')
         return readRecovery(r.body.getReader(),recording?timed:show,!!recording);
     }).catch(()=>{}).finally(stop);

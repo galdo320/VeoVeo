@@ -335,7 +335,7 @@ function replaceFeed(p,quality,recovery,peer) {
 // Four of the last five intervals must be short. One delayed callback
 // should not hide a broken keyframe. Start over after an actual stall.
 function steadyLiveFrames(p,stamp){
-  const interval=stamp-p.frameAt;
+  const interval=stamp-(p.frameAt??p.previewAt);
   const recent=p.liveIntervals??=[];
   // A queued presentation can cancel the 225 ms timer before WebKit
   // delivers it. Allow one such gap after a run of fast frames. A second
@@ -589,6 +589,19 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   }
 
   let progress=performance.now(),position=0,blocked=false;
+  function watchPicture(stamp,steady) {
+    // An adopted tap may stall before its first *visible* callback.
+    // Use that decoder's own cadence without advancing playback stats.
+    clearTimeout(p.pictureTimer);
+    if(!steady||stamp<(p.nextPicture||0))return;
+    p.pictureTimer=setTimeout(()=>{
+      if(!active()||(!p.ready&&p.frameAt!=null)||document.hidden||blocked||p.queued||
+          (p.frameAt??p.previewAt)!==stamp||(p.resumedAt||0)>stamp||performance.now()-stamp>850||
+          !['connected','completed'].includes(p.ice?.state))return;
+      p.nextPicture=performance.now()+1450;
+      p.recoverPicture();
+    },225);
+  }
   function measuredFrame(stamp) {
     if(!active())return;
     if(p.primaryDuringRecovery)p.primaryDuringRecovery(stamp);
@@ -606,16 +619,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     if(p.delivery==='rtc'&&p.ice?.source==='tap'&&p.recoverPicture){
       // Time this from the last actual presentation. Waiting for the next
       // status poll can add another 250 ms. Never arm on a low-rate feed.
-      clearTimeout(p.pictureTimer);
-      if(steadyLiveFrames(p,stamp)&&stamp>=(p.nextPicture||0)){
-        p.pictureTimer=setTimeout(()=>{
-          if(!active()||!p.ready||document.hidden||blocked||p.queued||p.frameAt!==stamp||
-              (p.resumedAt||0)>stamp||performance.now()-stamp>850||
-              !['connected','completed'].includes(p.ice?.state))return;
-          p.nextPicture=performance.now()+1450;
-          p.recoverPicture();
-        },225);
-      }
+      watchPicture(stamp,steadyLiveFrames(p,stamp));
     }
     p.frameAt=stamp;
     if(!p.lastSample||stamp-p.lastSample>500){
@@ -926,6 +930,13 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     if(peer){
       p.refreshZones();
       playLive();
+      const age=performance.now()-p.previewAt;
+      if(p.ice?.source==='tap'&&p.recoverPicture&&age>=0&&age<=130){
+        watchPicture(p.previewAt,p.previewSteady);
+      }else{
+        delete p.previewAt;
+        delete p.liveIntervals;
+      }
       return;
     }
     if(document.hidden)return parkPeer();
