@@ -139,6 +139,43 @@ class RecordingTiming(unittest.TestCase):
                 decode.assert_called_with(file.fileno(), expected)
 
     @unittest.skipUnless(shutil.which(C.FFMPEG) and shutil.which(C.FFPROBE), 'requires FFmpeg')
+    def test_long_hold_with_small_aac_gap_requires_both_clocks(self):
+        def movie(seconds, jump, hold=85):
+            # A single dropped video frame, plus a separate AAC timestamp jump.
+            return subprocess.check_output([
+                C.FFMPEG, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=128x72:rate=20:duration=60',
+                '-f', 'lavfi', '-i', f'sine=sample_rate=16000:duration={seconds}',
+                '-vf', f"select='not(eq(n,500))',setpts='if(eq(N,0),PTS,PTS+{hold})'", '-vsync', '0',
+                '-c:v', 'libx264', '-threads', '2', '-g', '40', '-sc_threshold', '0', '-bf', '0',
+                '-af', f"asetpts='PTS+if(gte(N,160000),{jump}/TB,0)+0.064/TB'", '-c:a', 'aac',
+                '-movflags', '+frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1'], timeout=20)
+        source = movie(59.5, .128)
+        fix = self.inspect(source, 64250)
+        self.assertIsNotNone(fix)
+        self.assertTrue(fix.verified_lead)
+        self.assertEqual((fix.duration_ms, fix.shift_ms), (60000, 4250))
+        self.assertEqual(fix, self.inspect(source))
+        corrected = apply(source, fix)
+        self.assertIsNone(self.inspect(corrected))
+        def packets(data):
+            return json.loads(subprocess.check_output([
+                C.FFPROBE, '-v', 'error', '-show_entries', 'packet=stream_index,pts_time,pos,size',
+                '-of', 'json', 'pipe:0'], input=data, timeout=10))['packets']
+        before, after = packets(source), packets(corrected)
+        self.assertEqual([p for p in before if p['stream_index']], [p for p in after if p['stream_index']])
+        self.assertEqual([round(float(p['pts_time'])*1000) for p in after if not p['stream_index']],
+                         [n*50 for n in range(1200) if n != 500])
+        for p in before:
+            pos, size = int(p['pos']), int(p['size'])
+            self.assertEqual(source[pos:pos+size], corrected[pos:pos+size])
+        # Do not relax checks on short holds, actual elapsed time, large
+        # sound gaps, or a track whose timestamps disagree with its length.
+        for seconds, jump, hold in [(59.5, .128, 16), (59.5, 0, 85), (59.5, .32, 85),
+                                    (59.32, .128, 85), (64.2, 0, 85)]:
+            with self.subTest(seconds=seconds, jump=jump, hold=hold):
+                self.assertIsNone(self.inspect(movie(seconds, jump, hold), 60000+hold*50))
+
+    @unittest.skipUnless(shutil.which(C.FFMPEG) and shutil.which(C.FFPROBE), 'requires FFmpeg')
     def test_short_lead_needs_independent_audio_and_preserves_a_later_frame_gap(self):
         def movie(length, drop):
             return subprocess.check_output([

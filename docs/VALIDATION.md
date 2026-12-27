@@ -5,6 +5,7 @@
 1. Replay a damaged keyframe at full resolution in a four-camera grid. Compare an on-time source and the same source with a 115 ms delivery delay beginning on the damaged frame. Count distinct visible pictures and measure the longest interval between them. Record the original video pause separately.
 2. Check that a late decoder can show current pictures, skips its reference frame and rejects stale output. Verify that the primary video takes over immediately and that playback, sound and session checks are unchanged. Repeat with a short first read, two damaged keyframes, concurrent viewers and local descriptions enabled.
 3. Check upgrade from 0.9.16, automatic rollback and the signed package. Keep field results separate from controlled delays in a local replay.
+4. Test a long first frame alongside a brief gap in AAC and a missing video frame later in the recording. Check that the audio timing, missing frame and encoded packets stay intact. Reject short, ambiguous or conflicting corrections.
 
 ## 0.9.16 Recovery and the first frame
 

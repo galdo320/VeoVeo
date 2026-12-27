@@ -329,7 +329,12 @@ def timing_fix(fd, indexed_ms):
                 return None
             count_ms = round(audio_packets*1024*1000 / audio_scale)
             timed_ms = round(tracks[audio]*1000 / audio_scale)
-            if (abs(corrected-count_ms) > 400 or abs(count_ms-timed_ms) > 180
+            # A brief AAC gap can leave fewer packets than its clock spans.
+            # Allow up to 100 ms more missing sound only for a multi-second
+            # first hold when the audio clock itself confirms the minute.
+            small_gap = (excess >= 2*scale and count_ms < timed_ms <= corrected
+                         and corrected-timed_ms <= 400 and corrected-count_ms <= 500)
+            if ((abs(corrected-count_ms) > 400 and not small_gap) or abs(count_ms-timed_ms) > 180
                     or abs(raw_ms-count_ms)-abs(corrected-count_ms) < 200
                     or abs(raw_ms-timed_ms)-abs(corrected-timed_ms) < 200):
                 return None
