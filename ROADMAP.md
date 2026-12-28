@@ -1,16 +1,26 @@
 # VeoVeo roadmap
 
-The milestones below describe the intended order of work. This source tree covers the 0.9 preview series. The 1.0 validation work is still in progress. Dates and hardware support depend on testing.
+VeoVeo is in preview. [Downloads](https://github.com/galdo320/VeoVeo/releases) lists available installers. [Validation notes](docs/VALIDATION.md) describe what has been tested and where more evidence is needed.
 
-| Milestone | What changes for the user | Evidence needed |
+## Current work
+
+**0.9.21 · iPhone and iPad** — Build the native viewer for both screen sizes. Test private pairing, live audio, recording playback, activity and clip export. Keep cameras on a common timeline through brief transport delays. Repair damaged activity pictures from the matching event when possible. Verify the mobile project in both simulators before physical device testing.
+
+## Planned
+
+| Milestone | Focus | How we will check it |
 | --- | --- | --- |
-| **0.8 · Preview** | One project per installation, integrated WebRTC and HLS, browser updates, desktop launchers and a Synology setup assistant | Repeated first installs and migrations on real DSM, macOS and Windows systems. Verify local playback, audio, updates and recovery. |
-| **0.9 · Local AI and hardware acceleration** | Optional on-device detection and supported hardware decoding. Keep recording when the detector stops. | Compare accuracy and false alarms on consented samples. Measure CPU, memory, dropped frames and thermals. Prove CPU fallback and model disablement. |
-| **1.0 · Stable recorder** | Supported platform matrix, predictable upgrades and documented backup restoration | Long-running tests across camera vendors, reboot and disk pressure recovery, verified restores, accessibility checks and independent review. |
-| **1.1 · Native mobile clients** | iOS and Android apps for viewing, events and clip export | A versioned client API, private pairing, device-specific session revocation and tests on physical phones and tablets. |
+| **0.9.22** | Notifications, widgets and family access | Verify per-camera permissions, revocation and what appears on a locked screen. |
+| **0.9.23** | Mac performance | Compare recording continuity, CPU and memory on Intel and Apple silicon hardware. |
+| **0.9.24** | Security, recovery and extended testing | Exercise updates, restarts, interrupted connections, low disk space and backup restoration. |
+| **1.0** | First stable release | Publish a supported device matrix after extended tests with multiple camera brands, accessibility checks and independent review. |
 
-## Design priorities
+## Recent previews
 
-Recording takes priority over live viewing, thumbnails and analysis. Future detection workers should consume bounded samples, release resources under pressure and record model provenance with each event. Hardware acceleration should be opt-in until fallback is proven. Browser access remains available as native apps are developed.
+| Milestone | Work delivered |
+| --- | --- |
+| **0.9.20** | Activity picture checks and playback fixes. The wider interface redesign continues across devices. |
+| **0.9.19** | Shared playback timing and local AI descriptions, including checks for brake lights at night. |
+| **0.9.18** | Recovery from frozen video, damaged H.264 frames and reconnects. |
 
-Useful field reports include the platform, camera model, codec, number of active streams, browser, playback mode and whether a failure also affected recordings. Omit camera URLs, addresses, logins and footage.
+Milestones can change as testing uncovers problems. To report a timing issue, include the platform, camera model, codec, playback speed and whether it also happens live. Leave out addresses, account details and private footage.

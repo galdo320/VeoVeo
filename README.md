@@ -17,7 +17,7 @@
 | **Mac** | `macOS.zip` | [Intel or Apple silicon](docs/INSTALL.md#mac) · [Notarization pending](macos/README.md) |
 | **Windows** | `Windows (Docker).zip` | [Windows with Docker Desktop](docs/INSTALL.md#windows) |
 
-[Update a recorder](docs/UPDATES.md) · [Connect another screen](docs/CONNECT.md) · [Screenshots and demo](docs/TOUR.md)
+[Update a recorder](docs/UPDATES.md) · [Connect another screen](docs/CONNECT.md) · [Screenshots and demo](docs/TOUR.md) · [Roadmap](ROADMAP.md)
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/light.jpg">
