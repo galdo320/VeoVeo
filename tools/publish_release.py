@@ -144,7 +144,8 @@ def _publish(stage, names):
     # gh splits file#label locally. Keep the checked names for old updaters and direct URLs.
     uploads = [f'{name}#{asset_label(name, release.VERSION)}' for name in names]
     _run('gh', 'release', 'create', tag, '-R', REPO, '--verify-tag', '--prerelease',
-         '--latest=false', '--title', f'VeoVeo {release.VERSION}', '--notes-file', NOTES, *uploads, cwd=stage)
+         '--latest=false', '--title', f'VeoVeo {release.VERSION} · Release notes and update files',
+         '--notes-file', NOTES, *uploads, cwd=stage)
 
 
 def review(assets, notes, *, publish=False):

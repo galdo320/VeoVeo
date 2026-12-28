@@ -5,19 +5,19 @@
   </picture>
 </h1>
 
-<p align="center">Record ONVIF and RTSP cameras locally. Watch live, compare recordings on one timeline and save MP4 clips.</p>
+<p align="center">Record ONVIF and RTSP cameras locally. Watch live, review cameras on one timeline and save MP4 clips.</p>
 
 ## Downloads
 
-**VeoVeo 0.9.20 · Preview** &nbsp; [Release notes](https://github.com/galdo320/VeoVeo/releases/tag/v0.9.20) · [All releases](https://github.com/galdo320/VeoVeo/releases)
+**[Download VeoVeo](https://github.com/galdo320/VeoVeo/releases)** · Choose one preview installer for the device that records your cameras.
 
-| Platform | Download | Requirements |
+| Device | Choose in Downloads | Setup guide |
 | --- | --- | --- |
-| **Synology** | [VeoVeo 0.9.20 - Synology.spk](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-0.9.20-0044-x86_64.spk) | x86-64 · DSM 7.2.1+ · Container Manager |
-| **Mac** | [VeoVeo 0.9.20 - macOS.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-0.9.20-macOS-universal.zip) | macOS 12+ · Intel or Apple silicon · [Notarization pending](macos/README.md) |
-| **Windows** | [VeoVeo 0.9.20 - Windows (Docker).zip](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-Windows-0.9.20.zip) | [Docker Desktop](docs/DESKTOP.md) |
+| **Synology NAS** | `Synology.spk` | [x86-64 NAS with Container Manager](docs/INSTALL.md#synology-nas) |
+| **Mac** | `macOS.zip` | [Intel or Apple silicon](docs/INSTALL.md#mac) · [Notarization pending](macos/README.md) |
+| **Windows** | `Windows (Docker).zip` | [Windows with Docker Desktop](docs/INSTALL.md#windows) |
 
-[Installation](docs/INSTALL.md) · [Updates](docs/UPDATES.md) · [Connect a device](docs/CONNECT.md) · [Offline demo](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-Demo.html) · [Screenshots](docs/TOUR.md)
+[Update a recorder](docs/UPDATES.md) · [Connect another screen](docs/CONNECT.md) · [Screenshots and demo](docs/TOUR.md)
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/light.jpg">

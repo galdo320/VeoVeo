@@ -1,6 +1,6 @@
 # Install VeoVeo on Synology
 
-**[Download VeoVeo-0.9.20-0044-x86_64.spk](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-0.9.20-0044-x86_64.spk)** · Preview for first installations
+**[Download VeoVeo for Synology](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20-downloads/VeoVeo-0.9.20-Synology.spk)** · Preview for first installations
 
 **Already recording?** Keep your current installation and use the [dashboard updater](UPDATES.md) for compatible 0.8 and 0.9 releases. This SPK starts a new recorder and cannot import an existing project. See the [0.7 migration guide](MIGRATION.md) for older systems.
 
@@ -72,7 +72,9 @@ Once an account exists, a compatible local network can show the recorder to VeoV
 
 ## Verify the download independently
 
-The release includes the SPK, a detached RSA signature, the publisher's public key and SHA-256 checksums. The [offline verifier](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/Verify-VeoVeo.html) includes instructions for an optional OpenSSL check.
+The [technical release](https://github.com/galdo320/VeoVeo/releases/tag/v0.9.20) includes the SPK, a detached RSA signature, the publisher's public key and SHA-256 checksums. The [offline verifier](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/Verify-VeoVeo.html) includes instructions for an optional OpenSSL check.
+
+The installer on the Downloads page is byte-for-byte identical to the package in the technical release. The offline verifier accepts either SPK filename. When checking filenames against the signed release inventory, `VeoVeo-0.9.20-Synology.spk` corresponds to `VeoVeo-0.9.20-0044-x86_64.spk`.
 
 - SPK SHA-256 `e309933b70d2e95a80c397ad369594dcca01d00670c2ce9761e1230ec0ffd848`
 - Public key file SHA-256 `cba60f9dbf626463dd968e754eaaa20691e325cf6bab7219b836c2c65e4a17c5`

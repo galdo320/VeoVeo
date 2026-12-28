@@ -55,11 +55,21 @@ def download_table(version, spk):
 
 
 def format_notes(notes, version, spk):
-    """Show the platform choices once. Keep the original notes and all warnings."""
+    """Keep compatibility files separate from the three choices for a new recorder."""
     table = download_table(version, spk)
-    if table in notes:
+    site = 'https://github.com/galdo320/VeoVeo'
+    intro = (f'**[Get the installers]({site}/releases/tag/v{version}-downloads)** '
+             'for a new recorder. On an existing Synology package, use **Settings → Updates**. '
+             'Recording pauses briefly during the update.')
+    if notes.startswith(intro) and table in notes:
         return notes
-    return (f'## Downloads\n\n{table}\n\n'
-            'Choose one download for a new recorder. For an existing Synology package, '
-            'use **Settings → Updates**. Read the installation notes before continuing.\n\n'
-            + notes)
+    return '\n\n'.join([
+        intro,
+        '<details>\n<summary>Release notes and upgrade instructions</summary>',
+        notes.strip(),
+        '</details>',
+        '<details>\n<summary>Original filenames for checksum verification</summary>',
+        'The installer downloads contain identical bytes. The updater and checksum list use these original names.',
+        table,
+        '</details>',
+    ]) + '\n'

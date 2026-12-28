@@ -2,8 +2,7 @@
 
 [VeoVeo](../README.md) · [Downloads](../README.md#downloads) · [Releases](https://github.com/galdo320/VeoVeo/releases)
 
-**[Download VeoVeo for Synology · 0.9.20 preview](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-0.9.20-0044-x86_64.spk)**
-One `.spk` file for a new installation on an Intel or AMD **x86-64** NAS. Keep the file intact.
+[Synology NAS](#synology-nas) · [Mac](#mac) · [Windows](#windows) · [Connect another screen](#connect-another-screen)
 
 **Already using the VeoVeo package?** Use **Settings → Updates → Check for updates → Install → Install now**. Keep your existing installation in place. Recording pauses briefly while the services restart. [Update and rollback guide](UPDATES.md) · [Moving from 0.7](MIGRATION.md)
 
@@ -11,14 +10,45 @@ One `.spk` file for a new installation on an Intel or AMD **x86-64** NAS. Keep t
 
 ## Synology NAS
 
+**[Download VeoVeo for Synology](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20-downloads/VeoVeo-0.9.20-Synology.spk)** · One SPK for a new recorder
+
 You need DSM **7.2.1-69057** or later, **Container Manager 20.10.23-1432** or later, space for recordings and a trusted private LAN. Reserve TCP 8099 and UDP 8189 on the NAS. This SPK supports x86-64 only.
 
 1. **Get ready.** Sign in to DSM as a local administrator. In **Package Center**, install or start **Container Manager**. To check the downloaded package, open the [offline verifier](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/Verify-VeoVeo.html) on your computer and select the SPK. Look for **Signature verified**.
-2. **Install one file.** In **Package Center → Manual Install**, select `VeoVeo-0.9.20-0044-x86_64.spk`. Review the third-party notice and choose a volume with space for your video.
+2. **Install one file.** In **Package Center → Manual Install**, select `VeoVeo-0.9.20-Synology.spk`. Review the third-party notice and choose a volume with space for your video.
 3. **Create your VeoVeo account.** Enter a username and a separate password of at least 12 characters. Confirm it. Leave **NAS IPv4 address** blank on a single private LAN. Keep **Run after installation** enabled and finish.
 4. **Open VeoVeo** from Package Center and sign in. Save your recovery file in **Settings**, then [add your first camera](#add-a-camera-and-verify-recording). Other devices on the same subnet can use the NAS address with port 8099.
 
 The package includes the dashboard, recording and motion services, discovery, storage manager, updater and WebRTC. It loads both images locally and creates the project for you. You can skip the ZIP, terminal, setup code and network files.
+
+## Mac
+
+**[Download VeoVeo for Mac](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20-downloads/VeoVeo-0.9.20-macOS.zip)** · One ZIP for Intel and Apple silicon
+
+This preview targets **macOS 12 Monterey or later** on Intel and Apple silicon. The app is signed locally for testing. Apple distribution signing, notarization and a performance check on a 2015 Intel Mac are pending. If macOS blocks the download, keep your security settings in place. You can also use the [Mac Docker kit](DESKTOP.md).
+
+1. Unzip `VeoVeo-0.9.20-macOS.zip` and open **VeoVeo.app**. It includes the recorder, viewer, media tools and local AI engine. You can skip Docker, Terminal and the developer source archive.
+2. Choose **This Mac → Test this Mac with 4 cameras** to check performance with built-in test signals. Keep the window visible. The test uses a temporary account and deletes its own recordings afterward.
+3. Choose **This Mac → Open recorder** to create a local account and add your cameras. Keep the app running to record. The local recorder is accessible only on this Mac. To watch an existing VeoVeo installation, choose **Other recorder** and enter the address you use in Safari. That recorder keeps its own version, videos and models.
+
+[Installation, testing and model guide](../macos/README.md) · [Developer build instructions](../macos/BUILD.md) · [Media sources](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-0.9.20-macOS-media-sources.zip)
+
+## Windows
+
+**[Download VeoVeo for Windows](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20-downloads/VeoVeo-0.9.20-Windows-Docker.zip)** · Requires [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/)
+
+The first build needs internet access and can take several minutes. Only the computer that records your cameras needs the ZIP.
+
+1. Install and open **Docker Desktop**. Wait for the engine to start. On Windows, use Linux containers.
+2. Extract `VeoVeo-0.9.20-Windows-Docker.zip` to a private folder with enough disk space. Open the extracted `VeoVeo` folder. Keep it in place.
+3. Double-click **Start VeoVeo.cmd**. Leave the window open while the project builds. The launcher opens the browser and selects the setup file.
+4. Continue with [first sign-in for ZIP installations](#first-sign-in-for-zip-installations). Reopen the dashboard on the same computer at [127.0.0.1:8099](http://127.0.0.1:8099/). Keep the computer awake and Docker Desktop running to record. [Desktop troubleshooting](DESKTOP.md#if-startup-stops)
+
+## First sign-in for ZIP installations
+
+These steps apply to the Docker downloads. The native Mac preview creates the account in its own window.
+
+The first start of a new ZIP installation creates **setup/VeoVeo-Setup.txt** inside the project folder. Open it in File Station on the NAS, Finder on Mac or File Explorer on Windows. Copy the one-time code into the welcome screen and choose a VeoVeo password with at least 12 characters. Setup signs you in automatically. Use **admin** for subsequent sign-ins. You can change both fields later in **Settings → Username and password**. If the dashboard offers a recovery file, keep it private.
 
 ## Connect another screen
 
@@ -46,36 +76,6 @@ Once connected, leave **Automatic updates** on under **Settings → Remote acces
 
 [iPhone setup and troubleshooting](TAILSCALE.md) · [Local latency measurements and limits](VALIDATION.md#0813-remote-access-on-synology)
 
-## Mac app · 0.9.20 preview
-
-This preview targets **macOS 12 Monterey or later** on Intel and Apple silicon. The app is signed locally for testing. Apple distribution signing, notarization and a performance check on a 2015 Intel Mac are pending. If macOS blocks the download, keep your security settings in place. The Docker kits below remain available.
-
-1. Download and unzip **[VeoVeo-0.9.20-macOS-universal.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-0.9.20-macOS-universal.zip)** and open **VeoVeo.app**. It includes the recorder, viewer, media tools and local AI engine. You can skip Docker, Terminal and the developer source archive.
-2. Choose **This Mac → Test this Mac with 4 cameras** to check performance with built-in test signals. Keep the window visible. The test uses a temporary account and deletes its own recordings afterward.
-3. Choose **This Mac → Open recorder** to create a local account and add your cameras. Keep the app running to record. The local recorder is accessible only on this Mac. To watch an existing VeoVeo installation, choose **Other recorder** and enter the address you use in Safari. That recorder keeps its own version, videos and models.
-
-[Installation, testing and model guide](../macos/README.md) · [Developer build instructions](../macos/BUILD.md) · [Media sources](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-0.9.20-macOS-media-sources.zip)
-
-## Docker downloads for Mac and Windows · 0.9.20
-
-| Recorder | Download | Install first |
-| --- | --- | --- |
-| Mac | [VeoVeo-Mac-0.9.20.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-Mac-0.9.20.zip) | [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) |
-| Windows | [VeoVeo-Windows-0.9.20.zip](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-Windows-0.9.20.zip) | [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/) |
-
-The first desktop build needs internet access and can take several minutes. Only the computer that records your cameras needs the ZIP.
-
-1. Install and open **Docker Desktop**. Wait for the engine to start. On Windows, use Linux containers.
-2. Extract your ZIP to a private folder with enough disk space. Open the extracted `VeoVeo` folder. Keep it in place.
-3. On **Mac**, double-click **Start VeoVeo.command**. On **Windows**, double-click **Start VeoVeo.cmd**. Leave the window open while the project builds. The launcher opens the browser and selects the setup file.
-4. Continue with [first sign-in for ZIP installations](#first-sign-in-for-zip-installations). Reopen the dashboard on the same computer at [127.0.0.1:8099](http://127.0.0.1:8099/). Keep the computer awake and Docker Desktop running to record. [Desktop troubleshooting](DESKTOP.md#if-startup-stops)
-
-## First sign-in for ZIP installations
-
-These steps apply to the Docker downloads. The native Mac preview creates the account in its own window.
-
-The first start of a new ZIP installation creates **setup/VeoVeo-Setup.txt** inside the project folder. Open it in File Station on the NAS, Finder on Mac or File Explorer on Windows. Copy the one-time code into the welcome screen and choose a VeoVeo password with at least 12 characters. Setup signs you in automatically. Use **admin** for subsequent sign-ins. You can change both fields later in **Settings → Username and password**. If the dashboard offers a recovery file, keep it private.
-
 ## Add a camera and verify recording
 
 1. Enable RTSP or ONVIF on the camera. Choose **Add camera → Discover** and select the camera. Use the camera's local streaming credentials. If discovery finds nothing, use **Manual setup** with its RTSP or RTSPS address.
@@ -96,7 +96,9 @@ The first start of a new ZIP installation creates **setup/VeoVeo-Setup.txt** ins
 For optional descriptions, choose **Gemma 4 E2B** (about 3.91 GB) or **E4B** (about 6.15 GB) on a compatible Linux x86-64 recorder or in the native Mac preview. Pick English or Spanish, choose your region and save. Downloading another model keeps both. In 0.9.20, **Settings → Local AI** shows how much space each uses and lets you delete an inactive model. **Face matching** is separate and requires consent from each person you register. [Setup, privacy, hardware requirements and limits](LOCAL-AI.md)
 
 <details>
-<summary>Which other files are on the release page?</summary>
+<summary>What are the technical release files for?</summary>
+
+New installations only need one of the three [installer downloads](https://github.com/galdo320/VeoVeo/releases/tag/v0.9.20-downloads). The [technical release](https://github.com/galdo320/VeoVeo/releases/tag/v0.9.20) contains the files used by existing recorders and developers.
 
 - **VeoVeo-App** files are for the built-in updater. **SHA256SUMS.txt** lists checksums. The SPK signature and public key are also available for independent checks.
 - **VeoVeo-GemmaRuntime** is the optional program that generates descriptions. The dashboard handles downloads. The [runtime notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-GemmaRuntime-Notices.txt) list its dependencies.

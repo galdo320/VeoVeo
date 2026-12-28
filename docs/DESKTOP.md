@@ -1,4 +1,6 @@
-# VeoVeo on your computer
+# Run VeoVeo with Docker Desktop
+
+Choose the [Windows ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20-downloads/VeoVeo-0.9.20-Windows-Docker.zip) or the [optional Mac Docker kit](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-Mac-0.9.20.zip). Most Mac users can install the [native Mac app](INSTALL.md#mac) without Docker.
 
 Install [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) or [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/). Open Docker Desktop and wait for the engine to start. Use Linux containers and the included Docker Compose V2 command.
 

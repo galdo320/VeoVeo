@@ -1,6 +1,6 @@
-# VeoVeo 0.9.20 for Mac
+# VeoVeo for Mac
 
-Unzip [VeoVeo for macOS](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-0.9.20-macOS-universal.zip), move **VeoVeo.app** to **Applications** and open it. The same app runs on Intel and Apple silicon. It includes the recorder, viewer, media tools and local AI engine. Camera recording works without downloading models or installing Docker.
+Unzip [VeoVeo for macOS](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20-downloads/VeoVeo-0.9.20-macOS.zip), move **VeoVeo.app** to **Applications** and open it. The same app runs on Intel and Apple silicon. It includes the recorder, viewer, media tools and local AI engine. Camera recording works without downloading models or installing Docker.
 
 **Preview signing** · This build is signed locally for testing. Developer ID distribution signing and Apple notarization are pending. If macOS blocks the download, keep your security settings in place. You can wait for a notarized build or use the [Docker kit](../docs/DESKTOP.md). The media source archive is for developers.
 
