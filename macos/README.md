@@ -1,67 +1,65 @@
-# VeoVeo 0.9.20 para Mac
+# VeoVeo 0.9.20 for Mac
 
-**Abre `VeoVeo.app`.** Si recibiste el archivo `VeoVeo-0.9.20-macOS-universal.zip`, haz doble clic para descomprimirlo y mueve la app a **Aplicaciones**. La misma app sirve para Mac Intel y Apple silicon. Incluye el grabador, el reproductor y el motor de IA. Puedes usar las cámaras sin descargar modelos, instalar Docker ni abrir Terminal.
+Unzip [VeoVeo for macOS](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-0.9.20-macOS-universal.zip), move **VeoVeo.app** to **Applications** and open it. The same app runs on Intel and Apple silicon. It includes the recorder, viewer, media tools and local AI engine. Camera recording works without downloading models or installing Docker.
 
-Esta versión de prueba tiene una firma local. Aún no tiene firma de distribución Developer ID ni notarización de Apple. Si macOS bloquea la copia en otra Mac, conserva las protecciones de seguridad y espera una versión notarizada. El ZIP de fuentes multimedia es solo para desarrollo.
+**Preview signing** · This build is signed locally for testing. Developer ID distribution signing and Apple notarization are pending. If macOS blocks the download, keep your security settings in place. You can wait for a notarized build or use the [Docker kit](../docs/DESKTOP.md). The media source archive is for developers.
 
-## 1. Prueba la Mac antes de usarla como grabador
+## Test the Mac
 
-Necesitas macOS 12 Monterey o posterior. Instala las últimas actualizaciones disponibles para tu equipo. La versión de macOS y el rendimiento varían entre modelos del mismo año.
+Use macOS 12 Monterey or later. Hardware capabilities and supported macOS versions can vary even among Macs of the same year.
 
-1. Abre **Esta Mac → Probar esta Mac con 4 cámaras**.
-2. Elige **Probar video y audio**. Mantén la ventana visible. Verás cuatro patrones de prueba a 2688 × 1520 y 20 cuadros por segundo. El sonido se mantiene silenciado.
-3. Lee el resultado. La app mide la carga y la fluidez en vivo, revisa la pista de audio de cada archivo y abre las cuatro grabaciones a la vez. La prueba usa una carpeta temporal y la elimina al terminar. Tus cámaras y tus videos quedan aparte.
-4. Si ya descargaste un modelo en **esta Mac**, también puedes elegir **Incluir Gemma**. La app mide cuánto tarda en describir una imagen de muestra mientras graba y muestra las cuatro señales. La prueba usa los archivos locales del modelo. Puede tardar varios minutos. Si falta memoria, prueba con E2B o deja las descripciones apagadas.
+1. Open **This Mac → Test this Mac with 4 cameras**.
+2. Choose **Test video and audio**. Keep the window visible. The test shows four 2688 × 1520 video patterns at 20 frames per second. Playback stays muted.
+3. Read the results. VeoVeo measures live playback, checks the audio track of each file and opens four recordings together. It removes its temporary test folder at the end. Your cameras and recordings stay separate.
+4. If the model is already on this Mac, choose **Include Gemma** to time a sample description during four-camera viewing and recording. This can take several minutes. If memory runs low, try E2B or turn off descriptions.
 
-La prueba es breve. Antes de depender de esta Mac para grabar día y noche, verifica también tus cámaras reales, la conexión y el espacio disponible.
+This short test helps you choose a setup. Before relying on continuous recording, test your cameras, connection and disk capacity.
 
-### Ver grabaciones a otra velocidad
+## Choose where to record
 
-En **Grabaciones**, pulsa **1×** junto a los controles de reproducción. En **Actividad**, abre un aviso y usa **Velocidad** debajo del video. Puedes escoger 0.5×, 1×, 1.5×, 2×, 2.5×, 3× o 4×, incluso si el video está en pausa. El cambio se aplica a las cámaras que estás revisando. Si quieres oír un detalle o revisar un movimiento rápido, vuelve a 1× o a 0.5×.
+### Record on this Mac
 
-Los videos guardados y las descargas conservan su duración original. Al volver a **En vivo** se restablece 1×.
+1. Choose **This Mac → Open recorder**. Create a password of at least 12 characters for the initial `admin` account. Save the recovery file privately. This account is independent of your NAS.
+2. Allow local network access when macOS asks. Connect the Mac and cameras to the same network. Add each camera with its own credentials. If supported, select the 1520p H.264 main stream with audio.
+3. In **Live view**, choose the grid. Check that each camera indicates recording. Select a speaker to listen. Switching cameras keeps recording active.
+4. After the first minute is saved, use **Recordings** to review an earlier time. Check picture and sound on each camera. Select **Live view** to return.
+5. In **Storage**, review available space and retention. Four cameras recording at 2.5 Mb/s each use about 108 GB of video a day, plus audio and supporting files. A fresh installation aims to keep 20 GiB free and removes the oldest unprotected footage first when needed. Back up important video separately.
 
-## 2. Elige dónde grabar
+**To keep recording**, keep the Mac awake and powered, with the lid open on a laptop. You can close the window. Stopping the recorder, quitting the app, sleep or shutdown interrupts recording. Reopen the app and choose **Open recorder** to start again.
 
-### Quiero usar la Mac como grabador
+**Open recorder folder** shows `~/Library/Application Support/VeoVeo DVR` in Finder. The account, models and recordings live there. Preserve that folder when updating the app. The local recorder accepts connections only from this Mac.
 
-1. Elige **Esta Mac → Abrir grabador**. Crea tu contraseña de 12 caracteres o más. Tu primer usuario es `admin`. Guarda el archivo de recuperación en un lugar privado. Esta cuenta es independiente de la del NAS.
-2. Permite el acceso a la red local cuando macOS lo solicite. Conecta las cámaras y la Mac a la misma red. En **Cámaras**, añade cada cámara con sus propios datos de acceso. Elige el video principal H.264 a 1520p y activa el audio si la cámara lo ofrece.
-3. En **En vivo**, elige la cuadrícula. Comprueba que las cuatro cámaras indican que están grabando. Pulsa la bocina de una cámara para escucharla. Puedes cambiar a otra sin detener la grabación.
-4. Espera a que se guarde el primer minuto. En **Grabaciones**, selecciona una hora anterior y verifica el video y el sonido de cada cámara. Usa **En vivo** para volver.
-5. En **Almacenamiento**, revisa el espacio y ajusta cuánto video quieres guardar. Cuatro cámaras de 2,5 Mb/s cada una usan unos **108 GB al día** solo en video. El audio y los archivos auxiliares añaden espacio. En una instalación nueva, VeoVeo intenta mantener **20 GiB libres** en el disco y elimina primero las grabaciones antiguas sin protección cuando hace falta. Guarda aparte los videos importantes.
+### View a Synology or another recorder
 
-**Para seguir grabando**, deja la Mac encendida, conectada a la corriente y con la tapa abierta si es una portátil. Puedes cerrar la ventana. Detener el grabador, salir con ⌘Q, dejar la Mac en reposo o apagarla interrumpe la grabación. Tras reiniciar la Mac, abre la app y elige **Abrir grabador** de nuevo.
+Select **Other recorder** and choose a known recorder or enter its address. Sign in with your VeoVeo account or [approve a linked screen](../docs/CONNECT.md). Check the code on both devices and choose an access period. A linked viewer can see, hear and save clips. Use the administrator account to manage settings.
 
-**Carpeta del grabador** abre `~/Library/Application Support/VeoVeo DVR` en Finder. Allí se guardan la cuenta, los modelos y las grabaciones. Conserva esa carpeta al cambiar la app. El grabador de esta versión escucha solo en la propia Mac.
+The original recorder continues recording. Opening its dashboard on the Mac leaves the recorder version, account, cameras, footage and models on the original device.
 
-### Quiero ver las cámaras de un Synology u otro grabador
+## Review faster
 
-1. Elige **Otro grabador** y permite el acceso a la red local. Selecciona el equipo que reconoces y pulsa **Conectar**. Si no aparece, escribe la IP del NAS o la dirección completa. Usa HTTP solo en una red de confianza. Fuera de casa, usa la dirección HTTPS del grabador.
-2. Para ver las cámaras sin escribir la contraseña en la Mac, elige **Entrar con otro dispositivo**. Escanea el código con el teléfono. También puedes abrir **Ajustes → Vincular un dispositivo** en el equipo donde ya iniciaste sesión y escribir los ocho dígitos.
-3. Compara el código en ambas pantallas antes de elegir **Permitir acceso**. La pantalla puede ver, escuchar y guardar grabaciones durante 30 días. En **Ajustes → Vincular un dispositivo → Quitar** puedes retirarle el acceso. Para administrar el grabador, usa tu cuenta en lugar del código.
+Select the speed beside the playback controls in **Recordings**, or open an alert in **Activity** and use **Speed**. Choose 0.5×, 1×, 1.5×, 2×, 2.5×, 3× or 4×, even while paused. The recording grid also supports silent 8× and 16× preview steps. Return to 1× to inspect motion and listen to a camera. Stored video and exports retain their original timing. Returning to **Live view** resets playback to 1×.
 
-El grabador original sigue guardando los videos. La app muestra su panel y sus funciones. Abrir el panel desde la Mac no cambia la versión del NAS ni copia su cuenta, cámaras, grabaciones o modelos.
+## Add local descriptions
 
-## 3. Configura Gemma si quieres descripciones
+Open **Settings → Local AI**. Opening the panel leaves downloads under your control.
 
-Abre **Ir a → IA local** o **Ajustes → IA local**. También puedes marcar la casilla de Gemma al crear tu cuenta. Abrir ese panel no descarga modelos.
+1. Download the detection tools, about 43 MB on Mac, and enable detection for people, animals and moving vehicles.
+2. Choose a model. Start with E2B on a 16 GB Mac. Memory estimates refer to what remains available after starting macOS and the recorder.
 
-1. Descarga las herramientas de detección y activa la detección de personas, animales y vehículos en movimiento. La descarga para Mac ocupa unos 43 MB.
-2. Elige un modelo. Empieza con **E2B** en una Mac de 16 GB. Los requisitos son de memoria **disponible** después de abrir macOS y el grabador.
-
-   | Gemma 4 | Espacio aproximado | Memoria libre para empezar |
+   | Gemma 4 | Approximate disk space | Available memory to start |
    | --- | ---: | ---: |
-   | E2B | 3,91 GB | 6 GiB |
-   | E4B | 6,15 GB | 10 GiB |
+   | E2B | 3.91 GB | 6 GiB |
+   | E4B | 6.15 GB | 10 GiB |
 
-3. Pulsa **Descargar**. VeoVeo verifica los archivos. Si corresponde, pulsa **Usar este modelo**. Escoge **Español → Puerto Rico** para expresiones como «carro gris» y guarda la selección. Activa **Descripciones de Gemma**. Las descripciones anteriores se conservan.
-4. **En disco** muestra el espacio de ambos modelos. Descargar otro modelo conserva el anterior. Los dos ocupan aproximadamente 10,05 GB en total. Para liberar espacio, deja activo el que prefieras, selecciona el otro en la lista y pulsa **Borrar**. Confirma **Borrar modelo**. Si solo tienes uno activo, desactiva las descripciones antes de borrarlo. Tus videos y las descripciones ya guardadas se conservan. Cambiar de modelo puede descartar descripciones pendientes.
+3. Click **Download**. VeoVeo verifies the files. Select the model, save your language and region and enable Gemma descriptions. Existing descriptions keep their original text.
+4. **On disk** shows the space used by both models. Keeping both uses about 10.05 GB. To free space, keep your preferred model active, select the other and confirm model removal. Disable descriptions before removing the only active model. Saved video and descriptions remain available. Switching models can discard pending descriptions.
 
-El detector clasifica objetos y Gemma describe una imagen seleccionada. El análisis se ejecuta en el equipo que graba. La descarga de los modelos necesita internet. Las imágenes no se envían a un servicio de IA. Si el equipo está muy ocupado, VeoVeo da prioridad a la grabación.
+The detector classifies objects. Gemma describes a selected picture on the recorder. Downloads require internet access. Images stay on the recorder for analysis. Recording takes priority when the system is busy.
 
-## 4. Compara una alerta con el video
+## Compare an alert with its video
 
-En **Actividad**, abre el aviso y pulsa **Foto del aviso**. Pulsa **Volver al video** para comparar. Cuando hay grabación disponible, el clip incluye hasta 5 segundos anteriores al inicio de la actividad y hasta 20 segundos después de que termina. Una interrupción puede reducir ese intervalo.
+Open an alert in **Activity** and switch between the photo and the video. If a picture is damaged, VeoVeo tries to recover a frame from the same event. A clip can include up to five seconds before the event and 20 seconds after it. Gaps can shorten that interval.
 
-Durante la reproducción, la app busca una imagen parecida a la foto. Si la encuentra, pulsa **Repetir momento** para volver justo antes de ese punto o **Ver todas a esta hora** para revisar las demás cámaras. La comparación es aproximada. Si el grabador aún está guardando el video, deja abierto el aviso. VeoVeo espera y vuelve a buscarlo automáticamente durante aproximadamente un minuto. Si sigue sin aparecer, pulsa **Reintentar video**. Si falta video o la detección fue incorrecta, la foto por sí sola no demuestra qué ocurrió.
+If a similar picture is found, **Replay moment** jumps to just before the match. **See all at this time** compares the other cameras. Matching is approximate. Leave the alert open for about a minute if a recording is still being saved, then choose **Retry video** if necessary. Check the footage to confirm what happened.
+
+[Local AI](../docs/LOCAL-AI.md) · [Build instructions](BUILD.md) · [Validation and limits](../docs/VALIDATION.md)

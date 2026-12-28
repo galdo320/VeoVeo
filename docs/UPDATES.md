@@ -98,7 +98,7 @@ Include `VeoVeo-Writer-0.9.20-linux-amd64.gz`, `VeoVeo-Writer-0.9.20-linux-arm64
 
 ## Download names
 
-The release page starts with one choice each for a Synology NAS, a Mac and a Windows PC. Write changes, important limits and upgrade steps in the notes. The publisher adds the table to its temporary copy before privacy review. Keep the same download labels in the [English](../README.md#downloads) and [Spanish](ES.md#descargas) pages.
+The release page starts with one choice each for a Synology NAS, a Mac and a Windows PC. Write changes, important limits and upgrade steps in the notes. The publisher adds the table to its temporary copy before privacy review. Keep the [main download table](../README.md#downloads) in English and show only the current version. Put previous versions in [Releases](https://github.com/galdo320/VeoVeo/releases).
 
 GitHub displays **VeoVeo**, the version and the platform. After download the local filename can also include a build number or architecture. Keep that filename for checksum checks. The updater, optional components, verification tools and source bundles use exact file paths. Update [the labels](../tools/downloads.py) and tests when adding a platform. Keep technical assets out of the main table.
 

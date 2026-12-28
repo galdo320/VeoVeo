@@ -48,7 +48,7 @@ The motion preview and the recorded video can arrive at different times. VeoVeo 
 3. Select the language and region and check the example. Choose **Save language and region**. On first activation, VeoVeo saves the suggested choice if you have not already saved one. Turn on **Gemma descriptions**. Use **Activity** to review new events.
 4. The browser suggests a language and region using its settings, without asking for GPS. The recorder uses the saved preference for everyone. Changing the viewer language, traveling or opening another browser leaves it alone. Existing installations without a saved preference keep Spanish, with Puerto Rican vocabulary in the Puerto Rico time zone. Earlier descriptions stay as saved.
 
-Spanish for Puerto Rico uses *carro*, Spain uses *coche*, and Argentina uses *auto*. English also follows regional wording, such as *gray* and *grey*. The model can still make language or factual mistakes.
+Regional settings affect word choice and spelling. For example, English descriptions can use *gray* or *grey*. The model can still make language or factual mistakes.
 
 YOLOX-Nano supplies the labels. Gemma receives a cropped image for a short description. People take priority, followed by animals and moving vehicles. For a moving vehicle, Gemma is asked for the type and, when clear, the body color. It is instructed to ignore brake lights and reflections. A text check rejects common references to parked vehicles and vehicle mentions when the subject is a person or animal. A rejected description leaves the event labels intact. A caption may suggest a delivery. It cannot confirm that a package arrived or establish someone's occupation or intentions. It may miss details or invent them. Labels can appear before the caption.
 

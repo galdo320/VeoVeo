@@ -1,11 +1,13 @@
 # Install VeoVeo
 
-[VeoVeo](../README.md) · [Downloads](../README.md#downloads) · [Español](ES.md)
+[VeoVeo](../README.md) · [Downloads](../README.md#downloads) · [Releases](https://github.com/galdo320/VeoVeo/releases)
 
 **[Download VeoVeo for Synology · 0.9.20 preview](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-0.9.20-0044-x86_64.spk)**
 One `.spk` file for a new installation on an Intel or AMD **x86-64** NAS. Keep the file intact.
 
 **Already using the VeoVeo package?** Use **Settings → Updates → Check for updates → Install → Install now**. Keep your existing installation in place. Recording pauses briefly while the services restart. [Update and rollback guide](UPDATES.md) · [Moving from 0.7](MIGRATION.md)
+
+**Have a legacy library?** Read the [migration warning](MIGRATION.md) before attempting any manual import. Keep the original project and backups intact.
 
 ## Synology NAS
 
@@ -18,14 +20,14 @@ You need DSM **7.2.1-69057** or later, **Container Manager 20.10.23-1432** or la
 
 The package includes the dashboard, recording and motion services, discovery, storage manager, updater and WebRTC. It loads both images locally and creates the project for you. You can skip the ZIP, terminal, setup code and network files.
 
-**¿Lo vas a instalar en tu Synology?** Para una instalación nueva, descarga solo el [instalador para DSM](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-0.9.20-0044-x86_64.spk). En un NAS x86-64 con DSM 7.2.1 o posterior, abre **Centro de paquetes**, instala **Container Manager** y elige **Instalación manual**. Selecciona el `.spk` sin descomprimirlo. Crea tu cuenta de VeoVeo y abre la app. Si ya estás grabando, usa **Ajustes → Actualizaciones** en VeoVeo. Conserva tu instalación actual.
-
 ## Connect another screen
+
+[Connect a phone, tablet, Mac or Apple TV](CONNECT.md). Native tvOS, iPhone and iPad builds are separate from these recorder downloads.
 
 - **From your phone, tablet or computer**, try [Open VeoVeo on this network](http://veoveo.local:8099/) after setting up the recorder. If the link does not work, open **Settings → Link a device → Open on a phone or tablet** on the recorder and scan its QR code. The recorder address also works directly.
 - **On Mac**, choose **Other recorder** and select the address you recognize. **On a paired test build for Apple TV**, choose the recorder with the remote. Allow local network access. You can also enter just the NAS IP on your home network.
 - **To sign in without typing a password on the new screen**, select **Use another device** or choose the recorder on Apple TV. Scan the code with your phone, or enter its eight digits in **Settings → Link a device** on a signed-in administrator's screen. Compare both codes, select the access period under **Allow access for**, then choose **Allow viewing**. You can revoke a screen there at any time.
-- **To add cameras**, use the administrator dashboard. Open **Add camera → Discover** and pick a camera. Use **Manual setup** if it does not appear. [Step-by-step guide in Spanish](CONECTAR.md)
+- **To add cameras**, use the administrator dashboard. Open **Add camera → Discover** and pick a camera. Use **Manual setup** if it does not appear. [Step-by-step connection guide](CONNECT.md)
 
 Only use local HTTP on a network you trust. Discovery works on compatible local networks and does not sign you in. A linked screen can see and listen to live video, view activity and save clips. Choose 15 minutes, 1 hour, 12 hours, 1 day, 7 days or 30 days. The default is 30 days. Clips already saved on that screen stay there when access ends. It cannot manage cameras, users, updates or storage.
 
@@ -52,7 +54,7 @@ This preview targets **macOS 12 Monterey or later** on Intel and Apple silicon. 
 2. Choose **This Mac → Test this Mac with 4 cameras** to check performance with built-in test signals. Keep the window visible. The test uses a temporary account and deletes its own recordings afterward.
 3. Choose **This Mac → Open recorder** to create a local account and add your cameras. Keep the app running to record. The local recorder is accessible only on this Mac. To watch an existing VeoVeo installation, choose **Other recorder** and enter the address you use in Safari. That recorder keeps its own version, videos and models.
 
-[Guía de instalación, prueba y modelos en español](../macos/README.md) · [Developer build instructions](../macos/BUILD.md) · [Media sources](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-0.9.20-macOS-media-sources.zip)
+[Installation, testing and model guide](../macos/README.md) · [Developer build instructions](../macos/BUILD.md) · [Media sources](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-0.9.20-macOS-media-sources.zip)
 
 ## Docker downloads for Mac and Windows · 0.9.20
 

@@ -1,6 +1,6 @@
 # Explore VeoVeo
 
-[VeoVeo](../README.md) · [Downloads](../README.md#downloads) · [Español](ES.md)
+[VeoVeo](../README.md) · [Downloads](../README.md#downloads) · [Releases](https://github.com/galdo320/VeoVeo/releases)
 
 These views show the 0.9.20 offline demo with sample cameras and simulated activity.
 
