@@ -22,7 +22,7 @@ TAG = box(b'udta', box(b'meta', bytes(4)+box(b'ilst', box(b'\xa9cmt', box(
 def recording(*, marker=TAG, audio=True, video_burst=True, sound_burst=True, lost=None,
               missed=None, displaced=False, reverse=False, footer=True, cross=False,
               startup=None, later=False, paced=False, slow_recovery=False, extra=None,
-              queued_ms=0, audio_first=0, stacked=False):
+              queued_ms=0, audio_first=0, stacked=False, implicit=None):
     """16 s, video at 20 fps and AAC-LC at 16 kHz, 8 fragments with random access."""
     def track(kind, ident, scale, description):
         header = box(b'tkhd', bytes(12)+struct.pack('>I', ident)+bytes(68))
@@ -37,6 +37,9 @@ def recording(*, marker=TAG, audio=True, video_burst=True, sound_burst=True, los
     def traf(t, stamp, samples, offset):
         hd = box(b'tfhd', struct.pack('>5I', 0x20038, t, samples[0], 1, 0))
         base = box(b'tfdt', struct.pack('>IQ', 1 << 24, stamp))
+        if t == implicit and len(set(samples)) == 1:
+            run = struct.pack('>4I', 0x205, len(samples), offset, 0x02000000)
+            return box(b'traf', hd+base+box(b'trun', run+struct.pack('>I', 1)*len(samples)))
         run = struct.pack('>4I', 0x305, len(samples), offset, 0x02000000)
         return box(b'traf', hd+base+box(b'trun', run+b''.join(struct.pack('>II', d, 1) for d in samples)))
 
@@ -130,6 +133,12 @@ class ArrivalClock(unittest.TestCase):
             self.assertEqual(f.tell(), 9)
             self.assertEqual(os.pread(f.fileno(), len(data), 0), data)
             return result
+
+    def test_implicit_durations_leave_an_unconfirmed_hold_unchanged(self):
+        for track in (1, 2):
+            with self.subTest(implicit=track):
+                self.assertIsNone(self.correction(recording(
+                    implicit=track, video_burst=track != 1, sound_burst=track != 2)))
 
     def test_only_annotated_playback_has_a_clock_overlay(self):
         data = recording()

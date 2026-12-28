@@ -13,7 +13,7 @@ recording is untouched.
 """
 import os, select, shutil, subprocess, threading, time
 import numpy as np
-from . import common as C, event_video, record_health
+from . import common as C, event_video, record_health, ai_vision
 from .record import clear_playlist, end_process, fresh_playlist, hls_output
 
 W, H, FPS = 320, 180, 4
@@ -76,6 +76,9 @@ class MotionWorker(threading.Thread):
                     '-i', os.path.join(C.live_dir(self.cam_id, quality), 'index.m3u8')]
         else:
             cmd += C.input_args(sub)
+        # A missing H.264 slice can become a perfectly valid JPEG with
+        # repeated rows. Drop damaged packets before preview decoding.
+        cmd[cmd.index('-i'):cmd.index('-i')] = ['-fflags', '+discardcorrupt', '-err_detect', 'explode']
         cmd += ['-map', '0:v:0', '-vf', 'fps=%d,scale=%d:%d' % (FPS, W, H), '-pix_fmt', 'gray',
                 '-threads', '1', '-f', 'rawvideo', 'pipe:1']
         cmd += ['-map', '0:v:0', '-vf', 'fps=1,scale=640:-2', '-q:v', '6',
@@ -222,6 +225,16 @@ class MotionWorker(threading.Thread):
                 C.log(cam['name'], 'Preview unchanged for two minutes' if same else
                       'Preview frames changing again', '', 'warn' if same else 'info')
             frame = np.frombuffer(buf, dtype=np.uint8).reshape(H, W).astype(np.float32)
+            if ai_vision.smeared(frame[::2, ::2]):
+                # Never seed the background or start a new event from a
+                # repeated slice. Let an existing event close normally.
+                if in_event and now - last_motion > END_GAP:
+                    self.close_event(cam, event_start, int(last_motion * 1000), peak)
+                    in_event, cand_since, peak = False, None, 0.0
+                    cooldown_until = now + max(0, cam['cooldown'])
+                if not in_event:
+                    cand_since = None
+                continue
             if bg is None:
                 bg = frame.copy()
                 C.set_worker_state(self.cam_id, self.role, 'running', 'analysing %dx%d @ %d fps' % (W, H, FPS))

@@ -463,6 +463,9 @@ def _pace_arrivals(movie, video, scale, audio, audio_scale, runs, footer, indexe
         for end in range(n+1, min(n+4, len(groups))+1):
             block = groups[n:end]
             if any(row[6] is None for pair in block for row in pair):
+                # A default duration has no per-sample field to patch.
+                # Keep this origin intact and try the next fragment.
+                n += 1
                 break
             if not _closed_burst(block, scales, steps):
                 continue
@@ -723,7 +726,7 @@ def _decode(fd, offset):
     return data
 
 
-def _frame(row, sample):
+def _frame(row, sample, *, event=False):
     global _next_start
     with _open(row) as (fd, info):
         key = (row['cam'], row['id'], info.st_dev, info.st_ino, info.st_mtime_ns,
@@ -735,9 +738,12 @@ def _frame(row, sample):
                 _cache.move_to_end(key)
                 return hit[1]
             # Never queue FFmpeg jobs behind another viewer's scrub.
-            if now < _next_start or not _decoder.acquire(blocking=False):
-                return None
-            _next_start = now + _INTERVAL
+            # Event repairs already have a separate bounded admission
+            # limit. Do not make them compete with the scrub cooldown.
+            if not event:
+                if now < _next_start or not _decoder.acquire(blocking=False):
+                    return None
+                _next_start = now + _INTERVAL
         try:
             offset = sample - row['start_ms']
             fix = timing_fix(fd, row['dur_ms'], playback=True)
@@ -759,7 +765,8 @@ def _frame(row, sample):
                     _cache.popitem(last=False)
             return data
         finally:
-            _decoder.release()
+            if not event:
+                _decoder.release()
 
 
 def serve(handler, query):

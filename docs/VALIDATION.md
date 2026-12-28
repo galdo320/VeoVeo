@@ -1,5 +1,9 @@
 # VeoVeo preview validation
 
+## 0.9.20 Activity pictures and playback boundaries
+
+Run `python3 -m unittest testlab.test_playback testlab.test_arrival_clock testlab.test_motion_fallback` with FFmpeg and ffprobe. Exercise a repeated bottom row at three heights, a dark flat surface and a truncated JPEG. Check original bytes, authenticated byte ranges, the chosen event millisecond, a missing recording and a recorded gap. Compare audio and video lengths on exports starting before, inside and after a nested segment. Test default sample durations independently on both tracks. Use generated media only.
+
 ## 0.9.19 Synchronized playback and local descriptions
 
 Use a disposable recorder and generated sources on loopback. Keep independent clocks on the input, at the recorder, and at the screen. A camera's whole-second overlay cannot resolve a frame difference. Record frame rate, peak and median visible spread, unavailable views, longest hold, and the duration of the trial. Separate the results for each platform and transport.

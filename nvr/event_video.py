@@ -1,5 +1,9 @@
 """Bind an event to its selected picture and a continuous part of the archive."""
+from collections import OrderedDict
 from contextlib import contextmanager
+import hashlib
+import subprocess
+import threading
 import json
 import math
 import os
@@ -44,6 +48,79 @@ def _inbox(create):
         yield fd
     finally:
         os.close(fd)
+
+
+# The web process has read-only access to recordings. Retain verdicts,
+# never original thumbnails or user-provided paths, across repeated visits.
+_checks = OrderedDict()
+_check_lock = threading.Lock()
+_preview_slots = threading.BoundedSemaphore(2)
+
+
+def _intact(data):
+    from . import ai_vision
+    import numpy as np
+    digest = hashlib.sha256(data).digest()
+    with _check_lock:
+        if digest in _checks:
+            _checks.move_to_end(digest)
+            return _checks[digest]
+    try:
+        width, height = ai_vision.jpeg_size(data)
+    except ValueError:
+        return False
+    if width > 1024 or height > 1024:
+        return False
+    # An otherwise complete JPEG may already contain a concealed decoder
+    # error. An end marker or byte count alone cannot establish quality.
+    cmd = [C.FFMPEG, '-nostdin', '-loglevel', 'error', '-filter_threads', '1',
+           '-threads', '1', '-err_detect', 'explode', '-protocol_whitelist', 'pipe',
+           '-f', 'mjpeg', '-i', 'pipe:0', '-an', '-vf', 'scale=160:90:flags=area',
+           '-frames:v', '1', '-pix_fmt', 'gray', '-threads', '1', '-f', 'rawvideo', 'pipe:1']
+    result = subprocess.run(cmd, input=data, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=2)
+    valid = (not result.returncode and len(result.stdout) == 160 * 90 and
+             not ai_vision.smeared(np.frombuffer(result.stdout, np.uint8).reshape(90, 160)))
+    with _check_lock:
+        _checks[digest] = valid
+        while len(_checks) > 512:
+            _checks.popitem(last=False)
+    return valid
+
+
+def preview(path, event=None):
+    """Serve intact pictures unchanged. Recover only within the same event."""
+    from . import filmstrip
+    if not _preview_slots.acquire(timeout=3):
+        return None
+    try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(path, flags), 'rb') as src:
+            info = os.fstat(src.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > _MAX_FRAME:
+                return None
+            data = src.read(_MAX_FRAME + 1)
+        if len(data) == info.st_size and _intact(data):
+            return data
+        if event is None:
+            return None
+        start, end, cam = event['start_ms'], event['end_ms'], event['cam']
+        if not end or end <= start or not C.SAFE_ID.fullmatch(cam):
+            return None
+        focus = min(end - 1, max(start, event['seen_ms'] or start))
+        # Recover from the closed file at the actual focus millisecond.
+        # Do not round to the filmstrip's earlier whole second, cross a
+        # hole or substitute a current camera view for an old event.
+        selected = filmstrip._segment(cam, focus)
+        if selected:
+            data = filmstrip._frame(selected[0], focus, event=True)
+            if data and _intact(data):
+                return data
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    finally:
+        _preview_slots.release()
+    return None
 
 
 def offer_reference(key, frame, seen_ms, box):

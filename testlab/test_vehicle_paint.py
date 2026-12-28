@@ -117,6 +117,7 @@ class BodyPaint(unittest.TestCase):
             detector.cv = Mock()
             image = panel()
             detector.cv.resize.return_value = image
+            detector.cv.cvtColor.return_value = image[:90, :160, 1].copy()
             detector._image = Mock(return_value=image)
             detector._objects = Mock(return_value=[dict(label=k, box=BOX) for k in
                                                   ('car', 'person', 'motorcycle', 'dog')])
@@ -127,6 +128,20 @@ class BodyPaint(unittest.TestCase):
             self.assertEqual([o['label'] for o in result if '_paint' in o],
                              ['car', 'motorcycle'] if enabled else [])
             self.assertIs(gray, detector.cv.cvtColor.return_value)
+
+    def test_repeated_slice_is_rejected_before_object_or_paint_inference(self):
+        from unittest.mock import Mock
+        detector = ai_vision.Vision.__new__(ai_vision.Vision)
+        detector.paint = True
+        detector.cv = Mock()
+        detector._image = Mock(return_value=panel())
+        detector._objects = Mock()
+        gray = np.random.default_rng(72).integers(10, 230, (90, 160), dtype=np.uint8)
+        gray[23:] = gray[22]
+        detector.cv.cvtColor.return_value = gray
+        with self.assertRaisesRegex(ValueError, 'incomplete picture'):
+            detector.sample(b'fixture')
+        detector._objects.assert_not_called()
 
     def test_a_busy_camera_keeps_the_evidence_of_its_replacement_job_only(self):
         from unittest.mock import patch

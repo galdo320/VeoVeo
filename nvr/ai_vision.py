@@ -34,6 +34,28 @@ _SIDE = 416
 _THRESHOLD = 0.40
 
 
+def smeared(gray):
+    """A lost slice can repeat one textured line all the way to the bottom.
+
+    Match a sudden change to many nearly identical rows across the image.
+    A smooth sky, dark floor or a single vertical post isn't sufficient.
+    Work at 160 x 90 so the threshold is independent of the source size.
+    """
+    pixels = gray.astype(np.int16, copy=False)
+    vertical = np.abs(np.diff(pixels, axis=0))
+    varied = np.flatnonzero((vertical > 3).mean(axis=1) > .045)
+    if not len(varied):
+        return False
+    start = int(varied[-1]) + 1
+    if start < 3 or len(pixels) - start < 6:
+        return False
+    tail = pixels[start:]
+    contrast = np.abs(np.diff(tail[-1]))
+    return (np.count_nonzero(contrast > 5) >= 12 and
+            np.count_nonzero(np.ptp(tail, axis=0) > 6) <= 8 and
+            np.mean(vertical[max(0, start-10):start] > 4) >= .08)
+
+
 def jpeg_size(data):
     """Reject oversized frames before OpenCV allocates pixels. Return (w, h)."""
     if (not isinstance(data, bytes) or not 12 <= len(data) <= MAX_JPEG
@@ -225,8 +247,10 @@ class Vision:
         frame = self._image(jpeg_bytes)
         cv = self.cv
         small = cv.resize(frame, (160, 90), interpolation=cv.INTER_AREA)
-        objects = self._objects(frame)
         gray = cv.cvtColor(small, cv.COLOR_BGR2GRAY)
+        if smeared(gray):
+            raise ValueError('incomplete picture')
+        objects = self._objects(frame)
         if self.paint:
             # One scalar per vehicle, using pixels already decoded for motion.
             ambient = None

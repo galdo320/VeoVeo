@@ -6,6 +6,7 @@ Updates and optional remote access use the configured public release source.
 """
 import hashlib, json, mimetypes, os, re, secrets, sqlite3, subprocess, tempfile, threading, time
 from collections import OrderedDict
+from io import BytesIO
 from contextlib import ExitStack
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,7 +17,7 @@ from . import protection, storage, onboarding, update_client, monitor, bookmarks
 
 from . import bonjour, screens
 
-VERSION = '0.9.19'
+VERSION = '0.9.20'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
 _account_lock = threading.RLock()
@@ -448,15 +449,16 @@ def build_clip(cam, start_ms, dur_ms, *, playback=False):
 
 
 def _remux(cam, start_ms, dur_ms, playback=False):
-    # An inflated old duration can overlap many later files. Start from the
-    # same file as the grid, not the oldest apparent overlap in the archive.
+    # Use the grid's bounded look-back. A shorter duplicate may have ended
+    # even though a longer recording still spans the requested instant.
     candidates = C.db().execute("""
         SELECT s.*, i.inode, i.mtime_ns FROM segments s
         LEFT JOIN recording_identity i ON i.path=s.path
         WHERE s.cam=? AND s.start_ms>=COALESCE(
-            (SELECT MAX(start_ms) FROM segments WHERE cam=? AND start_ms<=?),0)
-        AND s.start_ms+s.dur_ms>? AND s.start_ms<? ORDER BY s.start_ms
-    """, (cam, cam, start_ms, start_ms, start_ms + dur_ms))
+            (SELECT MIN(start_ms) FROM (SELECT start_ms FROM segments
+                WHERE cam=? AND start_ms<=? ORDER BY start_ms DESC LIMIT 4)),?)
+        AND s.start_ms+s.dur_ms>? AND s.start_ms<? ORDER BY s.start_ms, s.id
+    """, (cam, cam, start_ms, start_ms, start_ms, start_ms + dur_ms))
     rows, end = [], start_ms
     for row in candidates:
         r = dict(row)
@@ -476,8 +478,15 @@ def _remux(cam, start_ms, dur_ms, playback=False):
                 r['dur_ms'] = r['fix'].duration_ms
         if r['start_ms'] + r['dur_ms'] <= start_ms:
             continue
+        until = r['start_ms'] + r['dur_ms']
+        # Cutting to a contained file would discard the parent's tail.
+        # Prefer the newer file when it covers the rest of the request.
+        if rows and until < min(end, start_ms + dur_ms):
+            continue
+        if r['start_ms'] <= start_ms:
+            rows.clear()
         rows.append(r)
-        end = max(end, r['start_ms'] + r['dur_ms'])
+        end = until
     if not rows:
         return None
     # Include the actual extent so a near-live clip can grow as more segments close.
@@ -488,7 +497,7 @@ def _remux(cam, start_ms, dur_ms, playback=False):
     # A wall or event preview can have a confirmed arrival-time correction.
     # Never serve it in place of a source-timed export, or duplicate a
     # normal clip in the cache when both clocks are identical.
-    mode = 'review1' if any(r['fix'] and r['fix'].paced for r in rows) else 'seek5'
+    mode = 'review2' if any(r['fix'] and r['fix'].paced for r in rows) else 'seek6'
     key = hashlib.sha256(repr((mode, cam, start_ms, dur_ms, inputs)).encode()).hexdigest()[:20]
     out = os.path.join(C.CACHE_DIR, 'clip_%s.mp4' % key)
     try:
@@ -712,8 +721,16 @@ class Handler(BaseHTTPRequestHandler):
         with f:
             self.stream_file(f, path, ctype, cache, download)
 
+    def send_picture(self, path, event=None):
+        from . import event_video
+        data = event_video.preview(path, event)
+        if data is None:
+            return self.send_error_json(404, 'Picture unavailable.')
+        with BytesIO(data) as picture:
+            return self.stream_file(picture, path, 'image/jpeg', 'private, no-store', None)
+
     def stream_file(self, f, path, ctype, cache, download, patches=()):
-        size = os.fstat(f.fileno()).st_size
+        size = f.getbuffer().nbytes if isinstance(f, BytesIO) else os.fstat(f.fileno()).st_size
         ctype = ctype or mimetypes.guess_type(path)[0] or 'application/octet-stream'
         rng = self.headers.get('Range')
         start, end = 0, size - 1
@@ -1070,15 +1087,18 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/storage':
             return self.send_json(storage.usage())
         if path.startswith('/api/thumb/'):
-            ev = C.db().execute('SELECT thumb FROM events WHERE id=?', (path.split('/')[-1].split('.')[0],)).fetchone()
+            ev = C.db().execute(
+                'SELECT e.cam,e.thumb,e.start_ms,e.end_ms,f.seen_ms FROM events e '
+                'JOIN cameras c ON c.id=e.cam LEFT JOIN event_frame f ON f.event_id=e.id '
+                'WHERE e.id=?', (path.split('/')[-1].split('.')[0],)).fetchone()
             if not ev or not ev['thumb'] or not C.root_ok(ev['thumb']):
                 return self.send_error_json(404, 'no thumbnail')
-            return self.send_file(ev['thumb'], 'image/jpeg', 'private, no-store')
+            return self.send_picture(ev['thumb'], ev)
         if path.startswith('/api/snapshot/'):
             cam = path.split('/')[-1].split('.')[0]
             if not C.SAFE_ID.match(cam):
                 return self.send_error_json(400, 'bad camera')
-            return self.send_file(os.path.join(C.LIVE_DIR, 'live', cam, 'snapshot.jpg'), 'image/jpeg')
+            return self.send_picture(os.path.join(C.LIVE_DIR, 'live', cam, 'snapshot.jpg'))
         if path == '/api/clip.mp4':
             cam, start, dur = one('cam'), int(one('start', 0)), int(one('dur', 300000))
             if not cam or not C.SAFE_ID.fullmatch(cam) or not 0 < start <= C.now_ms():

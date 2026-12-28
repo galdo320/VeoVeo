@@ -51,11 +51,11 @@ class PlaybackTests(unittest.TestCase):
         return path
 
     def request(self, cam='east', offset=0, *, media=False, query=None, auth=True, rng=None, head=False,
-                extra=None):
+                extra=None, resource=None):
         handler = object.__new__(api.Handler)
         if query is None:
             query = f'cam={cam}&start={self.start + offset}'
-        handler.path = ('/api/playback.mp4?' if media else '/api/playback?') + query
+        handler.path = resource or ('/api/playback.mp4?' if media else '/api/playback?') + query
         handler.command = 'HEAD' if head else 'GET'
         handler.headers = {'Cookie': self.cookie} if auth else {}
         handler.headers.update(extra or {})
@@ -316,6 +316,83 @@ class PlaybackTests(unittest.TestCase):
                 self.assertAlmostEqual(at,expected,delta=110,msg=(offset,i,at,expected))
                 if i and i+1<len(spans):
                     self.assertLessEqual(pts[colors.index(i+1)-1]+offset,spans[i+1]+60)
+
+    @unittest.skipUnless(shutil.which(C.FFMPEG) and shutil.which(C.FFPROBE), 'requires FFmpeg and ffprobe')
+    def test_export_can_reach_past_a_nested_file(self):
+        for offset, seconds in ((0, 5), (1000, 1)):
+            item = self.root/f'fixture{offset}.mp4'
+            subprocess.run([C.FFMPEG, '-nostdin', '-v', 'error', '-filter_threads', '1',
+                            '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=20',
+                            '-f', 'lavfi', '-i', 'sine=frequency=600:sample_rate=16000',
+                            '-t', str(seconds), '-c:v', 'libx264', '-threads:v', '1',
+                            '-bf', '0', '-g', '20', '-c:a', 'aac', str(item)], check=True, timeout=15)
+            self.index(offset=offset, duration=seconds*1000, data=item.read_bytes())
+        for offset in (0, 1250, 2250):
+            with self.subTest(offset=offset):
+                clip = api.build_clip('east', self.start+offset, 4500-offset)
+                self.assertTrue(clip)
+                streams = json.loads(subprocess.check_output([
+                    C.FFPROBE, '-v', 'error', '-show_entries', 'stream=codec_type,duration',
+                    '-of', 'json', clip], timeout=15))['streams']
+                self.assertEqual({s['codec_type'] for s in streams}, {'audio', 'video'})
+                for stream in streams:
+                    self.assertAlmostEqual(float(stream['duration']), (4500-offset)/1000, delta=.12)
+
+    @unittest.skipUnless(shutil.which(C.FFMPEG), 'requires FFmpeg')
+    def test_damaged_activity_pictures_recover_only_from_the_same_event(self):
+        from nvr import event_video
+        import numpy as np
+        rng = np.random.default_rng(100)
+        scene = rng.integers(15, 235, size=(360, 640), dtype=np.uint8)
+
+        def photo(pixels):
+            return subprocess.run([
+                C.FFMPEG, '-nostdin', '-v', 'error', '-filter_threads', '1',
+                '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', '640x360', '-i', 'pipe:0',
+                '-frames:v', '1', '-c:v', 'mjpeg', '-q:v', '6', '-threads', '1',
+                '-f', 'image2pipe', 'pipe:1'], input=pixels.tobytes(), stdout=subprocess.PIPE,
+                check=True, timeout=10).stdout
+
+        original = photo(scene)
+        self.assertTrue(event_video._intact(original))
+        for cut in (84, 175, 320):
+            damaged = scene.copy()
+            damaged[cut:] = scene[cut-1]
+            broken = photo(damaged)
+            self.assertFalse(event_video._intact(broken), cut)
+        scene[95:] = 30
+        self.assertTrue(event_video._intact(photo(scene)))
+        self.assertFalse(event_video._intact(original[:-120]))
+        thumb = self.root/C.THUMB_DIRNAME/'east'/f'{self.start}.jpg'
+        thumb.parent.mkdir(parents=True)
+        thumb.write_bytes(broken)
+        self.db.execute("INSERT INTO events(id,cam,start_ms,end_ms,thumb) VALUES(100,'east',?,?,?)",
+                        (self.start, self.start+2500, str(thumb)))
+        url = '/api/thumb/100.jpg'
+        self.assertEqual(self.request(resource=url, auth=False)[0], 401)
+        self.assertEqual(self.request(resource=url)[0], 404)
+        item = self.root/'scene.mp4'
+        subprocess.run([C.FFMPEG, '-nostdin', '-v', 'error', '-filter_threads', '1',
+                        '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=20',
+                        '-t', '3', '-c:v', 'libx264', '-threads:v', '1', '-bf', '0',
+                        '-g', '20', str(item)], check=True, timeout=15)
+        self.index(duration=3000, data=item.read_bytes())
+        self.db.execute('INSERT INTO event_frame(event_id,seen_ms,region) VALUES(100,?,?)',
+                        (self.start+1510, '[]'))
+        with patch.object(api.filmstrip, '_frame', wraps=api.filmstrip._frame) as read:
+            code, data, headers = self.request(resource=url)
+            self.assertEqual(code, 200)
+            self.assertTrue(event_video._intact(data))
+            self.assertNotEqual(data, broken)
+            self.assertEqual(read.call_args.args[1], self.start+1510)
+            self.assertEqual(headers['Cache-Control'], 'private, no-store')
+        self.assertEqual(thumb.read_bytes(), broken)
+        self.assertEqual(self.request(resource=url, rng='bytes=0-9')[:2], (206, data[:10]))
+        self.db.execute("INSERT INTO gaps(cam,start_ms,end_ms) VALUES('east',?,?)",
+                        (self.start+1500, self.start+1600))
+        self.assertEqual(self.request(resource=url)[0], 404)
+        thumb.write_bytes(original)
+        self.assertEqual(self.request(resource=url)[:2], (200, original))
 
     def test_flat_window_limits_and_cleanup(self):
         path = self.index()
