@@ -766,7 +766,7 @@ class WriterRecovery(unittest.TestCase):
         return waits
 
     def test_clean_eof_after_active_session_restarts_without_extra_sleep(self):
-        waits = self.retry_delays('', attempts=23)
+        waits = self.retry_delays('', attempts=34)
         self.assertEqual(waits[:6], [0, .5, 1, 1, 1, 1])
         self.assertEqual(waits[-1], 30)  # Sustained outages back off again.
 
@@ -777,15 +777,15 @@ class WriterRecovery(unittest.TestCase):
 
     def test_camera_closing_during_rtsp_handshake_has_a_bounded_retry_window(self):
         # Reported by FFmpeg if the camera closes TCP before replying to OPTIONS.
-        waits = self.retry_delays('Error opening input: Invalid data found when processing input', attempts=22)
-        self.assertEqual(waits, [0, .5] + [1] * 5 + [2, 3] + [4] * 9 + [8, 16, 30, 30])
+        waits = self.retry_delays('Error opening input: Invalid data found when processing input', attempts=35)
+        self.assertEqual(waits, [0, .5] + [1] * 5 + [2, 3] + [4] * 9 + [6] * 13 + [12, 24, 30, 30])
         self.assertEqual(self.writer.stats['last_error'], 'Camera input failed')
 
     def test_slow_failures_consume_the_reconnect_window(self):
         # A refusal after 3.1 seconds is still a failure. Counting attempts
         # instead of elapsed time would keep this camera retrying too fast.
-        waits = self.retry_delays('[tcp] Connection refused', attempts=13, handshake=3.1)
-        self.assertEqual(waits, [0, .5, 1, 2, 4, 4, 4, 4, 4, 8, 16, 30, 30])
+        waits = self.retry_delays('[tcp] Connection refused', attempts=21, handshake=3.1)
+        self.assertEqual(waits, [0, .5, 1, 2] + [4] * 5 + [6] * 8 + [12, 24, 30, 30])
         self.assertEqual(self.writer.stats['last_error'], 'Camera connection refused')
 
     def test_storage_loss_does_not_enable_rapid_retries(self):

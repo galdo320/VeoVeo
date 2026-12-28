@@ -1070,9 +1070,11 @@ function watchRecording(p,retry){
   let last=-1;
   function progress(time){
     if(time===last)return;
-    p.stopPicture?.();
+    const stamp=performance.now();
+    if(p.primaryDuringRecovery)p.primaryDuringRecovery(stamp);
+    else p.stopPicture?.();
     clearTimeout(p.pictureTimer);
-    p.lastFrame=performance.now();
+    p.lastFrame=stamp;
     last=time;
     if(!video.requestVideoFrameCallback||!ui.playing||video.paused)return;
     const speed=ui.speed;
@@ -1085,7 +1087,7 @@ function watchRecording(p,retry){
       if(p.dead||p.error||!p.ready||document.hidden||!ui.playing||speed!==ui.speed||
         ui.seek===null||video.paused||video.seeking||video.ended||time!==last)return;
       const at=Math.round(clock());
-      if(at-then<90||at<p.segmentStart||at>=p.end-150||Math.abs(at-ui.seek)>750*speed)return;
+      if(p.stopPicture||at-then<90||at<p.segmentStart||at>=p.end-150||Math.abs(at-ui.seek)>750*speed)return;
       const query=new URLSearchParams({cam:p.c.id,start:p.segmentStart,format:'pictures',at,rate:speed});
       p.nextPicture=performance.now()+1450;
       recoverPicture(p,'playback.mp4?'+query,null,{clock,speed});

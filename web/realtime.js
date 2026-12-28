@@ -335,7 +335,7 @@ function recoverPicture(p,path,viewer,recording=null){
     return rect.width&&rect.height&&rect.bottom>0&&rect.top<innerHeight&&rect.right>0&&rect.left<innerWidth;
   }
   if(!visible())return;
-  const frame=()=>p.frameAt??p.previewAt;
+  const frame=()=>recording?p.lastFrame:(p.frameAt??p.previewAt);
   const abort=new AbortController(), initial=frame();
   let showing,pending,note,timer,last=initial;
   function clear(img){
@@ -360,17 +360,25 @@ function recoverPicture(p,path,viewer,recording=null){
   // A burst of queued pictures can reach the screen immediately before a
   // damaged keyframe. Bound the grace period by time, independent of fps.
   // Never leave the overlay up or extend the original start-up deadline.
-  if(!recording)p.primaryDuringRecovery=stamp=>{
-    if(initial==null||showing||stamp-initial>650||stamp<=last||frame()!==last||
+  p.primaryDuringRecovery=stamp=>{
+    if(initial==null||(showing&&!recording)||stamp-initial>650||stamp<=last||frame()!==last||
        p.dead||document.hidden||p.video.paused||!p.video.isConnected||
        p.video.parentNode!==p.media||p.video===document.pictureInPictureElement||!visible())return stop();
     clear(pending);
     pending=null;
+    if(showing){
+      // The player delivered a late frame. Uncover it immediately, but
+      // keep the timed reader if the next keyframe is also missing.
+      clear(showing);
+      showing=null;
+      note?.remove();
+      note=null;
+    }
     last=stamp;
   };
   function show(bytes,at){
     if(abort.signal.aborted||p.dead||document.hidden||frame()!==last||p.video.paused)return stop();
-    if(last!==initial&&performance.now()-last<225)return;
+    if(last!==initial&&performance.now()-last<Math.max(225,recording?160/recording.speed:0))return;
     clear(pending);
     const img=pending=new Image();
     img.alt='';

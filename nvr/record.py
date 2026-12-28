@@ -662,16 +662,17 @@ class Recorder(threading.Thread):
                 # camera. Don't add up to 30 s before trying again. Keep
                 # exponential backoff for immediate refusals or bad access.
                 backoff = .5
-            elif not blocked and lost_at is not None and ended - lost_at < 45 and reason in (
+            elif not blocked and lost_at is not None and ended - lost_at < 120 and reason in (
                     'Video connection ended', 'Camera connection reset',
                     'Camera connection timed out', 'Camera connection refused', 'Camera input failed'):
                 # Outages are often brief. Use the actual time since the
                 # working session ended, including slow handshakes. Keep
                 # retries quick at first, then space them out while the
-                # camera reboots. After 45 s, resume exponential backoff.
+                # camera reboots. From 45 s to two minutes, allow one
+                # attempt every six seconds before backing off again.
                 # Startup, access and storage errors never opt in.
                 age = ended - lost_at
-                ceiling = 1 if age < 5 else 3 if age < 10 else 4
+                ceiling = 1 if age < 5 else 3 if age < 10 else 4 if age < 45 else 6
                 backoff = min(backoff, ceiling)
             # A clean EOF already released the input. Skip just the first
             # sleep, preserving the next retry's nonzero backoff.

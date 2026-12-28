@@ -284,15 +284,17 @@ test('only a live recovery gets extra startup time and a seek cancels recording 
   assert.equal(p.stopPicture,null);
 });
 
-test('a queued burst preserves the only live assist until the time limit or the next good picture',async()=>{
-  for(const scenario of ['stalls','burst','steady','late','offscreen','hidden','paused','detached','pip','abandoned']){
+test('a queued burst preserves live or recorded assistance only within its original deadline',async()=>{
+  for(const recording of [false,true])for(const scenario of ['stalls','burst','steady','late','offscreen','hidden','paused','detached','pip','abandoned']){
     const created=[],inserted=[],calls=[],revoked=[],listeners=new Map(),timers=new Map();
     let now=325,send;
     const media={append(){},insertBefore:img=>inserted.push(img)};
     const rect={width:300,height:180,left:0,top:0,bottom:180,right:300};
     const video={paused:false,parentNode:media,isConnected:true,requestVideoFrameCallback(){},
-      videoWidth:2688,videoHeight:1520,getBoundingClientRect:()=>rect};
-    const p={video,media,frameAt:100};
+      videoWidth:2688,videoHeight:1520,getBoundingClientRect:()=>rect,
+      addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:name=>listeners.delete(name)};
+    const p={video,media,frameAt:100,lastFrame:100,segmentStart:0,base:0,end:9000};
+    const deadline=recording?1200:1650;
     const document={hidden:false,createElement:()=>({remove(){}}),
       addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:name=>listeners.delete(name)};
     const ctx=vm.createContext({document,innerWidth:800,innerHeight:600,AbortController,Blob,t:x=>x,
@@ -304,15 +306,16 @@ test('a queued burst preserves the only live assist until the time limit or the 
         calls.push(init);
         return {ok:true,headers:{get:()=> 'application/octet-stream'},body:{getReader:()=>({
           read(){return new Promise(resolve=>{
-            send=()=>resolve({value:new Uint8Array(pack)});
+            send=()=>resolve({value:new Uint8Array(recording?[0,0,0,5,0,0,now>>8,now&255,...image]:pack)});
             init.signal.addEventListener('abort',()=>resolve({done:true}),{once:true});
           });}
         })}};
       }});
     vm.runInContext(script,ctx);
     const offer=async()=>{send();await new Promise(resolve=>setImmediate(resolve));};
-    const primary=stamp=>{now=stamp;p.primaryDuringRecovery(stamp);p.frameAt=stamp;};
-    ctx.recoverPicture(p,'cameras/gate/webrtc','lease');
+    const primary=stamp=>{now=stamp;p.primaryDuringRecovery(stamp);p[recording?'lastFrame':'frameAt']=stamp;};
+    if(recording)ctx.recoverPicture(p,'playback.mp4',null,{speed:1,clock:()=>now});
+    else ctx.recoverPicture(p,'cameras/gate/webrtc','lease');
     await new Promise(resolve=>setImmediate(resolve));
     await offer();
     const stale=created[0].onload;
@@ -325,7 +328,7 @@ test('a queued burst preserves the only live assist until the time limit or the 
       await offer();
       assert.equal(created.length,1);
       assert.equal(calls[0].signal.aborted,false);
-      assert.deepEqual([...timers.keys()],[1650]);
+      assert.deepEqual([...timers.keys()],[deadline]);
     }
     if(scenario==='stalls'||scenario==='burst'){
       if(scenario==='burst'){
@@ -343,8 +346,19 @@ test('a queued burst preserves the only live assist until the time limit or the 
       assert.deepEqual(inserted,[created[1]]);
       primary(now+12);
       assert.ok(created[1].removed);
+      if(recording&&now<=750){
+        // Another isolated presentation may arrive after the preview.
+        // The original reader must yield, then resume at the current time.
+        assert.equal(calls[0].signal.aborted,false);
+        now+=240;
+        await offer();
+        created[2].onload();
+        assert.deepEqual(inserted,[created[1],created[2]]);
+        primary(now+20);
+        assert.ok(created[2].removed);
+      }
     }else if(scenario==='abandoned'){
-      timers.get(1650)();
+      timers.get(deadline)();
     }else{
       if(scenario==='offscreen')rect.left=900;
       if(scenario==='hidden')document.hidden=true;
