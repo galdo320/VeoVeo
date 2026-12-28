@@ -1,7 +1,9 @@
 """Opt-in model downloads. Images and names are never arguments to the downloader."""
+from contextlib import contextmanager
 from functools import lru_cache
 import gzip
 import hashlib
+import io
 import os
 from pathlib import Path
 import platform
@@ -33,7 +35,6 @@ _HOSTS = {'huggingface.co', 'us.aws.cdn.hf.co', 'cas-bridge.xethub.hf.co', 'cdn-
 _lock = threading.Lock()
 _busy = set()
 _errors = set()
-_verified = {}
 
 
 def root():
@@ -70,20 +71,45 @@ def files(component):
     return {}
 
 
+@contextmanager
+def _component(path, size):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+        raise ValueError('unavailable')
+    def opener(name, flags):
+        return os.open(name, flags | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+    with open(path, 'rb', opener=opener) as stream:
+        if not os.path.samestat(info, os.fstat(stream.fileno())):
+            raise ValueError('unavailable')
+        yield stream
+        if not os.path.samestat(info, path.lstat()):
+            raise ValueError('unavailable')
+
+
 def valid(path, spec, *, full):
     try:
-        info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size != spec[1]:
-            return False
-        stamp = (info.st_dev, info.st_ino, info.st_ctime_ns, spec[2])
-        if full and _verified.get(path) != stamp:
-            with path.open('rb') as stream:
-                if hashlib.file_digest(stream, 'sha256').hexdigest() != spec[2]:
-                    return False
-            _verified[path] = stamp
-        return True
-    except OSError:
+        if not full:
+            info = path.lstat()
+            return stat.S_ISREG(info.st_mode) and info.st_size == spec[1]
+        # A full check is for download or worker startup, never the status
+        # poll. Equal metadata can describe different bytes on coarse clocks.
+        with _component(path, spec[1]) as stream:
+            return hashlib.file_digest(stream, 'sha256').hexdigest() == spec[2]
+    except (OSError, ValueError):
         return False
+
+
+def _archive(path, spec):
+    # Only the small runtime archives are buffered. Model weights are
+    # streamed above. Unpack the very bytes that passed verification.
+    try:
+        with _component(path, spec[1]) as stream:
+            data = stream.read(spec[1] + 1)
+    except OSError as exc:
+        raise ValueError('unavailable') from exc
+    if len(data) != spec[1] or hashlib.sha256(data).hexdigest() != spec[2]:
+        raise ValueError('unavailable')
+    return io.BytesIO(data)
 
 
 class _Redirect(urllib.request.HTTPRedirectHandler):
@@ -198,7 +224,6 @@ def remove_model(key):
         try:
             for path, _ in entries:
                 os.unlink(path.name, dir_fd=fd)
-                _verified.pop(path, None)
         finally:
             os.close(fd)
         _errors.discard(key)
@@ -251,18 +276,22 @@ def download(component):
 def prepare(component, destination):
     """Only import or execute code unpacked from the verified, pinned assets."""
     manifest = files(component)
-    if not manifest or not all(valid(root() / name, spec, full=True) for name, spec in manifest.items()):
+    archive = None if native.BUNDLED else ('opencv.whl' if component == 'vision' else 'runtime.gz')
+    if not manifest or (archive and archive not in manifest):
+        raise ValueError('unavailable')
+    if not all(valid(root() / name, spec, full=True) for name, spec in manifest.items() if name != archive):
         raise ValueError('unavailable')
     if native.BUNDLED:
         return None if component == 'vision' else native.executable('llama-mtmd-cli')
     if component == 'vision':
-        with zipfile.ZipFile(root() / 'opencv.whl') as wheel:
+        with _archive(root() / archive, manifest[archive]) as package, zipfile.ZipFile(package) as wheel:
             wheel.extractall(destination)
         sys.path.insert(0, str(destination))
         return
     runner = Path(destination) / 'llama-mtmd-cli'
-    with gzip.open(root() / 'runtime.gz', 'rb') as src, runner.open('xb') as dest:
-        shutil.copyfileobj(src, dest)
+    with _archive(root() / archive, manifest[archive]) as package:
+        with gzip.GzipFile(fileobj=package, mode='rb') as src, runner.open('xb') as dest:
+            shutil.copyfileobj(src, dest)
     with runner.open('rb') as f:
         if hashlib.file_digest(f,'sha256').hexdigest() != _RUNNER_SHA:
             raise ValueError('invalid binary')

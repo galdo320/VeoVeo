@@ -49,7 +49,9 @@ class Event:
                 # FFmpeg atomically replaces the snapshot on every frame.
                 # Read timestamp and bytes from the same open file.
                 info = os.fstat(f.fileno())
-                if (info.st_mtime_ns <= self.stamp or info.st_mtime_ns < self.start_ms * 1_000_000
+                # Different pictures can share a time on a coarse filesystem.
+                # Reject older files here and repeated content below.
+                if (info.st_mtime_ns < self.stamp or info.st_mtime_ns < self.start_ms * 1_000_000
                         or not 0 < info.st_size <= MAX_JPEG or not -1 <= now - info.st_mtime < 5):
                     return False
                 self.stamp = info.st_mtime_ns

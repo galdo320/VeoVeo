@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from unittest.mock import Mock, patch
 
 from nvr import ai, ai_assets as assets, ai_worker as worker, api, common as C
@@ -414,6 +415,66 @@ class LocalAnalysis(unittest.TestCase):
             task.start()
             task.join(2)
         self.assertFalse(self.events('described'))
+
+    def test_distinct_snapshots_can_share_a_timestamp_but_never_a_vote(self):
+        event = worker.Event()
+        detector = Mock()
+        detector.sample.return_value = frame()
+        path = Path(C.LIVE_DIR)/'shared.jpg'
+        stamp = int(time.time()) * 1_000_000_000
+        for data, delta, accepted in ((b'first', 0, True), (b'first', 0, False),
+                                      (b'other', 0, True), (b'older', -1_000_000_000, False),
+                                      (b'first', 0, False), (b'other', 1_000_000_000, False)):
+            path.write_bytes(data)
+            os.utime(path, ns=(stamp, stamp+delta))
+            self.assertEqual(event.sample(path, detector, {}, stamp/1e9), accepted)
+        self.assertEqual(detector.sample.call_count, 2)
+        self.assertEqual(event.frames, [b'first', b'other'])
+        self.assertEqual(event.times, [stamp//1_000_000]*2)
+
+    def test_verified_vision_archive_is_the_one_unpacked(self):
+        make_zip = zipfile.ZipFile
+        def archive(value):
+            buf = io.BytesIO()
+            with make_zip(buf, 'w') as wheel:
+                wheel.writestr('sample.txt', value)
+            return buf.getvalue()
+
+        root = Path(C.DATA_DIR)
+        package = root/'opencv.whl'
+        dest = root/'unpacked'
+        good, other = archive(b'first'), archive(b'other')
+        package.write_bytes(good)
+        manifest = {package.name: ('', len(good), hashlib.sha256(good).hexdigest())}
+
+        def replaced(source):
+            package.write_bytes(other)
+            return make_zip(source)
+
+        with (patch.object(assets, 'files', return_value=manifest),
+              patch.object(assets, 'root', return_value=root),
+              patch.object(assets.native, 'BUNDLED', False),
+              patch.object(assets.sys, 'path', list(assets.sys.path)),
+              patch.object(assets.zipfile, 'ZipFile', side_effect=replaced)):
+            assets.prepare('vision', dest)
+            self.assertEqual((dest/'sample.txt').read_bytes(), b'first')
+            with self.assertRaises(ValueError):
+                assets.prepare('vision', root/'untrusted')
+            self.assertFalse((root/'untrusted').exists())
+
+    def test_full_asset_check_reads_contents_even_when_metadata_repeats(self):
+        path = Path(C.DATA_DIR)/'model.data'
+        data = b'abc'
+        spec = ('', len(data), hashlib.sha256(data).hexdigest())
+        path.write_bytes(data)
+        info = path.lstat()
+        with patch.object(Path, 'lstat', return_value=info):
+            self.assertTrue(assets.valid(path, spec, full=True))
+            path.write_bytes(b'def')
+            self.assertTrue(assets.valid(path, spec, full=False))
+            self.assertFalse(assets.valid(path, spec, full=True))
+            path.write_bytes(data)
+            self.assertTrue(assets.valid(path, spec, full=True))
 
     def test_only_pinned_downloads(self):
         d = Path(C.DATA_DIR)
