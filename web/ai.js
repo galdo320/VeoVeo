@@ -168,8 +168,8 @@ function openLocalAI() {
     </div>
     <div class="aiGroup">
       ${toggle('gemma',t('Gemma descriptions','Descripciones de Gemma'),
-        t('Turn on detection first. Gemma runs on your recorder. Check the video if a detail matters.',
-          'Activa primero la detección. Gemma trabaja en tu grabador. Confirma los detalles en el video.'))}
+        t('Turn on detection first. Gemma runs on your recorder. It may leave out a vehicle’s color when the lighting is poor. Check the video for details.',
+          'Activa primero la detección. Gemma trabaja en tu grabador. Si hay poca luz, puede omitir el color del vehículo. Confirma los detalles en el video.'))}
       <div id="modelChoice" hidden>
         <label>${t('Choose Gemma','Elige tu versión de Gemma')}<select name="captionModel"></select></label>
         <small id="modelHint" role="status"></small>

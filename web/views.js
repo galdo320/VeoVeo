@@ -252,9 +252,9 @@ function eventDetail(ev) {
     <div class="preview eventMovie">${demo?`<img src="${photo}" alt="">`:
       `<video controls autoplay muted playsinline></video>${photo?`<img class="still" src="${photo}" alt="${t('Alert photo','Foto del aviso')}">`:''}`}</div>
     <div class="eventPlayback">
-      ${demo?'':`<label class="eventSpeed">${t('Speed','Velocidad')}
+      ${demo?'':`<div class="eventTransport">${jumpButton(true,true)}<label class="eventSpeed">${t('Speed','Velocidad')}
         <select id="eventSpeed" disabled aria-label="${t('Clip playback speed','Velocidad del video')}">${reviewOptions()}</select>
-      </label><span id="eventClock" class="eventClock" hidden></span>`}
+      </label>${jumpButton(false,true)}</div><span id="eventClock" class="eventClock" hidden></span>`}
       <div class="hint" id="clipHint">${demo?t('Sample image · Simulated event','Imagen de muestra · Evento simulado'):t('Opening video…','Abriendo video…')}</div>
     </div>
     ${demo?'':evidence}

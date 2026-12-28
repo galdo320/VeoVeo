@@ -102,6 +102,14 @@ class Event:
             self.labels.update(d['label'] for d in keep)
             subject = max(keep, key=priority)
             score = priority(subject)
+            # A winning frame can appear again in the next overlapping
+            # window. A newly visible neutral panel on its track can veto
+            # red without replacing the event's picture or its timestamp.
+            if (image is self.best and self.subject.get('_paint') == 'red'
+                    and subject.get('box') == self.subject.get('box')
+                    and subject['label'] == self.subject['label']
+                    and subject.get('_paint') != 'red'):
+                self.subject = dict(self.subject, _paint='lit')
             if score > rank:
                 rank, self.best, self.subject = score, image, subject
                 self.best_ms = self.times[i] if i < len(self.times) else 0
@@ -124,6 +132,12 @@ class Event:
     @property
     def best_has_vehicle(self):
         return self.subject.get('label') in ai.LABELS['vehicle']
+
+    @property
+    def vehicle_paint(self):
+        if self.best_has_vehicle:
+            return self.subject['label'], self.subject.get('_paint', 'unknown')
+        return None
 
     def caption_frames(self, detector):
         if not self.best or not self.subject.get('box'):
@@ -245,14 +259,14 @@ class Analysis:
                     raise
                 self.interrupt.wait(.25 * (attempt + 1))
 
-    def caption(self, key, frames, has_vehicle=False):
+    def caption(self, key, frames, has_vehicle=False, vehicle=None):
         from . import ai_gemma
         started = time.monotonic()
         state, reason = 'cancelled', 'other'
         try:
             text = ai_gemma.describe(frames, self.gemma_dir, executable=self.executable,
                                      language=ai.effective_locale(), model=self.model, timeout=300, cancel=self.interrupt.is_set,
-                                     pause=self.throttle.is_set, omit_vehicles=not has_vehicle)
+                                     pause=self.throttle.is_set, omit_vehicles=not has_vehicle, vehicle=vehicle)
             if text and self.save_caption(key, text):
                 state, reason = 'completed', ''
         except sqlite3.Error:
@@ -274,8 +288,8 @@ class Analysis:
                 caption_last_ms=elapsed if state == 'completed' else previous['caption_last_ms'])
             C.close_db()
 
-    def enqueue(self, now, key, frames, has_vehicle):
-        job = (now, key, frames, has_vehicle)
+    def enqueue(self, now, key, frames, has_vehicle, vehicle=None):
+        job = (now, key, frames, has_vehicle, vehicle)
         if len(self.jobs) == self.jobs.maxlen:
             # At capacity, a busy camera can refresh its own slot without
             # pushing a quieter camera out or jumping in front of it.
@@ -381,7 +395,7 @@ class Analysis:
             if ev.store(key) and self.gemma_dir and ev.labels:
                 frames = ev.caption_frames(self.detector)
                 if frames:
-                    self.enqueue(now, key, frames, ev.best_has_vehicle)
+                    self.enqueue(now, key, frames, ev.best_has_vehicle, ev.vehicle_paint)
         self.dispatch(now)
         return 'error' if self.caption_error else 'running' if self.count else 'waiting'
 
@@ -431,7 +445,7 @@ def main():
                     print(json.dumps(dict(status='error',analyzed=0,last_ms=0,invalid=part)),flush=True)
                 raise
         prepare('vision')
-        vision = Vision(ai_assets.root(), faces=cfg['faces'])
+        vision = Vision(ai_assets.root(), faces=cfg['faces'], paint=cfg['gemma'])
         if enrolling:
             try:
                 result = vision.enroll(sys.stdin.buffer.read(640 * 1024 + 1))

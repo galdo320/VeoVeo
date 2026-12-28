@@ -245,6 +245,130 @@ class Volume(unittest.TestCase):
         self.assertTrue(latest.exists())
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM recording_unlink').fetchone()[0],0)
 
+    def _check_blocked_camera(self, count, mode):
+        # The most recent row for A is unavailable. Hairpin retries must
+        # never consume the entire expiry batch before considering B.
+        intact = [self.clip('a', i, 8) for i in range(count)]
+        missing = self.clip('a', count, 8)
+        missing.unlink()
+        old, latest = self.clip('b', 1, 4), self.clip('b', 2, 4)
+        if mode == 'free':
+            self.disk = (1000 * storage.GB, 0, 1000 * storage.GB)
+            self.policy(1, retention_mode=mode, retention_free_gb=1)
+        else:
+            self.policy(1, retention_mode=mode, retention_days=1)
+        outcome = storage.run_once()
+        self.assertEqual(outcome['removed'], 1)
+        self.assertEqual(outcome['freed'], 10**6)
+        self.assertFalse(old.exists())
+        self.assertTrue(latest.exists())
+        self.assertTrue(all(f.exists() for f in intact))
+        self.assertFalse(self.db.execute("SELECT 1 FROM recording_deferred WHERE path LIKE '%/a/%'").fetchone())
+        self.assertFalse(self.db.execute('SELECT 1 FROM recording_unlink').fetchone())
+
+    def test_missing_newest_cannot_block_another_cameras_reserve(self):
+        self._check_blocked_camera(16, 'free')
+
+    def test_missing_newest_cannot_block_another_cameras_expiry(self):
+        self._check_blocked_camera(storage.BATCH, 'days')
+
+    def test_partial_measurements_recheck_changed_hours(self):
+        a = [self.clip('a', i, 5) for i in range(3)]
+        self.clip('b', 0, 3)
+        proof = storage.QuotaProof()
+        rows = storage.usage()['per_camera']
+        def deadline():
+            return 2 if proof.hours else 0
+        with patch.object(storage.time, 'monotonic', deadline):
+            self.assertIsNone(proof.measure(rows, '1', 1))
+            self.assertEqual(len(proof.hours), 1)
+        a[1].unlink()
+        self.assertEqual(proof.measure(rows, '1', float('inf')), {'a': 2*10**6, 'b': 10**6})
+        self.assertFalse(proof.hours)
+
+    def test_resumed_measurement_does_not_trust_a_repeated_folder_stamp(self):
+        clips = [self.clip('a', i, 5) for i in range(5)]
+        self.clip('b', 0, 3)
+        proof = storage.QuotaProof()
+        rows = storage.usage()['per_camera']
+        with patch.object(proof, '_stamp', return_value=(1, 2, 3, 4)):
+            with patch.object(storage.time, 'monotonic', lambda: 2 if proof.hours else 0):
+                self.assertIsNone(proof.measure(rows, '1', 1))
+                self.assertEqual(len(proof.hours), 1)
+            clips[1].unlink()
+            clips[2].write_bytes(b'truncated')
+            clips[3].with_suffix('.alias').hardlink_to(clips[3])
+            self.assertEqual(proof.measure(rows, '1', float('inf')),
+                             {'a': 2*10**6, 'b': 10**6})
+            self.assertFalse(proof.hours)
+
+    def test_never_charge_for_open_writes_or_mark_them_unavailable(self):
+        first, last = [self.clip('a', i, 2) for i in range(2)]
+        sample = record_health.empty()
+        sample.update(pending_bytes=500000,last_write_ms=self.now)
+        record_health.publish('a',sample)
+        self.policy(2)
+        result = storage.run_once()
+        self.assertEqual(result, dict(status='ok', removed=0, freed=0))
+        self.assertTrue(first.exists() and last.exists())
+
+    def test_deferred_receipt_requires_an_existing_matching_row(self):
+        self.clip('a',1,5)
+        self.clip('a',2,5)
+        candidate = protection.candidates(1)[0]
+        self.db.execute('DELETE FROM segments WHERE id=?', (candidate['id'],))
+        storage._retry_later(self.db,candidate)
+        self.assertFalse(self.db.execute('SELECT 1 FROM recording_deferred').fetchone())
+
+    def test_missing_middle_with_two_limits_counts_expired_bytes_once(self):
+        a = [self.clip('a',i,5) for i in range(4)]
+        b = [self.clip('b',i,6) for i in range(2)]
+        a[2].unlink()
+        self.policy(4,camera_limits={'a':{'value':2,'unit':'MB'}})
+        self.assertEqual(storage.run_once()['removed'],1)
+        self.assertFalse(a[0].exists())
+        self.assertTrue(a[1].exists() and a[3].exists() and all(p.exists() for p in b))
+
+    def test_measurement_rejects_aliases_and_unknown_filenames(self):
+        clips = [self.clip('a',i,4) for i in range(5)]
+        other = clips[1].with_suffix('.part')
+        clips[1].rename(other)
+        self.db.execute('UPDATE segments SET path=? WHERE path=?',(str(other),str(clips[1])))
+        link = clips[2].with_suffix('.alias')
+        link.hardlink_to(clips[2])
+        clips[3].write_bytes(b'replaced')
+        proof = storage.QuotaProof()
+        self.assertEqual(proof.measure(storage.usage()['per_camera'], '1', float('inf')), {'a':2*10**6})
+        self.policy(2)
+        self.assertEqual(storage.run_once()['removed'],0)
+        self.assertTrue(clips[0].exists() and clips[-1].exists())
+
+    def test_missing_middle_cannot_force_expiry_by_size(self):
+        first, gone, latest = [self.clip('a', i, 5) for i in range(3)]
+        gone.unlink()
+        self.policy(2)
+        for _ in range(3):
+            self.assertEqual(storage.run_once()['removed'], 0)
+            self.assertTrue(first.exists() and latest.exists())
+        self.assertEqual(storage.usage()['segments'], 3)
+
+    def test_unavailable_interior_cannot_spend_another_cameras_quota(self):
+        first, latest = self.clip('b', 1, 10), self.clip('b', 2, 10)
+        stale, final = self.clip('a', 1, 4), self.clip('a', 2, 4)
+        stale.unlink()
+        self.policy(3)
+        self.assertEqual(storage.run_once()['removed'], 0)
+        self.assertTrue(first.exists() and latest.exists() and final.exists())
+
+    def test_missing_interior_with_manual_hold_must_not_count_for_quota(self):
+        first, gone, latest = [self.clip('a', i, 5) for i in (0, 4, 8)]
+        stamp = int(gone.name.split('-')[0])
+        bookmarks.change('a', dict(start_ms=stamp, protected=True))
+        gone.unlink()
+        self.policy(2)
+        self.assertEqual(storage.run_once()['removed'], 0)
+        self.assertTrue(first.exists() and latest.exists())
+
     def test_unavailable_oldest_batch_cannot_starve_eligible_fifo(self):
         missing = [self.clip('a',i,4) for i in range(18)]
         for path in missing:
@@ -341,6 +465,21 @@ class Volume(unittest.TestCase):
         self.policy(2)
         self.assertEqual(storage.run_once()['removed'],0)
         self.assertTrue(first.exists() and last.exists())
+
+    def test_orphan_after_more_than_a_batch_of_protected_events(self):
+        self.clip('a',5)
+        now=self.now
+        for n in range(102):
+            when=now-3*storage.DAY+n*1000
+            event=self.db.execute("INSERT INTO events(cam,start_ms,end_ms) VALUES ('a',?,?)",
+                                  (when,when+1)).lastrowid
+            if n<101:
+                self.db.execute("INSERT INTO event_protection VALUES (?,'a',?,?,?)",
+                                (event,when,when+1,now+storage.DAY))
+        storage.drop_orphan_events()
+        storage.drop_orphan_events()
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM events').fetchone()[0],101)
+        self.assertFalse(self.db.execute('SELECT 1 FROM events WHERE id=?',(event,)).fetchone())
 
     def test_deferred_replacement_recovers_without_index_loss(self):
         old, newest = self.clip('a',1,4), self.clip('a',2,4)

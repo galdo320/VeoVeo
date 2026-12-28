@@ -141,12 +141,56 @@ def _match(vector, templates):
     return None
 
 
+def _paint(frame, box, ambient):
+    """Veto unreliable colors. This never assigns a color or changes detection."""
+    height, width = frame.shape[:2]
+    x, y, w, h = box
+    # Stay inside the unpadded detection and away from the road and edges.
+    left, right = max(0, round((x+.13*w)*width)), min(width, round((x+.87*w)*width))
+    top, bottom = max(0, round((y+.22*h)*height)), min(height, round((y+.86*h)*height))
+    if min(right-left, bottom-top) < 12 or ambient < 44:
+        return 'unknown'
+    crop = frame[top:bottom:max(1, (bottom-top)//32), left:right:max(1, (right-left)//48)]
+    b, g, r = np.moveaxis(crop.astype(np.int16), -1, 0)
+    other = np.maximum(b, g)
+    if (other >= 40).mean() < .20 or (np.minimum(b, g) > 236).mean() > .65:
+        return 'unknown'
+    # Exclude highlights and warm browns/oranges. A lamp, a bright horizontal
+    # strip or red reflected on the road is insufficient. Require diffuse
+    # color across the middle AND the lower panel, in several rows and columns.
+    red = ((r >= 68) & (r < 245) & (r-other > 39) & (5*other < 3*r)
+           & (4*(g-b) < r-b+15) & (2*(b-g) < r-g+15))
+    if red.mean() < .36:
+        return 'lit'
+    rows, cols = red.shape
+    glare = ((r >= 240) & (r-other > 75)).mean()
+    # Reject a strip or two bright spots separated by a neutral panel.
+    across = red.mean(axis=1)
+    core = red[:, cols//3:2*cols//3]
+    middle = core[rows//4:rows*3//5]
+    if (glare >= .23 or middle.mean() < .32 or red[rows*2//3:].mean() < .30
+            or red[:rows*3//5].mean() < .23 or core.mean() < .24
+            or (across > .44).mean() < .36 or (red.mean(axis=0) > .28).mean() < .56):
+        return 'lit'
+    # Require a second surface away from the usual location of brake
+    # lights. In loose detections the last rows can include asphalt. In
+    # that case only accept an even upper panel with very little glare.
+    if red[-max(2, rows//8):].mean() >= (.46 if glare > .09 else .22):
+        return 'red'
+    if glare < .08:
+        even = (across >= .68) & (r.std(axis=1) <= 35)
+        if even.mean() >= .20 and even[:rows//4].mean() >= .50:
+            return 'red'
+    return 'lit'
+
+
 class Vision:
     """YOLOX-Nano with optional, explicitly enabled YuNet and SFace."""
 
-    def __init__(self, model_dir, faces=False):
+    def __init__(self, model_dir, faces=False, *, paint=False):
         import cv2
         self.cv = cv2
+        self.paint = paint
         cv2.setNumThreads(1)
         cv2.ocl.setUseOpenCL(False)
         self.net = cv2.dnn.readNetFromONNX(_weights(model_dir, YOLO))
@@ -181,7 +225,17 @@ class Vision:
         frame = self._image(jpeg_bytes)
         cv = self.cv
         small = cv.resize(frame, (160, 90), interpolation=cv.INTER_AREA)
-        return self._objects(frame), cv.cvtColor(small, cv.COLOR_BGR2GRAY)
+        objects = self._objects(frame)
+        gray = cv.cvtColor(small, cv.COLOR_BGR2GRAY)
+        if self.paint:
+            # One scalar per vehicle, using pixels already decoded for motion.
+            ambient = None
+            for obj in objects:
+                if obj['label'] in ('car', 'bus', 'truck', 'motorcycle', 'bicycle'):
+                    if ambient is None:
+                        ambient = np.median(small[::3, ::3, 1])
+                    obj['_paint'] = _paint(frame, obj['box'], ambient)
+        return objects, gray
 
     def subject_image(self, jpeg_bytes, box):
         """Give the captioner one subject with a little context, never a second view."""

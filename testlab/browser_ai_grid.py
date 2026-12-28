@@ -79,8 +79,13 @@ def grid(stack, image, publishers):
                 if(p.c.id===window.interruptedCamera) continue;
                 if(original.get(p.c.id)!==p.video || p.delivery!=='rtc' || p.video.muted!==(p.c.id!=='gate') ||
                     p.video.videoHeight!==1520 || p.video.videoWidth!==2688 ||
-                    p.video.paused || p.audioCodec!=='Opus') window.badFeed=true;
-                maxAge=Math.max(maxAge, performance.now()-p.frameAt);
+                    p.video.paused || p.audioCodec!=='Opus' || !Number.isFinite(p.frameAt)){
+                    window.badFeed??=[p.c.id, Math.round(performance.now()), p.delivery,
+                        original.get(p.c.id)===p.video, p.video.paused, p.video.muted,
+                        p.video.videoWidth, p.video.videoHeight, p.audioCodec,
+                        p.recovery?.bufferSwitches, p.recovery?.audioSwitches];
+                }
+                if(Number.isFinite(p.frameAt))maxAge=Math.max(maxAge, performance.now()-p.frameAt);
             }
         },100);
     }""")
@@ -91,7 +96,8 @@ def recording_checks(page, errors, writers, processes, since, interrupted):
     check_feeds(page, 'Final received tones (Hz)', 12000)
     assert not errors, errors
     age = page.evaluate('Math.round(maxAge)')
-    assert age < 1500 and not page.evaluate('Boolean(window.badFeed)'), age
+    change = page.evaluate('window.badFeed')
+    assert age < 1500 and not change, (age, change)
     assert all((w.proc is not proc) == (w.cam_id == interrupted) and w.proc.poll() is None and w.verified
                for w, proc in zip(writers, processes))
     print('Peak displayed frame age (ms)', age, flush=True)
@@ -109,11 +115,13 @@ def recording_checks(page, errors, writers, processes, since, interrupted):
         intervals = C.db().execute(
             'SELECT start_ms, dur_ms FROM segments WHERE cam=? ORDER BY start_ms', (cid,)).fetchall()
         assert len(intervals) >= 3
-        max_gap = max(0, max(b[0] - a[0] - a[1] for a, b in zip(intervals, intervals[1:])))
+        seams = [b[0] - a[0] - a[1] for a, b in zip(intervals, intervals[1:])]
+        max_gap, overlap = max(0, max(seams)), max(0, -min(seams))
         if cid != interrupted:
-            assert max_gap <= 100, (cid, max_gap)
+            assert max(max_gap, overlap) <= 100, (cid, max_gap, overlap)
         print('Recorded', cid, len(intervals), 'closed MP4s, max gap (ms)', max_gap,
-              'H.264 frames', sample['video_frames'], 'AAC packets', sample['audio_packets'], flush=True)
+              'H.264 frames', sample['video_frames'], 'AAC packets', sample['audio_packets'],
+              'max overlap (ms)', overlap, flush=True)
 
 
 def analyze(stack, page, url, directory, image, outage):

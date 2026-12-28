@@ -19,6 +19,8 @@ from . import bonjour, common as C, first_run
 LIFETIME = 180
 POLL_SECONDS = 2
 LIMIT = 12
+# Only the approving administrator can choose one of these lifetimes.
+ACCESS_SECONDS = (900, 3600, 43200, 86400, 604800, 2592000)
 PREFIX = 'vv1_'
 KINDS = ('tv', 'browser', 'mac', 'phone', 'tablet')
 # A downgrade must never mistake a viewer for an administrator. Viewer
@@ -42,6 +44,7 @@ class Request:
     claim: str
     poll_after: float = 0
     owner_hash: str = ''
+    access_until_ms: int = 0
 
 
 pending = {}
@@ -195,10 +198,18 @@ def exchange(h, source, data):
             return fail(409)
         token, ident = PREFIX + secrets.token_urlsafe(32), secrets.token_urlsafe(12)
         issued = C.now_ms()
+        # Older admin pages omit the duration. A chosen time starts at
+        # approval and a delayed poll cannot extend that authorization.
+        expires = issued + api.SESSION_TTL * 1000
+        if item.access_until_ms:
+            expires = min(expires, item.access_until_ms)
+        seconds = (expires - issued) // 1000
+        if seconds < 1:
+            return fail(410)
         db.execute('INSERT INTO viewer_links (id,token,origin,kind,created_ms,expires_ms,family) '
                    'VALUES (?,?,?,?,?,?,?)', (ident, digest(token), source, item.kind, issued,
-                                               issued + api.SESSION_TTL * 1000, family))
-        cookie = f'{h.cookie_name()}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={api.SESSION_TTL}'
+                                               expires, family))
+        cookie = f'{h.cookie_name()}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={seconds}'
         return 200, {'ok': True, 'linked': True}, {'Set-Cookie': cookie + ('; Secure' if h.via_tls else '')}
 
     owner = h._session(verify=True)
@@ -234,12 +245,19 @@ def exchange(h, source, data):
     if action == 'check' and set(data) == {'action', 'pin'}:
         return good(kind=item.kind, claim=item.claim, secure=item.origin.startswith('https://'))
     claim = data.get('claim')
-    if (action not in ('approve', 'deny') or set(data) != {'action', 'pin', 'claim'}
+    fields = {'action', 'pin', 'claim'}
+    if action == 'approve' and 'seconds' in data:
+        if type(data['seconds']) is not int or data['seconds'] not in ACCESS_SECONDS:
+            return fail()
+        fields.add('seconds')
+    if (action not in ('approve', 'deny') or set(data) != fields
             or not isinstance(claim, str) or not claim.isascii() or not secrets.compare_digest(item.claim, claim)):
         return fail()
     if action == 'deny':
         item.expires = now
     else:
+        if 'seconds' in data:
+            item.access_until_ms = C.now_ms() + data['seconds'] * 1000
         item.owner_hash = digest(h.session_cookie().group(1))
         item.expires = min(item.expires, now + 30)
     return good()

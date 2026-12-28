@@ -24,12 +24,12 @@ const app=vm.createContext({Blob});
 vm.runInContext(source,app);
 const seconds=vm.runInContext('reviewSeconds',app);
 
-test('source times, speed, pause and pitch are consistent for both clock scales',()=>{
-  for(const reviewScale of [1,2]){
+test('source times, speed, pause and pitch are consistent for all clock scales',()=>{
+  for(const reviewScale of [1,2,8]){
     let sets=0, rate=0;
     const v={reviewScale,currentTime:4.25,paused:true,preservesPitch:false,
       set playbackRate(r){sets++;rate=r;},get playbackRate(){return rate;}};
-    for(const speed of [.5,1,1.5,2,2.5,3,4]){
+    for(const speed of [.5,1,1.5,2,2.5,3,4,8,16]){
       app.setVideoRate(v,speed);
       app.setVideoRate(v,speed);
       assert.equal(rate*reviewScale,speed);
@@ -37,9 +37,64 @@ test('source times, speed, pause and pitch are consistent for both clock scales'
       assert.equal(v.paused,true);
       assert.equal(v.preservesPitch,true);
     }
-    for(const speed of [NaN,null,8,0,'1',-1])app.setVideoRate(v,speed);
-    assert.equal(sets,7);
+    for(const speed of [NaN,null,9,32,0,'1',-1])app.setVideoRate(v,speed);
+    assert.equal(sets,9);
   }
+});
+
+test('an event remembers the selected sound across both silent rates',()=>{
+  const env=vm.createContext({AbortController,navigator:{userAgent:'AppleWebKit Chrome/1'}});
+  vm.runInContext(source,env);
+  for(const muted of [true,false]){
+    const events={};
+    const v={muted,playbackRate:1,addEventListener(k,f){events[k]=f;}};
+    const menu={value:'1'};
+    env.eventReview(v,'clip',{dur_ms:8000},menu,null,()=>true,()=>assert.fail());
+    for(const speed of [8,16,8,4,1]){
+      menu.value=String(speed);
+      menu.onchange();
+      assert.equal(v.muted,speed>4||muted);
+      assert.equal(v.playbackRate,speed);
+      if(speed>4){v.muted=false;events.volumechange();assert.ok(v.muted);}
+    }
+    v.cancelReview();
+    menu.value='16';
+    menu.onchange();
+    assert.equal(v.playbackRate,1);
+  }
+});
+test('changing the wall speed never mixes cameras or carries a mute into live',()=>{
+  const live=readFileSync(join(__dirname,'../web/live.js'),'utf8');
+  const ui={seek:20000,speed:1,sound:'second'};
+  const players=['first','second','new'].map(id=>({c:{id},base:0,media:{},video:{muted:true}}));
+  const context=vm.createContext({ui,players,$:()=>null,$$:()=>[],icon:x=>x,t:s=>s});
+  vm.runInContext(source,context);
+  vm.runInContext(live.slice(live.indexOf('function changeReviewRate('),live.indexOf('function playRecording(')),context);
+  vm.runInContext(live.slice(live.indexOf('function setPlayerSound('),live.indexOf('function audioBlocked(')),context);
+  for(const speed of [1,8,16,1,4,8,2]){
+    context.changeReviewRate(speed);
+    assert.equal(ui.sound,'second');
+    assert.deepEqual(players.map(p=>p.video.muted),[true,speed>4,true]);
+  }
+  // Choose a camera in the middle of a temporary phase correction.
+  // The correction must end before the audio device becomes audible.
+  const next=players[0];
+  next.trimming=true;
+  next.video.playbackRate=2.2;
+  let muted=true;
+  Object.defineProperty(next.video,'muted',{get:()=>muted,set:value=>{
+    if(!value)assert.equal(next.video.playbackRate,2);
+    muted=value;
+  }});
+  context.setPlayerSound(players[1],false);
+  ui.sound='first';
+  context.setPlayerSound(next,true);
+  assert.equal(next.trimming,false);
+  assert.equal(next.video.muted,false);
+  context.setPlayerSound(next,false);
+  ui.seek=null;ui.speed=16;
+  context.setPlayerSound(players[1],true);
+  assert.equal(players[1].video.muted,false);
 });
 
 // Model a WebKit decoder which starts at its default rate even though the
@@ -98,16 +153,339 @@ test('a preloaded recording starts at the latest review speed before play resolv
     assert.equal(next.playbackRate*factor,2.5);
   }
 });
+test('a returning wall cues on a fresh barrier and ignores stalled or missing players',()=>{
+  const live=readFileSync(join(__dirname,'../web/live.js'),'utf8');
+  const ui={speed:1,playing:true,seek:20000};
+  const started=[];
+  const players=[];
+  let time=1000;
+  const context=vm.createContext({ui,players,performance:{now:()=>time},clearTimeout(){},
+    playRecording(p){started.push(p.id);p.video.paused=false;}});
+  vm.runInContext(source,context);
+  vm.runInContext(live.slice(live.indexOf('function alignRecording('),live.indexOf('function restartRecording(')),context);
+  const make=(id,offset=0)=>({id,ready:true,played:true,base:10000,end:90000,lastFrame:980,
+    video:{currentTime:10+offset,playbackRate:1,paused:true,readyState:4},alignFrames:5,alignAt:500});
+  players.push(make('a'),make('b'),make('c'),make('d'));
+  players[3].video.seeking=true;
+  assert.equal(context.startReviewGroup(players[0]),true);
+  assert.deepEqual(started,[]);
+  time+=300;
+  players[3].video.seeking=false;
+  assert.equal(context.startReviewGroup(players[3]),true);
+  assert.deepEqual(started,['a','b','c','d']);
+  ui.playing=false;
+  for(const p of players){p.video.paused=true;context.alignRecording(p,10,time);}
+  ui.playing=true;
+  players[0].ready=false;
+  players[1].error=true;
+  assert.ok(context.startReviewGroup(players[2]));
+  time+=700;
+  context.startReviewGroup(players[2]);
+  assert.deepEqual(started.slice(4),['c','d']);
+  assert.equal(context.startReviewGroup(players[0]),false);
+  players.push(make('new',6),make('late',-8));
+  players[2].video.currentTime=11;players[3].video.currentTime=11.05;
+  for(const p of players){p.video.paused=false;p.lastFrame=time;}
+  assert.equal(context.reviewCursor(players,time),21050);
+  players[4].lastFrame=time-900;
+  assert.equal(context.reviewCursor(players,time),21000);
+  for(const p of players)p.video.paused=true;
+  assert.equal(context.reviewCursor(players,time),ui.seek);
+});
+test('a quiet player rejoins without a second seek or changing the selected voice',()=>{
+  const live=readFileSync(join(__dirname,'../web/live.js'),'utf8');
+  const ui={speed:2,playing:true,seek:11000},players=[];
+  const context=vm.createContext({players,ui,performance:{now:()=>1050},clearTimeout(){}});
+  vm.runInContext(source,context);
+  vm.runInContext(live.slice(live.indexOf('function alignRecording('),live.indexOf('function restartRecording(')),context);
+  const tile=()=>({base:0,end:60000,ready:true,alignAt:700,alignFrames:8,joinedWall:true,
+    lastFrame:1030,paintRate:2,paintCount:8,paintLag:0,preloaded:true,
+    video:{currentTime:10.88,readyState:4,duration:60,paused:false,muted:true,playbackRate:2}});
+  const a=tile(),b=tile();
+  b.video.muted=false;
+  players.push(a,b);
+  context.syncPlayback(a);
+  context.syncPlayback(b);
+  assert.equal(a.video.currentTime,10.88);
+  assert.equal(a.video.playbackRate,2.2);
+  assert.equal(b.video.playbackRate,2);
+  assert.equal(b.video.currentTime,10.88);
+  a.video.currentTime=11.08;
+  context.syncPlayback(a);
+  assert.ok(a.video.playbackRate<2&&a.video.playbackRate>1.8);
+  a.video.currentTime=11.004;
+  context.syncPlayback(a);
+  assert.equal(a.video.playbackRate,2);
+  a.video.currentTime=10.88;
+  a.smoothWindow=true;
+  assert.equal(context.alignRecording(a,11,1050),1);
+  a.smoothWindow=false;
+  a.nativeWebKit=true;
+  assert.equal(context.alignRecording(a,11,1050),1);
+  ui.speed=1;
+  players.push(tile(),tile(),tile());
+  const c=tile();
+  c.nativeWebKit=true;
+  c.paintRate=c.video.playbackRate=1;
+  assert.equal(context.alignRecording(c,11,1050),1);
+});
+test('dense playback follows fresh sound, ignores an outlier and lets only silent tiles catch up',()=>{
+  const live=readFileSync(join(__dirname,'../web/live.js'),'utf8');
+  const ui={speed:1,playing:true,seek:11000,sound:'0'};
+  const players=Array.from({length:9},(_,i)=>({
+    c:{id:String(i)},base:0,end:60000,ready:true,alignAt:700,alignFrames:8,joinedWall:true,
+    lastFrame:1030,paintRate:1,paintCount:8,paintLag:0,
+    video:{currentTime:11,readyState:4,duration:60,paused:false,muted:i!==0,playbackRate:1}
+  }));
+  const context=vm.createContext({players,ui,performance:{now:()=>1050},clearTimeout(){}});
+  vm.runInContext(source,context);
+  vm.runInContext(live.slice(live.indexOf('function alignRecording('),live.indexOf('function restartRecording(')),context);
+  const [voice,late,early]=players;
+  const cursor=()=>context.reviewCursor(players,1050);
+  voice.video.currentTime=11.055;
+  assert.equal(cursor(),11055);
+  voice.lastFrame=850;
+  assert.equal(cursor(),11000);
+  voice.lastFrame=1030;
+  voice.video.currentTime=11.5;
+  assert.equal(cursor(),11000);
+  voice.video.currentTime=11.055;
+  voice.video.seeking=true;
+  assert.equal(cursor(),11000);
+  voice.video.seeking=false;
+  late.video.currentTime=10.85;
+  early.video.currentTime=11.08;
+  context.syncPlayback(voice);
+  context.syncPlayback(late);
+  context.syncPlayback(early);
+  assert.equal(voice.video.playbackRate,1);
+  assert.equal(voice.video.currentTime,11.055);
+  assert.equal(late.video.currentTime,10.85);
+  assert.ok(late.video.playbackRate>1&&late.video.playbackRate<1.7);
+  assert.ok(early.video.playbackRate<1&&early.video.playbackRate>.5);
+  late.video.currentTime=11.003;
+  context.syncPlayback(late);
+  assert.equal(late.video.playbackRate,1);
+  ui.seek=11200;
+  assert.equal(cursor(),11200);
+});
+test('the last visible picture stays on screen until the wall reaches the edit',()=>{
+  const live=readFileSync(join(__dirname,'../web/live.js'),'utf8');
+  const ui={speed:4,playing:true,seek:11874},players=[];
+  let mark=1000,scheduled,advance;
+  const context=vm.createContext({players,ui,performance:{now:()=>mark},document:{hidden:false},dragging:false,
+    clearTimeout(){},setTimeout(fn,ms){scheduled={fn,ms};return 1;},
+    restartRecording(p,at){advance=[p,at];}});
+  vm.runInContext(source,context);
+  vm.runInContext(live.slice(live.indexOf('function alignRecording('),live.indexOf('function restartRecording(')),context);
+  const early={ready:true,base:0,end:12000,lastFrame:985,video:{paused:true,ended:true,duration:6,currentTime:6,reviewScale:2}};
+  const peer={ready:true,base:10000,end:24000,lastFrame:980,video:{paused:false,readyState:4,currentTime:1.874}};
+  players.push(early,peer);
+  context.syncPlayback(early);
+  assert.equal(advance,undefined);
+  assert.equal(scheduled.ms,32);
+  assert.equal(ui.seek,11874);
+  mark+=32;
+  peer.video.currentTime=2.002;
+  scheduled.fn();
+  assert.deepEqual(advance,[early,12002]);
+});
+test('a prepared file rejoins at the media boundary and never jumps ahead of a stalled wall',()=>{
+  const live=readFileSync(join(__dirname,'../web/live.js'),'utf8');
+  const ui={speed:4,playing:true,seek:12000},players=[];
+  let calls=[],pending,stamp=4000;
+  const context=vm.createContext({ui,players,performance:{now:()=>stamp},document:{hidden:false},dragging:false,
+    clearTimeout(){},setTimeout(fn,ms){pending={fn,ms};return 1;},
+    playRecording(p){calls.push(p);p.video.paused=false;}});
+  vm.runInContext(source,context);
+  vm.runInContext(live.slice(live.indexOf('function alignRecording('),live.indexOf('function restartRecording(')),context);
+  const item={ready:true,base:12320,end:40000,prepared:true,video:{currentTime:0,duration:4,
+    reviewScale:2,playbackRate:2,paused:true,readyState:4,style:{}},alignAt:3900,lastFrame:3950};
+  const peer={ready:true,base:10000,end:40000,joinedWall:true,lastFrame:3950,
+    video:{currentTime:2,paused:false,readyState:4,playbackRate:4}};
+  players.push(item,peer);
+  context.syncPlayback(item);
+  assert.equal(pending.ms,80);
+  assert.equal(item.video.style.visibility,'hidden');
+  pending.fn();
+  assert.equal(calls.length,0);
+  assert.equal(ui.seek,12000);
+  context.syncPlayback(item);
+  peer.video.currentTime=2.32;
+  ui.playing=false;pending.fn();
+  assert.equal(calls.length,0);
+  assert.equal(ui.seek,12000);
+  ui.playing=true;context.syncPlayback(item);
+  stamp+=80;pending.fn();
+  assert.equal(ui.seek,12320);
+  assert.deepEqual(calls,[item]);
+  assert.equal(item.video.style.visibility,'');
+});
+test('switching between scan speeds never seeks backward into the displayed sheet',()=>{
+  const live=readFileSync(join(__dirname,'../web/live.js'),'utf8');
+  const ui={speed:8,playing:true,seek:12000},players=[];
+  const document={createElement(){
+    return {setAttribute(){},remove(){},getContext(){return {drawImage(){}};}};
+  }};
+  let now=0;
+  const context=vm.createContext({ui,players,document,performance:{now:()=>now}});
+  vm.runInContext(source,context);
+  vm.runInContext(live.slice(live.indexOf('function alignRecording('),live.indexOf('function restartRecording(')),context);
+  for(let i=0;i<4;i++)players.push({ready:true,base:10000,end:60000,
+    video:{currentTime:2,duration:50,paused:true,readyState:4,videoWidth:1280,videoHeight:720,style:{}},
+    media:{appendChild(){}}});
+  const step=time=>context.advanceScan(players,now=time);
+  step(100);
+  step(350);
+  assert.ok(players.every(p=>p.video.currentTime===4));
+  players[1].video.seeking=true;
+  ui.speed=16;
+  step(380);
+  assert.equal(ui.seek,12000);
+  players[1].video.seeking=false;
+  step(425);
+  assert.ok(players.every(p=>p.video.currentTime===4));
+  assert.equal(ui.seek,12000);
+  step(520);
+  assert.equal(ui.seek,14000);
+  step(560);
+  step(630);
+  assert.equal(ui.seek,14880);
+  step(890);
+  ui.speed=8;
+  step(905);
+  assert.equal(ui.seek,14880);
+  step(980);
+  step(1060);
+  assert.equal(ui.seek,15480);
+  assert.ok(players.every(p=>p.scannedAt===ui.seek));
+  // WebKit also samples at 2× with a separate audio clock. Switching
+  // to a silent scan should keep this sheet and any nearby next frame.
+  ui.speed=2;
+  step(1090);
+  step(1190);
+  step(1210);
+  assert.equal(ui.seek,15680);
+  step(1240);
+  const target=players[0].video.currentTime;
+  assert.ok(target>5.68);
+  ui.speed=16;
+  step(1270);
+  assert.ok(players.every(p=>p.video.currentTime===target));
+  step(1300);
+  assert.equal(ui.seek,15780);
+  assert.ok(players.every(p=>p.scannedAt===ui.seek));
+});
+test('a fast mosaic commits one source instant, hides a late feed and never bridges a hole',()=>{
+  const live=readFileSync(join(__dirname,'../web/live.js'),'utf8');
+  const ui={speed:16,playing:true,seek:12000},players=[];
+  const makeVideo=()=>({currentTime:2,duration:50,paused:true,muted:true,readyState:4,
+    videoWidth:2688,videoHeight:1520,style:{}});
+  const paints=[];
+  const document={createElement(tag){
+    assert.equal(tag,'canvas');
+    return {setAttribute(){},remove(){},getContext(){return {drawImage(v){paints.push(v.currentTime);}};}};
+  }};
+  const context=vm.createContext({ui,players,document,performance:{now:()=>0}});
+  vm.runInContext(source,context);
+  vm.runInContext(live.slice(live.indexOf('function alignRecording('),live.indexOf('function restartRecording(')),context);
+  for(let i=0;i<4;i++)players.push({ready:true,base:10000,end:60000,
+    video:makeVideo(),media:{appendChild(){}},showSync(value){this.waiting=value;}});
+  const first=players[0], last=players.at(-1);
+  const step=time=>context.advanceScan(players,time);
+  assert.equal(context.sampleGrid(),true);
+  step(100);
+  assert.deepEqual(paints,[2,2,2,2]);
+  last.video.seeking=true;
+  step(200);
+  step(310);
+  assert.equal(paints.length,4);
+  assert.equal(ui.seek,12000);
+  step(600);
+  assert.equal(ui.seek,13600);
+  assert.equal(paints.length,7);
+  assert.equal(last.scanCanvas,null);
+  assert.equal(last.video.style.visibility,'hidden');
+  assert.ok(last.waiting);
+  last.video.seeking=false;
+  step(650);
+  step(680);
+  assert.ok(players.every(p=>p.scannedAt===ui.seek&&!p.waiting&&p.video.style.visibility!=='hidden'));
+  assert.equal(ui.seek,20800);
+  assert.equal(context.reviewCursor(players,700),20800);
+  // A future file can be prepared. It cannot be shown in a missing interval.
+  first.next=makeVideo();
+  first.nextSegment={start_ms:61500,end_ms:121500};
+  assert.equal(context.collectSample(first,60000),null);
+  assert.equal(context.collectSample(first,61499),null);
+  assert.equal(context.collectSample(first,63500),first.next);
+  // All four stalled. No unrelated time or picture can be displayed.
+  for(const p of players)p.video.seeking=true;
+  step(705);
+  step(1320);
+  assert.equal(ui.seek,20800);
+  assert.ok(players.every(p=>p.waiting&&p.scanHidden&&!p.scanCanvas));
+  for(const p of players)p.video.seeking=false;
+  step(1380);
+  step(1460);
+  assert.ok(players.every(p=>p.scannedAt===ui.seek&&!p.waiting));
+  assert.equal(ui.seek,21680);
+  ui.playing=false;
+  assert.equal(context.sampleGrid(),false);
+  for(const p of players)context.clearBatch(p);
+  assert.ok(players.every(p=>p.scannedAt===null&&!p.scanCanvas&&!p.scanHidden));
+  ui.playing=true;
+  players.splice(1);
+  assert.equal(context.sampleGrid(),false);
+});
+test('a seek completion cannot commit a stale decoded image to a new wall time',()=>{
+  const live=readFileSync(join(__dirname,'../web/live.js'),'utf8');
+  let now=0;
+  const context=vm.createContext({performance:{now:()=>now}});
+  vm.runInContext(source,context);
+  vm.runInContext(live.slice(live.indexOf('function collectSample('),live.indexOf('function drawSample(')),context);
+  const video={currentTime:2,duration:50,paused:true,readyState:4,videoWidth:2688,
+    videoHeight:1520,requestVideoFrameCallback(){}};
+  const p={ready:true,base:10000,end:60000,c:{fps:20},video,lastPicture:1.712};
+  assert.equal(context.collectSample(p,12000),null);
+  now=85;
+  assert.equal(context.collectSample(p,12000),null);
+  assert.equal(video.currentTime,2.001);
+  p.lastPicture=1.98;
+  assert.equal(context.collectSample(p,12000),video);
+  p.lastPicture=1.8;
+  p.c.fps=4;
+  assert.equal(context.collectSample(p,12000),video);
+});
+
+test('a paused wall returns one early decoder to the requested file without looping on a real gap',()=>{
+  const live=readFileSync(join(__dirname,'../web/live.js'),'utf8');
+  const ui={speed:16,playing:false,seek:139607},requests=[];
+  const context=vm.createContext({ui,players:[],clearTimeout(){},restartRecording(p,at){requests.push(at);}});
+  vm.runInContext(source,context);
+  vm.runInContext(live.slice(live.indexOf('function followBoundary('),live.indexOf('function restartRecording(')),context);
+  const video={paused:true,style:{},currentTime:0,reviewScale:8};
+  const item={ready:true,base:142064,target:142064,end:164064,video};
+  context.syncPlayback(item);
+  assert.deepEqual(requests,[139607]);
+  const gap={...item,target:ui.seek};
+  context.syncPlayback(gap);
+  context.syncPlayback(gap);
+  assert.equal(gap.waitingForStart,true);
+  assert.equal(gap.video.style.visibility,'hidden');
+  assert.deepEqual(requests,[139607]);
+  assert.equal(ui.seek,139607);
+});
 test('fast review catches a late camera without seeking the aligned ones',()=>{
   const live=readFileSync(join(__dirname,'../web/live.js'),'utf8');
   const ui={speed:4,playing:true,seek:12000};
-  const context=vm.createContext({ui});
+  const context=vm.createContext({ui,performance:{now:()=>4000},clearTimeout(){}});
   vm.runInContext(source,context);
-  vm.runInContext(live.slice(live.indexOf('function syncPlayback('),live.indexOf('function restartRecording(')),context);
+  vm.runInContext(live.slice(live.indexOf('function alignRecording('),live.indexOf('function restartRecording(')),context);
   function corrected(lag,scale=2,seeking=false){
     const video={currentTime:(11-lag)/scale,playbackRate:ui.speed/scale,duration:40,
       reviewScale:scale,paused:false,seeking};
-    context.syncPlayback({ready:true,base:1000,end:22000,prepared:true,video});
+    context.syncPlayback({ready:true,base:1000,end:22000,prepared:true,video,lastFrame:3900,alignAt:2500,alignFrames:2});
     return video.currentTime*scale;
   }
   for(const scale of [1,2]){
@@ -158,9 +536,263 @@ test('preview changes only the movie time base and edit rates, never source byte
   assert.deepEqual(Buffer.from(await preview.arrayBuffer()),
     Buffer.concat([header,movie({scale:2000,tracks:[2,2]}),media]));
   assert.deepEqual(Buffer.from(await mp4.arrayBuffer()),data);
+  const copies=await app.reviewCopies(mp4);
+  assert.deepEqual(Buffer.from(await copies[2].arrayBuffer()),Buffer.from(await preview.arrayBuffer()));
+  assert.deepEqual(Buffer.from(await copies[8].arrayBuffer()),
+    Buffer.concat([header,movie({scale:8000,tracks:[8,8]}),media]));
+  assert.deepEqual(Buffer.from(await mp4.arrayBuffer()),data);
+  assert.equal(await app.fastReviewBlob(mp4,16),null);
   assert.equal(await app.fastReviewBlob(preview),null);
   assert.equal(await app.fastReviewBlob(new Blob([data],{type:'image/png'})),null);
   assert.equal(await app.fastReviewBlob({type:'video/mp4',size:48*1024*1024+1}),null);
+});
+
+test('local previews only split two known tracks, preserving all offsets and the original audio clock',async()=>{
+  function fixture(kinds,factor=1,hidden=null){
+    const movie=box('moov',box('mvhd',bytes(0,0,0,1000*factor,12500)),
+      ...kinds.map(k=>box(k===hidden?'free':'trak',
+        box('edts',box('elst',bytes(0,1,12500,23,factor*65536))),
+        box('mdia',box('hdlr',bytes(0,0),Buffer.from(k))))));
+    return Buffer.concat([box('ftyp',bytes(2)),movie,
+      box('mdat',Buffer.from('moovtrakmdiahdlrsounvide'),bytes(0x736f756e))]);
+  }
+  for(const kinds of [['vide','soun'],['soun','vide'],['vide'],['vide','text'],['soun','soun']]){
+    const bytes=fixture(kinds);
+    const original=new Blob([bytes],{type:'video/mp4'});
+    const copies=await app.reviewCopies(original);
+    const known=kinds.includes('vide')&&kinds.includes('soun');
+    assert.deepEqual(Buffer.from(await copies[8].arrayBuffer()),fixture(kinds,8,known?'soun':null));
+    assert.equal(copies.audio,null);
+    const split=await app.reviewCopies(original,true);
+    if(known){
+      assert.equal(split.audio.type,'audio/mp4');
+      assert.deepEqual(Buffer.from(await split.audio.arrayBuffer()),fixture(kinds,1,'vide'));
+      assert.deepEqual(Buffer.from(await split[1].arrayBuffer()),fixture(kinds,1,'soun'));
+    }else{
+      assert.equal(split.audio,null);
+      assert.deepEqual(Buffer.from(await split[2].arrayBuffer()),fixture(kinds,2));
+    }
+    assert.equal(await app.fastReviewBlob(original,1,true,true),null);
+    assert.equal(await app.fastReviewBlob(original,2,true),null);
+    assert.equal(copies[8].size,original.size);
+    assert.equal(Buffer.from(await copies[2].arrayBuffer()).includes(Buffer.from('free')),false);
+    assert.deepEqual(Buffer.from(await original.arrayBuffer()),bytes);
+  }
+});
+
+test('a held first picture follows stts, trims, and exact presentation boundaries',async()=>{
+  const fixture=(entries,ctts=false)=>{
+    const times=box('stts',bytes(0,entries.length,...entries.flat()));
+    const samples=box('stbl',times,...(ctts?[box('ctts',bytes(0,0))]:[]));
+    const video=box('mdia',box('hdlr',bytes(0,0),Buffer.from('vide')),
+      box('mdhd',bytes(0,0,0,1000,750)),box('minf',samples));
+    const audio=box('mdia',box('hdlr',bytes(0,0),Buffer.from('soun')));
+    const edit=box('edts',box('elst',bytes(0,1,725,25,65536)));
+    return new Blob([box('moov',box('mvhd',bytes(0,0,0,1000,725)),
+      box('trak',edit,video),box('trak',edit,audio)),box('mdat',bytes(1))],{type:'video/mp4'});
+  };
+  const entries=[[1,250],[10,50]];
+  const {frames}=await app.reviewCopies(fixture(entries),true);
+  assert.equal(frames.length,12);
+  assert.deepEqual([...frames.slice(0,3)],[-.025,.225,.275]);
+  for(const [seen,when,ok] of [[0,.210,true],[0,.225,false],[.225,.225,true],[.225,.275,false],
+      [.675,.724,true],[.675,.725,false],[0,-.026,false],[.675,NaN,false],[.275,.225,false]]){
+    assert.equal(app.coversReviewTime(frames,seen,when),ok);
+  }
+  for(const bad of [fixture([],false),fixture(entries,true),fixture([[1,0]]),fixture([[0,10]]),
+      fixture([[8192,50],[1,50]]),fixture([[1,5001]])]){
+    const split=await app.reviewCopies(bad,true);
+    assert.ok(split[1]);
+    assert.equal(split.frames??null,null);
+  }
+});
+
+test('the selected recording changes tempo, keeps pitch and never edits the source',async()=>{
+  const ctx={createBuffer(channels,length,hz){
+    const data=Array.from({length:channels},()=>new Float32Array(length));
+    return {length,numberOfChannels:channels,duration:length/hz,sampleRate:hz,getChannelData:c=>data[c]};
+  }};
+  const clock=vm.createContext({performance,setTimeout});
+  vm.runInContext(source,clock);
+  for(const hz of [8000,16000,44100,48000]){
+    const pcm=ctx.createBuffer(2,hz*2,hz);
+    const frequencies=[440,660];
+    for(let c=0;c<2;c++)for(let i=0;i<pcm.length;i++)
+      pcm.getChannelData(c)[i]=.25*Math.sin(i*2*Math.PI*frequencies[c]/hz);
+    const original=pcm.getChannelData(0).slice();
+    for(const rate of [.5,1,1.5,2,2.5,3,4]){
+      const buffer=await clock.tempoBuffer(ctx,pcm,rate,()=>true);
+      assert.ok(buffer);
+      assert.ok(Math.abs(buffer.duration-2/rate)<=1/hz);
+      for(let c=0;c<2;c++){
+        const a=buffer.getChannelData(c);
+        let count=0,peak=0,energy=0;
+        for(let n=1;n<a.length;n++){
+          if(a[n-1]<=0&&a[n]>0)count++;
+          peak=Math.max(peak,Math.abs(a[n]));
+          energy+=a[n]**2;
+        }
+        const pitch=count/buffer.duration;
+        assert.ok(Math.abs(pitch-frequencies[c])<12,[hz,c,rate,pitch]);
+        assert.ok(peak<=.251&&energy/a.length>.02,[hz,c,rate,peak,energy/a.length]);
+      }
+    }
+    assert.deepEqual(pcm.getChannelData(0),original);
+    assert.equal(await clock.tempoBuffer(ctx,pcm,2,()=>false),null);
+    for(const rate of [0,NaN,8,16])assert.equal(await clock.tempoBuffer(ctx,pcm,rate,()=>true),null);
+  }
+  for(const [channels,seconds] of [[1,26],[6,1],[1,.005]])
+    assert.equal(await clock.tempoBuffer(ctx,ctx.createBuffer(channels,seconds*8000,8000),2,()=>true),null);
+});
+
+test('a prepared sound cut belongs to one camera only and is released on mute or replacement',async()=>{
+  const live=readFileSync(join(__dirname,'../web/live.js'),'utf8');
+  const ui={seek:10500,speed:1,sound:'one',playing:true};
+  const events=new Set(),active=new Set();
+  let contexts=0,stops=0,position,decodes=0;
+  const packet=new Blob(['local audio']);
+  const makeVideo=()=>({reviewCopies:{audio:packet},playbackObject:{},paused:false,muted:true});
+  const players=['one','two'].map(id=>({c:{id},ready:true,smoothWindow:true,
+    base:10000,end:20000,media:{},video:makeVideo(),next:makeVideo()}));
+  const document={hidden:false,addEventListener:(_,f)=>events.add(f),removeEventListener:(_,f)=>events.delete(f)};
+  const millisecond=()=>new Promise(done=>setTimeout(done,0));
+  class Output {
+    constructor(){this.currentTime=1;this.state='running';contexts++;}
+    close(){this.state='closed';contexts--;return Promise.resolve();}
+    async decodeAudioData(){
+      decodes++;return {duration:10,sampleRate:16000,numberOfChannels:1};
+    }
+    createBufferSource(){return {connect(){},disconnect(){},start(t,o){position=o;active.add(this);},
+      stop(){stops++;active.delete(this);}};}
+    createGain(){return {connect(){},disconnect(){},gain:{setValueAtTime(){},linearRampToValueAtTime(){}}};}
+  }
+  const app=vm.createContext({ui,players,document,performance,setTimeout,AudioContext:Output,
+    $:()=>null,$$:()=>[],icon:x=>x,t:s=>s,sampleGrid:()=>false});
+  vm.runInContext(source,app);
+  vm.runInContext(live.slice(live.indexOf('function setPlayerSound('),live.indexOf('function audioBlocked(')),app);
+  const [first,second]=players;
+  app.setPlayerSound(first,true);
+  await millisecond();
+  first.reviewSpeaker.sync();
+  assert.equal(decodes,2);
+  assert.equal(position,.5);
+  assert.equal(contexts,1);
+  assert.equal(active.size,1);
+  assert.ok(first.video.muted&&second.video.muted);
+  first.reviewSpeaker.ctx.currentTime+=.25;
+  assert.equal(first.reviewSpeaker.seconds(),.75);
+  document.hidden=true;for(const f of events)f();
+  assert.equal(active.size,0);
+  document.hidden=false;
+  ui.seek+=350;
+  first.reviewSpeaker.sync();
+  assert.equal(position,.85);
+  const orphan=first.reviewSpeaker;
+  ui.sound='two';
+  app.setPlayerSound(first,false);
+  app.setPlayerSound(second,true);
+  await millisecond();
+  second.reviewSpeaker.sync();
+  orphan.sync();
+  assert.equal(active.size,1);
+  assert.equal(first.reviewSpeaker,null);
+  assert.equal(first.next.cuedSound,undefined);
+  assert.equal(events.size,1);
+  second.video.playbackObject={};
+  second.reviewSpeaker.sync();
+  assert.equal(active.size,0);
+  assert.equal(stops,3);
+  // A late decode cannot start playback after a mute or a rapid scan.
+  app.setPlayerSound(second,true);
+  const pending=second.reviewSpeaker;
+  ui.speed=16;
+  app.setPlayerSound(second,true);
+  await millisecond();pending.sync();
+  assert.equal(active.size,0);
+  assert.equal(events.size,0);
+  assert.equal(contexts,0);
+  assert.equal(second.next.cuedSound,undefined);
+  // The next buffer can cover one tick only if both movies actually
+  // touch. Muting must immediately cancel an already scheduled handoff.
+  ui.speed=1;ui.sound='one';ui.seek=19840;
+  first.next.reviewBase=20000;
+  first.nextSegment={start_ms:10000,end_ms:40000};
+  app.setPlayerSound(first,true);
+  await millisecond();
+  first.reviewSpeaker.sync();
+  assert.equal(active.size,2);
+  assert.equal(position,0);
+  app.setPlayerSound(first,false);
+  assert.equal(active.size,0);
+  assert.equal(contexts,0);
+  for(const [start,base] of [[20001,20001],[20001,20000],[10000,20005]]){
+    first.next.reviewBase=base;
+    first.nextSegment.start_ms=start;
+    app.setPlayerSound(first,true);
+    await millisecond();
+    first.reviewSpeaker.sync();
+    assert.equal(active.size,1);
+    app.setPlayerSound(first,false);
+    assert.equal(active.size,0);
+    assert.equal(contexts,0);
+  }
+  // A play promise does not authorize sound before the first picture.
+  ui.seek=12500;
+  Object.assign(first,{paintCount:0,lastFrame:performance.now(),lastPicture:0});
+  first.video.requestVideoFrameCallback=()=>{};
+  app.setPlayerSound(first,true);
+  await millisecond();
+  first.reviewSpeaker.sync();
+  assert.equal(active.size,0);
+  Object.assign(first,{paintCount:1,lastFrame:performance.now(),lastPicture:2.466});
+  first.reviewSpeaker.sync();
+  assert.equal(active.size,1);
+  assert.ok(position>=2.466&&position<2.49);
+  app.sampleGrid=()=>true;
+  first.scanCanvas={};
+  first.scannedAt=ui.seek;
+  first.committedAt=performance.now();
+  app.scanBatch={rate:2,painted:true,last:ui.seek};
+  first.reviewSpeaker.sync();
+  assert.equal(active.size,0);
+  app.scanBatch.rate=ui.speed;
+  app.scanBatch.painted=false;
+  first.reviewSpeaker.sync();
+  assert.equal(active.size,0);
+  app.scanBatch.painted=true;
+  first.reviewSpeaker.sync();
+  assert.equal(active.size,1);
+  const previous=first.reviewSpeaker.node;
+  first.reviewSpeaker.ctx.currentTime+=.24;
+  ui.seek+=30;
+  app.scanBatch.last=first.scannedAt=ui.seek;
+  first.committedAt=performance.now();
+  first.reviewSpeaker.sync();
+  assert.notEqual(first.reviewSpeaker.node,previous);
+  assert.equal(active.size,1);
+  assert.ok(position>=2.530&&position<2.550);
+  app.setPlayerSound(first,false);
+  assert.equal(active.size,0);
+  assert.equal(contexts,0);
+  // Keep sound centered between two paint times during a sampled scan.
+  // An interruption must not turn into an unbounded correction.
+  ui.speed=2;
+  app.scanBatch.rate=2;
+  for(const [period,seconds] of [[80,.040],[1000,.048]]){
+    const ctx=new Output();
+    app.scanBatch.period=period;
+    app.performance={now:()=>1000};
+    first.committedAt=1000;
+    const speaker=app.soundFromFrames(first,{source:first.video.playbackObject,ctx,
+      rate:2,buffer:{duration:5},stop:()=>ctx.close()});
+    first.reviewSpeaker=speaker;
+    speaker.sync();
+    assert.equal(active.size,1);
+    assert.ok(Math.abs(position-(2.53/2-seconds))<1e-6);
+    speaker.stop();
+    assert.equal(active.size,0);
+    assert.equal(contexts,0);
+  }
 });
 
 test('malformed, fragmented and unsupported files fall back without partial edits',()=>{

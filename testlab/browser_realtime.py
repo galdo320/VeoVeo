@@ -80,12 +80,29 @@ def check_stress_recording(storage):
     assert 2 <= mbps <= 4 and key_bytes >= 130000, (mbps, key_bytes)
 
 
+class _ToneSocket(socket.socket):
+    """Drop only the negotiated tone packets on a single loopback test peer."""
+    drop = None
+    dropped = 0
+
+    def sendto(self, data, dest):
+        if (self.drop and (dest, data[1] & 127) == self.drop
+                and len(data) >= 12 and data[0] >> 6 == 2 and not 192 <= data[1] <= 223):
+            self.dropped += 1
+            return len(data)
+        return super().sendto(data, dest)
+
+
 def start_relay(stack, media):
     # Docker normally maps host UDP 8189 to the relay's internal UDP 18189.
     # A single host namespace needs two distinct ephemeral loopback ports.
     stack.enter_context(patch.dict(os.environ, VEO_LAN_IP=HOST, VEO_LAN_CIDR='loopback'))
     stack.enter_context(patch.multiple(lan_proxy, LISTEN=(HOST, 0), MEDIA_PORT=media))
-    relay = lan_proxy.Relay()
+    if os.getenv('VEO_TEST_AUDIO_RECOVERY') == '1':
+        with patch.object(socket, 'socket', _ToneSocket):
+            relay = lan_proxy.Relay()
+    else:
+        relay = lan_proxy.Relay()
     stack.callback(relay.close)
     front = relay.front.getsockname()[1]
     assert front != media
@@ -390,6 +407,14 @@ def main():
         page.click('[data-do="close"]')
         pid=writer.proc.pid
         page.wait_for_function("players[0].c.live.picture",timeout=18000)
+        if tap and os.getenv('VEO_TEST_AUDIO_RECOVERY') == '1':
+            from testlab.browser_relay_recovery import check_audio_recovery
+            check_audio_recovery(page, relay)
+            assert writer.proc.pid == pid
+            direct.assert_not_called()
+            check_tone(page, 'after an audio-only interruption')
+            assert not errors, errors
+            return
         if tap and os.getenv('VEO_TEST_BUFFER_RECOVERY') == '1':
             from testlab.browser_relay_recovery import check_buffer_recovery
             check_buffer_recovery(page)

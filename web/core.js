@@ -111,7 +111,7 @@ const thumb = ev => demo ? photo(cam(ev.cam)?.sample) :
   ev.thumb ? '/api/thumb/'+ev.id+'.jpg?v='+(ev.frame_ms||ev.start_ms) : '';
 const snap = c => demo ? photo(c.sample) : '/api/snapshot/'+c.id+'.jpg?t='+Date.now();
 const clip = (id, ms, duration = 180000, download = false) =>
-  '/api/clip.mp4?' + new URLSearchParams({cam:id,start:Math.round(ms),dur:Math.round(duration),...(download ? {download:1} : {})});
+  '/api/clip.mp4?' + new URLSearchParams({cam:id,start:Math.round(ms),dur:Math.round(duration),clock:'review',...(download ? {download:1} : {})});
 
 function sampleCam(sample, id=sample, name='') {
   return {id,name,sample,status:'online',recording:true,recording_enabled:true,audio:true,
@@ -128,7 +128,7 @@ function seedDemo() {
     ({entrance:'person',drive:'vehicle',patio:'pet',side:'motion'})[id],
     start_ms:base-minutes[i]*60000-(9*i%50)*1000,dur:8+(i*13)%35,thumb:true,
     protected_until_ms:i===3?base+59*day:0}));
-  state = {cameras,version:'0.9.18',storage:{
+  state = {cameras,version:'0.9.19',storage:{
     available:true,total:55.8*1024*GiB,free:43.2*1024*GiB,recordings:10.9*1024*GiB,other:1.7*1024*GiB,
     per_day:243*GiB,oldest_ms:base-45*day,root:'/recordings'},
     settings:{retention_mode:'free',retention_days:30,retention_free_gb:500,root:'/recordings',roots:['/recordings']},
@@ -201,7 +201,13 @@ function popup(title, body, wide=false) {
   modal.showModal();
 }
 modal.addEventListener('close',()=>{
-  if(!modal.open){releaseEventVideo();modal.innerHTML='';}
+  if(!modal.open){
+    releaseEventVideo();modal.innerHTML='';
+    if(approvingOnEntry){
+      approvingOnEntry=false;
+      if(authenticated)refresh(true);
+    }
+  }
 });
 function dropdown(el, options) {
   const rect=el.getBoundingClientRect();
@@ -350,6 +356,7 @@ function loginView({recover=false,reset=false,updatedUser=''}={}) {
   };
 }
 let requestId=0;
+let approvingOnEntry=false;
 async function refresh(full=false) {
   const request=++requestId;
   const previousEvent=events[0];
@@ -392,6 +399,16 @@ async function refresh(full=false) {
     failed=false;
     if (!cam(ui.primary)) ui.primary=layoutCameras()[0]?.id||'';
     if(recover&&$('#warning'))$('#warning').hidden=true;
+    // Scanning a code opens an approval sheet. Don't subscribe to cameras
+    // in the background while it is open, even across polling or sign-in.
+    // A link opened inside an existing live view keeps its players.
+    if(!demo&&!state.viewer&&!modal.open&&scannedCode&&!$('main')){
+      app.className='auth';
+      app.innerHTML=brand();
+      offerPendingScreen();
+      approvingOnEntry=modal.open;
+    }
+    if(approvingOnEntry&&modal.open)return;
     const rebuild=full || old!==signature() || !$('main');
     if(rebuild) render();
     else if(ui.page==='live' && cams().length) {
@@ -436,6 +453,7 @@ async function refresh(full=false) {
     if(!demo&&modal.open&&$('#aiDetail'))refreshAIDetail();
   } catch(err) {
     if(request!==requestId)return;
+    if(approvingOnEntry&&modal.open)return;
     if(!authenticated) {
       if(!$('#login, #firstRun, #recover')) loginView();
       if(!err.message.startsWith(t('Sign in','Inicia'))) $('.error',app).textContent=t('Server unavailable','Servidor no disponible');
@@ -449,6 +467,7 @@ async function refresh(full=false) {
   }
 }
 function render() {
+  if(approvingOnEntry&&modal.open)return;
   if(ui.page!=='live'||!cams().length){
     if(videoWall)leaveVideoWall(false);
     ui.wall=false;

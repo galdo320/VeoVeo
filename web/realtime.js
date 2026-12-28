@@ -57,7 +57,7 @@ function displayedRTCFrames(video){
 function sampleRTCBuffer(p,report,stamp){
   const count=report.jitterBufferEmittedCount, seconds=report.jitterBufferDelay;
   const prior=p.bufferWindow;
-  const reset=()=>{p.slowWindows=0;p.recentBufferMs=null;};
+  const reset=()=>{p.slowWindows=0;p.recentBufferMs=null;p.sharedRiseAt=null;};
   if(!Number.isFinite(count)||!Number.isFinite(seconds)||count<=0||seconds<0){
     p.bufferWindow=null;reset();return;
   }
@@ -74,13 +74,52 @@ function sampleRTCBuffer(p,report,stamp){
   // A decoder holding half a second leaves little time for capture,
   // forwarding and presentation. Require sustained delay, not one burst.
   p.slowWindows=ms>=500 ? Math.min(3,(p.slowWindows||0)+1) : 0;
+  if(!p.slowWindows)p.sharedRiseAt=null;
 }
 let checkingLatency=null;
-function tryFresherRTC(p,stamp,adopt){
+// Audio and latency repairs share one extra decoder per wall. A healthy
+// picture can outlast an audio fault at the source by minutes. Never loop
+// through HLS or reopen the camera to resolve a receiver-only problem.
+function tryAudioRTC(p,stamp,adopt){
+  if(!p.audioProblem||checkingLatency||p.cancelProbe||p.ice?.source!=='tap'||
+     !p.ready||p.dead||p.error||document.hidden||ui.seek!==null||!wantsRTC(p)||
+     stamp<(p.recovery.audioRetryAt||0))return;
+  p.recovery.audioRetryAt=stamp+30000;
+  checkingLatency=p;
+  probeRTC(p,adopt,false,true);
+}
+// A brief common rise in the receiver buffers can subside on its own.
+// Switching just one decoder then puts that tile hundreds of ms ahead.
+// Check recent, visible taps only. An isolated or excessive delay, lost
+// sound, a stalled picture or conflicting presentation evidence wins.
+function sharedBufferRise(p,stamp,group){
+  if(!group||group.length<2||!group.includes(p)||!p.media?.isConnected||p.base!==null)return false;
+  let count=0,low=Infinity,high=0;
+  for(const q of group){
+    if(q.dead||q.error||q.base!==null||!q.media?.isConnected||
+       q.delivery!=='rtc'||q.ice?.source!=='tap')continue;
+    const seen=stamp-q.frameAt;
+    const sampled=stamp-q.bufferWindow?.stamp;
+    if(!q.ready||q.audioProblem||!(seen>=0&&seen<320)||
+        q.frameAt<(q.resumedAt||0)||!(sampled>=0&&sampled<3200)||
+        !(q.slowWindows>=1)||!(q.recentBufferMs>=500&&q.recentBufferMs<=640))return false;
+    if(q.wallDelay>680||(Number.isFinite(p.wallDelay)&&Number.isFinite(q.wallDelay)&&
+        Math.abs(p.wallDelay-q.wallDelay)>130))return false;
+    low=Math.min(low,q.recentBufferMs);
+    high=Math.max(high,q.recentBufferMs);
+    count++;
+  }
+  return count>=2&&high-low<=110;
+}
+function tryFresherRTC(p,stamp,adopt,group){
   if(checkingLatency||p.cancelProbe||p.ice?.source!=='tap'||!p.ready||p.dead||p.error||
       !(p.slowWindows>=3)||stamp-(p.bufferWindow?.stamp||0)>4000||
       stamp<(p.recovery.bufferRetryAt||0)||stamp<(p.probeAfter||0)||
       document.hidden||ui.seek!==null||!wantsRTC(p))return;
+  if(sharedBufferRise(p,stamp,group)){
+    p.sharedRiseAt??=stamp;
+    if(stamp-p.sharedRiseAt<6500)return;
+  }
   p.recovery.bufferRetryAt=stamp+90000;
   checkingLatency=p;
   probeRTC(p,adopt,true);
@@ -89,7 +128,7 @@ function tryFresherRTC(p,stamp,adopt){
 // Leave the current player in place while a muted peer proves it can deliver
 // moving video and the requested audio. RTC probes may only join the shared
 // feed, never open another connection to the camera.
-function probeRTC(current,adopt,latency=false){
+function probeRTC(current,adopt,latency=false,sound=false){
   const tapOnly=current.delivery==='rtc';
   const replacingDecoder=tapOnly&&current.ice?.source==='tap';
   const video=document.createElement('video');
@@ -98,7 +137,7 @@ function probeRTC(current,adopt,latency=false){
   video.style.opacity='0';
   video.style.pointerEvents='none';
   video.setAttribute('aria-hidden','true');
-  const p={video,c:current.c,recovery:{},started:performance.now(),ready:false,tapOnly,measuringDelay:latency};
+  const p={video,c:current.c,recovery:{},started:performance.now(),ready:false,tapOnly,liveTarget:current.liveTarget,measuringDelay:latency||sound};
   const available=()=>!document.hidden&&!current.dead&&!current.error&&
     current.media.isConnected&&ui.seek===null&&rtcEligible(current);
   let poll,frameToken,limit;
@@ -117,11 +156,12 @@ function probeRTC(current,adopt,latency=false){
     p.closePeer?.();
   };
   current.cancelProbe=cancel;
-  if(latency)limit=setTimeout(cancel,9500);
+  if(latency||sound)limit=setTimeout(cancel,9500);
   p.failPeer=()=>{
     if(current.cancelProbe!==cancel)return;
     // A failed upgrade from the relay must not defer a real outage or a
     // subsequent login. Keep its cooldown local to this working player.
+    if(sound)return cancel();
     if(tapOnly){
       current.probeDelay=Math.min(60000,(current.probeDelay||1500)*2);
       current.probeAfter=performance.now()+current.probeDelay;
@@ -138,6 +178,15 @@ function probeRTC(current,adopt,latency=false){
       function verify(){
         if(current.cancelProbe!==cancel)return;
         if(!available())return cancel();
+        if(sound){
+          // The original peer can recover while this offer is in flight.
+          if(!current.audioProblem)return cancel();
+          if(!p.audioAdvancedAt||performance.now()-p.audioAdvancedAt>2500||
+             video.videoHeight<current.video.videoHeight||video.videoWidth<current.video.videoWidth){
+            first=null;
+            return;
+          }
+        }
         if(latency){
           if(!current.slowWindows)return cancel();
           // Keep playing until the new peer proves lower delay and real audio.
@@ -170,6 +219,10 @@ function probeRTC(current,adopt,latency=false){
           return;
         }
         if(!(count>first.count))return;
+        if(sound){
+          p.measuringDelay=false;
+          current.recovery.audioSwitches=(current.recovery.audioSwitches||0)+1;
+        }
         if(latency){
           p.measuringDelay=false;
           current.recovery.bufferSwitches=(current.recovery.bufferSwitches||0)+1;
@@ -461,6 +514,16 @@ function recoverPicture(p,path,viewer,recording=null){
     }).catch(()=>{}).finally(stop);
 }
 
+// Give every receiver in a live wall the same small audio and video
+// playout target. This is a hint, not a capture timestamp. Never add a
+// slow camera's entire delay to the healthy feeds.
+function setRTCPlayout(receiver,ms){
+  try{
+    if('jitterBufferTarget' in receiver){receiver.jitterBufferTarget=ms;return;}
+  }catch{}
+  try{if('playoutDelayHint' in receiver)receiver.playoutDelayHint=ms/1000;}catch{}
+}
+
 function openPeer(p,play,fail){
   const pc=new RTCPeerConnection({iceServers:[],bundlePolicy:'max-bundle'});
   const stream=new MediaStream(), path='cameras/'+p.c.id+'/webrtc';
@@ -489,6 +552,15 @@ function openPeer(p,play,fail){
   };
   pc.onicegatheringstatechange=pc.oniceconnectionstatechange=iceState;
   iceState();
+  function audioFault(reason){
+    // A private probe has no displayed picture to preserve. Fail it
+    // immediately. The live tile schedules a bounded shared-feed probe.
+    if(!p.ready||ice.source!=='tap')return fail(reason);
+    if(p.audioProblem===reason)return;
+    p.audioProblem=reason;
+    p.signalDb=null;
+    p.audioChanged?.();
+  }
   // An optional stats report must not block the next lease renewal.
   async function sample(){
     if(closed||sampling||document.hidden)return;
@@ -513,7 +585,14 @@ function openPeer(p,play,fail){
         if(v.type!=='inbound-rtp')return;
         if((v.kind||v.mediaType)==='audio'){
           if(Number.isFinite(v.packetsReceived)){
-            if(v.packetsReceived>p.audioPackets)p.audioAdvancedAt=performance.now();
+            if(v.packetsReceived>(p.audioPackets??0)&&
+               stream.getAudioTracks().some(track=>track.readyState==='live'&&!track.muted)){
+              if(p.audioPackets!=null)p.audioAdvancedAt=performance.now();
+              if(p.audioProblem){
+                p.audioProblem=null;
+                p.audioChanged?.();
+              }
+            }
             if(v.packetsReceived!==p.audioPackets)lastAudioAt=performance.now();
             p.audioPackets=v.packetsReceived;
           }
@@ -553,7 +632,7 @@ function openPeer(p,play,fail){
       if(pairs||selected)Object.assign(ice,{pairs,requests,responses,selected});
       if(audio&&p.ready&&lastAudioAt!=null&&
          performance.now()-Math.max(lastAudioAt,p.resumedAt||0)>=6000)
-        fail(t('Audio stalled','Audio detenido'));
+        audioFault(t('Audio stalled','Audio detenido'));
     }catch{/* Playback can continue even when statistics are unavailable. */}
     finally{sampling=false;}
   }
@@ -571,7 +650,7 @@ function openPeer(p,play,fail){
       return fail(t('First frame timeout','Demora del primer cuadro'));
     }
     if(audio&&!stream.getAudioTracks().length)
-      fail(t('Audio track missing','Falta la pista de audio'));
+      audioFault(t('Audio track missing','Falta la pista de audio'));
   },8500);
   p.closePeer=()=>{
     if(closed)return;
@@ -585,21 +664,26 @@ function openPeer(p,play,fail){
     clearTimeout(renewRetry?.timer);
     clearTimeout(deadline);clearInterval(timer);clearTimeout(disconnected);clearTimeout(statsTimer);
     abort.abort();
+    delete p.setPlayout;
     pc.close();
     stream.getTracks().forEach(track=>track.stop());
     p.video.srcObject=null;
     if(viewer)return closeViewer(viewer);
   };
+  p.setPlayout=ms=>{
+    if(!closed)for(const receiver of pc.getReceivers?.()||[])setRTCPlayout(receiver,ms);
+  };
   pc.ontrack=({track,receiver})=>{
     if(closed)return;
     // Hints, not a promise of zero delay. Browsers still handle loss and A/V sync.
-    if(receiver){
-      try{if('jitterBufferTarget' in receiver)receiver.jitterBufferTarget=0;}catch{}
-      try{if('playoutDelayHint' in receiver)receiver.playoutDelayHint=0;}catch{}
-    }
+    if(receiver)setRTCPlayout(receiver,p.liveTarget??0);
     stream.addTrack(track);
     if(track.kind==='audio')p.hasAudioTrack=true;
-    track.onended=()=>{if(!closed)fail(track.kind==='audio'?t('Audio ended','El audio terminó'):t('Video ended','El video terminó'));};
+    track.onended=()=>{
+      if(closed)return;
+      if(track.kind==='audio')audioFault(t('Audio ended','El audio terminó'));
+      else fail(t('Video ended','El video terminó'));
+    };
     // Track events may arrive in either order, even after setRemoteDescription.
     // Attach the stream once. A late audio track joins the same element.
     if(!started&&stream.getVideoTracks().length){

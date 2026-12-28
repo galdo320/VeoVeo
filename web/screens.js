@@ -158,7 +158,7 @@ async function linkedDevices(prefill=''){
       ${screens.length?screens.map((item,i)=>`<div class="linkedRow"><div>
         <strong>${screenKind(item.kind)}</strong>
         <p>${esc(recorderLabel(item.created_ms,{dateStyle:'medium',timeStyle:'short'}))}</p>
-        <small>${t('Expires ','Vence el ')}${esc(recorderLabel(item.expires_ms,{dateStyle:'medium'}))}</small>
+        <small>${t('Expires ','Vence el ')}${esc(recorderLabel(item.expires_ms,{dateStyle:'medium',timeStyle:'short'}))}</small>
         </div><button type="button" data-unlink="${i}" class="btn">${t('Remove','Quitar')}</button></div>`).join(''):
         `<p>${t('No linked screens yet.','Todavía no hay pantallas vinculadas.')}</p>`}`;
       const toggle=$('#allowDiscovery',list);
@@ -189,8 +189,19 @@ async function linkedDevices(prefill=''){
       form.innerHTML=`<div class="linkConfirm">${icon('monitor',27)}
         <h3>${t('Is this your device?','¿Es tu dispositivo?')}</h3>
         <strong>${screenKind(kind)}</strong><strong class="pairDigits" dir="ltr">${pairingCode(pin)}</strong>
-        <p>${t('Only approve if the code matches the screen in front of you. It can view live video, listen and save recordings for up to 30 days.',
-          'Aprueba solo si el código coincide con la pantalla que tienes delante. Podrá ver video en vivo, escuchar y guardar grabaciones durante 30 días.')}</p>
+        <p>${t('Make sure both codes match. This screen can watch live video, listen, see activity and matching names, and save clips.',
+          'Verifica que ambos códigos coincidan. Esta pantalla podrá ver video en vivo, escuchar, ver actividad y nombres identificados, y guardar clips.')}</p>
+        <label for="screenLifetime">${t('Allow access for','Permitir acceso por')}</label>
+        <select id="screenLifetime">
+          <option value="900">15 ${t('minutes','minutos')}</option>
+          <option value="3600">1 ${t('hour','hora')}</option>
+          <option value="43200">12 ${t('hours','horas')}</option>
+          <option value="86400">1 ${t('day','día')}</option>
+          <option value="604800">7 ${t('days','días')}</option>
+          <option value="2592000" selected>30 ${t('days','días')}</option>
+        </select>
+        <small>${t('Saved clips stay on the other device when access ends.',
+                   'Los clips guardados se quedan en el otro equipo cuando termina el acceso.')}</small>
         ${secure?'':`<small>${lanCaution()}</small>`}
         </div>
         <button class="btn primary" id="approveDevice" type="button">${t('Allow viewing','Permitir acceso')}</button>
@@ -199,7 +210,11 @@ async function linkedDevices(prefill=''){
       const answer=async action=>{
         for(const btn of $$('button',form))btn.disabled=true;
         try{
-          await screenRequest({action,pin,claim});
+          const data={action,pin,claim};
+          const duration=$('#screenLifetime',form);
+          duration.disabled=true;
+          if(action==='approve')data.seconds=Number(duration.value);
+          await screenRequest(data);
           if(!active())return;
           if(action==='deny')return linkedDevices();
           form.innerHTML=`<div role="status" class="result">${t('Approved. Keep the other screen open while it connects.',

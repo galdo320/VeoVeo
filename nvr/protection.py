@@ -72,19 +72,26 @@ def patch(handler, event_id, data):
     return handler.send_json({'ok': True, 'id': event_id, 'protected_until_ms': until})
 
 
-def candidates(limit, cutoff=None, cam=None):
+def candidates(limit, cutoff=None, cam=None, *, excluded=()):
     """Filter out protected and newest segments *before* applying the batch cap."""
     sql = 'SELECT s.* FROM segments s WHERE '
     if cutoff is not None:
         sql += 's.start_ms < :cutoff AND s.start_ms+s.dur_ms <= :cutoff AND '
     if cam is not None:
         sql += 's.cam=:cam AND '
+    params = {'now': C.now_ms(), 'limit': limit, 'cutoff': cutoff, 'cam': cam}
+    if excluded:
+        # Omit blocked cameras before taking the oldest rows. IDs always
+        # remain bound values, including ones from a previous installation.
+        skip = {f'skip{i}': cid for i, cid in enumerate(excluded)}
+        sql += 's.cam NOT IN (' + ','.join(':' + key for key in skip) + ') AND '
+        params.update(skip)
     sql += _UNHELD + """ AND NOT EXISTS (
         SELECT 1 FROM recording_deferred d WHERE d.id=s.id AND d.path=s.path AND d.retry_ms>:now
     ) AND EXISTS (
         SELECT 1 FROM segments newer WHERE newer.cam=s.cam AND newer.start_ms>s.start_ms
     ) ORDER BY s.start_ms, s.id LIMIT :limit"""
-    return C.db().execute(sql, {'now': C.now_ms(), 'limit': limit, 'cutoff': cutoff, 'cam': cam}).fetchall()
+    return C.db().execute(sql, params).fetchall()
 
 
 def orphan_cutoff(cam):

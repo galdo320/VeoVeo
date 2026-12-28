@@ -16,7 +16,7 @@ from . import protection, storage, onboarding, update_client, monitor, bookmarks
 
 from . import bonjour, screens
 
-VERSION = '0.9.18'
+VERSION = '0.9.19'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
 _account_lock = threading.RLock()
@@ -310,15 +310,15 @@ def _clip_interval(cam, at):
         return None
 
 
-def _timing(fd, indexed_ms):
+def _timing(fd, indexed_ms, *, playback=False):
     """Reuse only validated fragment metadata across byte ranges, never media."""
     st = os.fstat(fd)
-    key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size, indexed_ms)
+    key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size, indexed_ms, playback)
     with _timing_lock:
         if key in _timing_cache:
             _timing_cache.move_to_end(key)
             return _timing_cache[key]
-    fix = filmstrip.timing_fix(fd, indexed_ms)
+    fix = filmstrip.timing_fix(fd, indexed_ms, playback=playback)
     with _timing_lock:
         _timing_cache[key] = fix
         if len(_timing_cache) > 128:
@@ -389,7 +389,7 @@ def _resume_after_damage(report, offset_ms, duration_ms):
     return None
 
 
-def _flat_window(stack, fd, offset_ms, duration_ms, fix=None):
+def _flat_window(stack, fd, offset_ms, duration_ms, fix=None, *, scan=False):
     """Short seekable MP4 for browsers that stall on fragmented recordings."""
     if not _flat_slots.acquire(timeout=2):
         raise OSError('Playback busy')
@@ -410,7 +410,7 @@ def _flat_window(stack, fd, offset_ms, duration_ms, fix=None):
         cmd = [C.FFMPEG, '-nostdin', '-v', 'error', '-ss', '%.3f' % (offset_ms / 1000),
                '-threads', '1', '-protocol_whitelist', 'file', '-f', 'mov', '-i', C.media_fd(fd),
                '-map', '0:v:0', '-map', '0:a:0?', '-map_metadata', '-1', '-map_chapters', '-1',
-               '-t', '%.3f' % (min(duration_ms, 12000) / 1000), '-fs', str(_FLAT_LIMIT),
+               '-t', '%.3f' % (min(duration_ms, 22000 if scan else 12000) / 1000), '-fs', str(_FLAT_LIMIT),
                '-c', 'copy', '-avoid_negative_ts', 'disabled', '-use_editlist', '1',
                '-movflags', '+faststart', output]
         subprocess.run(cmd, pass_fds=(fd,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -425,7 +425,7 @@ def _flat_window(stack, fd, offset_ms, duration_ms, fix=None):
 
 
 # ───────────────────────────── clip building ─────────────────────────────
-def build_clip(cam, start_ms, dur_ms):
+def build_clip(cam, start_ms, dur_ms, *, playback=False):
     """Export only the contiguous recording at the requested timestamp."""
     dur_ms = max(1000, min(dur_ms, 15 * 60 * 1000))
     db = C.db()
@@ -439,7 +439,7 @@ def build_clip(cam, start_ms, dur_ms):
         db.execute('DELETE FROM segment_readers WHERE until_ms <= ?', (now,))
         db.execute('INSERT INTO segment_readers VALUES(?,?,?,?,?)',
                    (cam, start_ms, start_ms+dur_ms, now+150000, token))
-        return _remux(cam, start_ms, dur_ms)
+        return _remux(cam, start_ms, dur_ms, playback)
     finally:
         try:
             db.execute('DELETE FROM segment_readers WHERE token=?', (token,))
@@ -447,7 +447,7 @@ def build_clip(cam, start_ms, dur_ms):
             _clip_lock.release()
 
 
-def _remux(cam,start_ms,dur_ms):
+def _remux(cam, start_ms, dur_ms, playback=False):
     # An inflated old duration can overlap many later files. Start from the
     # same file as the grid, not the oldest apparent overlap in the archive.
     candidates = C.db().execute("""
@@ -469,7 +469,7 @@ def _remux(cam,start_ms,dur_ms):
         if filmstrip._CLOSED.fullmatch(os.path.relpath(path, C.cam_dir(cam))):
             try:
                 with filmstrip._open(r) as (fd, _):
-                    r['fix'] = _timing(fd, r['dur_ms'])
+                    r['fix'] = _timing(fd, r['dur_ms'], playback=playback)
             except OSError:
                 break
             if r['fix']:
@@ -485,7 +485,11 @@ def _remux(cam,start_ms,dur_ms):
     # Correcting an old start time can change the picture selected for a
     # given timestamp even when the length of the export stays the same.
     inputs = [(r['path'], r['start_ms'], r['dur_ms'], r['inode'], r['mtime_ns']) for r in rows]
-    key = hashlib.sha256(repr(('seek4', cam, start_ms, dur_ms, inputs)).encode()).hexdigest()[:20]
+    # A wall or event preview can have a confirmed arrival-time correction.
+    # Never serve it in place of a source-timed export, or duplicate a
+    # normal clip in the cache when both clocks are identical.
+    mode = 'review1' if any(r['fix'] and r['fix'].paced for r in rows) else 'seek5'
+    key = hashlib.sha256(repr((mode, cam, start_ms, dur_ms, inputs)).encode()).hexdigest()[:20]
     out = os.path.join(C.CACHE_DIR, 'clip_%s.mp4' % key)
     try:
         if os.path.isfile(out) and os.path.getsize(out):
@@ -517,6 +521,14 @@ def _remux(cam,start_ms,dur_ms):
                     # may not be seekable and can drop the first keyframe.
                     if i == 0 and offset:
                         f.write('inpoint %.3f\n' % offset)
+                    # The next picture belongs to its own recorder instant.
+                    # Let a real hole stay on the timeline and trim a
+                    # duplicated tail instead of shifting the rest of the clip.
+                    if i+1 < len(rows):
+                        span = rows[i+1]['start_ms'] - r['start_ms']
+                        if span < r['dur_ms']:
+                            f.write('outpoint %.3f\n' % (span/1000))
+                        f.write('duration %.3f\n' % (span/1000 - (offset if i == 0 else 0)))
             # inpoint can return packets from the previous keyframe. Keep
             # their negative timestamps so the MP4 edit list hides that
             # preroll instead of presenting the keyframe at the requested time.
@@ -871,7 +883,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'error': str(exc), 'code': str(exc)}, exc.code)
 
     def playback(self, query, media):
-        flat = media and query.get('format') == ['flat']
+        # The faster scan uses the same data, disk, size and concurrency limits.
+        # Longer windows reduce decoder transitions and only apply by request.
+        scan = media and query.get('format') == ['scan']
+        flat = scan or (media and query.get('format') == ['flat'])
         pictures = media and query.get('format') == ['pictures']
         recovery = not media and 'failed' in query
         keys = {'cam', 'start', 'format', 'at'} if flat or pictures else {'cam', 'start'}
@@ -905,7 +920,7 @@ class Handler(BaseHTTPRequestHandler):
                     # Pin the indexed file through retention, with the same scoped
                     # no-follow opens and identity checks as recording diagnostics.
                     fd, _ = stack.enter_context(filmstrip._open(row))
-                    fix = _timing(fd, row['dur_ms'])
+                    fix = _timing(fd, row['dur_ms'], playback=True)
                     duration = fix.duration_ms if fix else row['dur_ms']
                     # Old indexes can extend a one-minute file over many later
                     # intervals. Never loop over its fictitious tail in a gap.
@@ -936,7 +951,7 @@ class Handler(BaseHTTPRequestHandler):
                 if remaining <= 0:
                     return self.send_error_json(400, 'Invalid recording time.')
                 try:
-                    f = _flat_window(stack, fd, at - start, remaining, fix)
+                    f = _flat_window(stack, fd, at - start, remaining, fix, scan=scan)
                 except (OSError, subprocess.SubprocessError):
                     return self.send_error_json(503, 'Playback window unavailable.')
             else:
@@ -1068,7 +1083,7 @@ class Handler(BaseHTTPRequestHandler):
             cam, start, dur = one('cam'), int(one('start', 0)), int(one('dur', 300000))
             if not cam or not C.SAFE_ID.fullmatch(cam) or not 0 < start <= C.now_ms():
                 return self.send_error_json(400, 'cam and start are required')
-            clip = build_clip(cam, start, dur)
+            clip = build_clip(cam, start, dur, playback=q.get('clock') == ['review'])
             if not clip:
                 return self.send_error_json(404, 'no recording for that time')
             return self.send_file(clip, 'video/mp4',

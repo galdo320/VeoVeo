@@ -32,6 +32,7 @@ class TimingFix(NamedTuple):
     shift_ms: int
     rebuilt: bool = False
     verified_lead: bool = False
+    paced: bool = False
 
 
 def _metadata(fd):
@@ -251,7 +252,253 @@ def _restore_tracks(movie, video, scale, audio, audio_scale, runs, footer, index
     return TimingFix(corrected, tuple(sorted(patches)), 0, True)
 
 
-def timing_fix(fd, indexed_ms):
+def _arrival_tag(movie):
+    """A marker written by the recorder only for the fallback input clock."""
+    try:
+        _, meta = _box(_box(movie, b'udta')[1], b'meta')
+        _, tags = _box(meta[4:], b'ilst')
+        _, comment = _box(tags, b'\xa9cmt')
+        _, data = _box(comment, b'data')
+        return data == struct.pack('>II', 1, 0) + b'VeoVeo-arr-v1'
+    except (IndexError, ValueError, struct.error):
+        return False
+
+
+def _caught_up(samples, i, scale, step):
+    """Look for the excess time paid back immediately after a long sample."""
+    delay = samples[i]-step
+    short = very_short = 0
+    if 2*delay < 3*step:
+        return False
+    # The catch-up must start promptly. Otherwise an unrelated cluster
+    # later in the same fragment might erase a genuine gap.
+    # A descheduled reader may deliver almost an entire two-second group
+    # at once. Only accept a longer block when its time debt disappears
+    # promptly on both tracks. Ignore later bursts and bound the scan.
+    window = min(120, 2*scale//step)
+    for j, d in enumerate(samples[i+1:i+1+window], 1):
+        if 5*d >= scale:
+            break
+        short += 5*d < 4*step
+        very_short += 5*d < step
+        delay += d-step
+        if j == 3 and (short < 2 or not very_short):
+            break
+        if 5*abs(delay) <= 3*step:
+            return (short >= 3 and very_short >= 1 and
+                    (4*samples[i] <= 3*scale or 2*very_short >= j))
+        if delay < 0:
+            break
+    return False
+
+
+def _queue_release(samples, scale, step):
+    """Several overlapping stalls can drain together, once, on both tracks.
+
+    Require an actual train of compressed packets immediately after the
+    final long sample. Never use a return to the original end time alone.
+    The caller still validates every long interval against the other track.
+    """
+    holds = [i for i, d in enumerate(samples) if 5*d >= scale]
+    if not 2 <= len(holds) <= 12:
+        return None
+    first, last = holds[0], holds[-1]
+    end = sum(samples[:last+1])
+    if (end - sum(samples[:first]) > 3*scale or
+            4*abs(sum(samples[:first])-first*step) > scale):
+        return None
+    debt = end-(last+1)*step
+    if not scale <= debt*2 <= 4*scale:
+        return None
+    short = consumed = 0
+    for k, d in enumerate(samples[last+1:last+1+min(180,3*scale//step)], 1):
+        consumed += d
+        short += 5*d < step
+        if 4*consumed > 3*scale or (k == 6 and short < 2):
+            return None
+        if abs(debt + consumed - k*step) <= step:
+            if k >= 6 and short*2 >= k:
+                return debt/scale, (end+consumed)/scale
+            return None
+    return None
+
+
+def _closed_burst(groups, scales, steps):
+    """Require independent video and AAC clocks to return to their original cadence."""
+    spans = []
+    holds = []
+    train = []
+    isolated = True
+    for channel, scale, step in zip((0, 1), scales, steps):
+        samples = [d for group in groups for d in group[channel][3]]
+        start = groups[0][channel][2]
+        length = sum(samples)
+        # A full eight seconds can end a few ticks late. Keep the same
+        # sub-sample tolerance on both sides of this boundary, without
+        # admitting a longer group or an extra sample.
+        nominal = len(samples)*step
+        if (length < scale or min(length, nominal) > 8*scale or 5*abs(length - nominal) > 3*step
+                or max(samples) > 2*scale or 5*max(samples) < scale):
+            return False
+        # A clump before an interruption cannot explain the interruption.
+        # Look for a common stall followed by catch-up on each track.
+        candidates = []
+        stamp = start
+        for i, d in enumerate(samples):
+            if not -3*scale <= (stamp-start-i*step)*4 <= 8*scale:
+                return False
+            if d*5 >= scale:
+                if not _caught_up(samples, i, scale, step):
+                    isolated = False
+                candidates.append((stamp/scale, (stamp+d)/scale))
+            stamp += d
+        if not candidates:
+            return False
+        holds.append(candidates)
+        train.append((samples, scale, step))
+        spans.append((start/scale, (start+length)/scale))
+    if not isolated:
+        a, b = (_queue_release(*track) for track in train)
+        if (a is None or b is None or abs(a[0]-b[0]) > .100 or
+                abs(spans[0][0]+a[1]-spans[1][0]-b[1]) > .125):
+            return False
+    # Every long interval in a block needs an independent match. One
+    # coincident pause must not mask a second, one-sided interruption.
+    return (all(abs(a-b) < .125 for a, b in zip(*spans))
+            and len(holds[0]) == len(holds[1])
+            and all(min(q, s)-max(p, r) >= .075 and max(abs(p-r), abs(q-s)) < .125
+                    for (p, q), (r, s) in zip(*holds)))
+
+
+def _cadence_start(groups, scales, steps, totals):
+    """Find an independently timed suffix after a short, fast startup.
+
+    A recorder may drain a prefilled connection faster than real time.
+    Never move that prefix. Require excess samples (not missing ones)
+    on BOTH tracks, and the same whole-track check on the entire suffix.
+    """
+    def balanced(drift):
+        return all(4*abs(error) <= 3*step for error, step in zip(drift, steps))
+
+    if balanced(totals):
+        return 0
+    initial = list(totals)
+    if initial[0] > 0:
+        # Sound may start before a decodable keyframe is available. A long
+        # first picture can account for a positive video drift only in the
+        # startup window. Keep it and all of the leading sound untouched.
+        hold = groups[0][0][3][0] - steps[0]
+        if not scales[0] <= 4*hold <= 8*scales[0]:
+            return None
+        initial[0] -= hold
+        if abs(initial[0]/scales[0] - initial[1]/scales[1]) > .080:
+            return None
+    if any(error > -2*step or -error*1000 > 480*hz
+           for error, step, hz in zip(initial, steps, scales)):
+        return None
+    remaining = list(totals)
+    for n, group in enumerate(groups[:4], 1):
+        if n >= len(groups):
+            break
+        starts = []
+        for ch, (row, scale, step) in enumerate(zip(group, scales, steps)):
+            span = sum(row[3])
+            remaining[ch] -= span - len(row[3])*step
+            starts.append((row[2]+span)/scale)
+        if (min(starts) >= 2 and max(starts) <= 8 and abs(starts[1]-starts[0]) < .125
+                and balanced(remaining)):
+            return n
+    return None
+
+
+def _pace_arrivals(movie, video, scale, audio, audio_scale, runs, footer, indexed_ms):
+    """Play clustered receipt times evenly inside a short, confirmed burst only.
+
+    A timestamp gap alone proves nothing. Require two matching clocks and a
+    compensating train of bunched packets. Preserve both track endpoints and
+    the byte positions of every sample. Metadata overlays are playback-only.
+    """
+    if (not audio or not footer or not 5000 <= indexed_ms <= 180000
+            or scale < 1000 or not _aac_clock(movie, audio_scale)):
+        return None
+    channels = [[row for row in runs if row[1] == k] for k in (video, audio)]
+    if not all(channels) or abs(len(channels[0])-len(channels[1])) > 1:
+        return None
+    scales = (scale, audio_scale)
+    # The final video sample has the encoder's nominal frame duration.
+    steps = (channels[0][-1][3][-1], 1024)
+    if not 10*steps[0] <= scale <= 60*steps[0]:
+        return None
+    drifts = []
+    for rows, hz, step in zip(channels, scales, steps):
+        samples = [d for row in rows for d in row[3]]
+        total = sum(samples)
+        if len(samples) < 120 or abs(total*1000 - indexed_ms*hz) > 120*hz:
+            return None
+        drifts.append(total-len(samples)*step)
+    groups = list(zip(*channels))
+    if any(v[0] != a[0] for v, a in groups):
+        return None
+    n = _cadence_start(groups, scales, steps, drifts)
+    if n is None or (n and any(indexed_ms*hz - 1000*pair[2] < 7000*hz
+                               for pair, hz in zip(groups[n], scales))):
+        return None
+    patches = []
+    moved = {video: {}, audio: {}}
+    while n < len(groups):
+        # The same stall may start just before a keyframe on the audio
+        # track and just after it on the video track.
+        if not any(5*max(row[3]) >= hz for row, hz in zip(groups[n], scales)):
+            # Two accumulating queues can start just before the holds.
+            # Only include the preceding fragment if both tracks already
+            # owe at least two samples and both go on to stall repeatedly.
+            preceding = (n+1 < len(groups) and
+                         all(sum(row[3]) >= (len(row[3])+2)*step
+                             for row, step in zip(groups[n], steps)) and
+                         all(sum(5*d >= hz for d in row[3]) >= 2
+                             for row, hz in zip(groups[n+1], scales)))
+            if not preceding:
+                n += 1
+                continue
+        for end in range(n+1, min(n+4, len(groups))+1):
+            block = groups[n:end]
+            if any(row[6] is None for pair in block for row in pair):
+                break
+            if not _closed_burst(block, scales, steps):
+                continue
+            for rows in zip(*block):
+                start = rows[0][2]
+                length = sum(sum(row[3]) for row in rows)
+                count = sum(len(row[3]) for row in rows)
+                seen = 0
+                for _, track, base, samples, default, tfdt, trun, stride in rows:
+                    new = start + (seen*length)//count
+                    if new != base:
+                        patches.append((tfdt, struct.pack('>Q', new)))
+                        moved[track][base] = new
+                    for j, d in enumerate(samples):
+                        duration = ((seen+1)*length)//count - (seen*length)//count
+                        if d != duration:
+                            entry = struct.pack('>I', duration)
+                            patches.append((trun+j*stride, entry))
+                            if j == 0:
+                                patches.append((default, entry))
+                        seen += 1
+            n = end
+            break
+        else:
+            n += 1
+    if not patches:
+        return None
+    for track, rows in zip((video, audio), channels):
+        times = {row[0]:row[2] for row in rows}
+        for pos, stamp in _random_access(*footer, track, times):
+            if stamp in moved[track]:
+                patches.append((pos, struct.pack('>Q', moved[track][stamp])))
+    return TimingFix(indexed_ms, tuple(sorted(patches)), 0, paced=True)
+
+
+def timing_fix(fd, indexed_ms, *, playback=False):
     """Describe a virtual correction of recording clocks, never modify the file.
 
     The affected FFmpeg recordings have a long first video sample followed
@@ -266,11 +513,12 @@ def timing_fix(fd, indexed_ms):
         frames = []
         first = None
         runs, footer = [], None
-        collapsed = False
+        collapsed = arrivals = False
         sample_budget = 65536
         for kind, pos, length, body in _metadata(fd):
             if kind == b'moov':
                 movie = body
+                arrivals = playback and _arrival_tag(movie)
                 (video, scale), (audio, audio_scale) = _tracks(body)
                 tracks[video] = 0
                 if audio:
@@ -279,7 +527,7 @@ def timing_fix(fd, indexed_ms):
                 if length != payload+8:
                     return None
             elif kind == b'mfra':
-                if collapsed:
+                if collapsed or arrivals:
                     footer = body, pos+8
                 else:
                     stamps.extend(_random_access(body, pos+8, video, times))
@@ -299,14 +547,14 @@ def timing_fix(fd, indexed_ms):
                     tracks[track] += sum(samples)
                     if track == audio:
                         audio_packets += len(samples)
-                    if not frames or collapsed:
+                    if not frames or collapsed or arrivals:
                         flags, = struct.unpack_from('>I', _box(traf, b'trun')[1])
                         runs.append((pos, track, base, samples, default, tfdt, trun, 8 if flags & 0x200 else 4))
                     if track != video:
                         continue
                     if not frames:
                         collapsed = samples.count(1)*2 >= len(samples)
-                        if not collapsed and (trun is None or samples[0]*4 < scale):
+                        if not (collapsed or arrivals) and (trun is None or samples[0]*4 < scale):
                             return None
                         first = default, trun
                     else:
@@ -317,6 +565,14 @@ def timing_fix(fd, indexed_ms):
                     return None
         if collapsed:
             return _restore_tracks(movie, video, scale, audio, audio_scale, runs, footer, indexed_ms)
+        if arrivals:
+            if first and first[1] is not None and frames[0]*4 >= scale:
+                # The index and export paths already account for a false
+                # leading duration. Playback must agree on the same origin.
+                lead = timing_fix(fd, indexed_ms)
+                if lead:
+                    return lead
+            return _pace_arrivals(movie, video, scale, audio, audio_scale, runs, footer, indexed_ms)
         if not first or len(frames) < 32:
             return None
         nominal = median_low(frames[1:])
@@ -484,10 +740,10 @@ def _frame(row, sample):
             _next_start = now + _INTERVAL
         try:
             offset = sample - row['start_ms']
-            fix = timing_fix(fd, row['dur_ms'])
+            fix = timing_fix(fd, row['dur_ms'], playback=True)
             if fix and 0 < offset < fix.duration_ms:
                 offset += fix.shift_ms
-            if fix and fix.rebuilt:
+            if fix and (fix.rebuilt or fix.paced):
                 if (offset >= fix.duration_ms or info.st_size > 96 * 1024**2 or
                         C.disk_usage(C.CACHE_DIR)[1] < info.st_size + 96 * 1024**2):
                     return None

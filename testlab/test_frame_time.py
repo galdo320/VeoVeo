@@ -50,6 +50,52 @@ class FrameTime(unittest.TestCase):
                 self.assertEqual(live,recorded)
         self.assertEqual(self._idr_pair(b'\x65'+b'A'*126),(None,None))
 
+    @staticmethod
+    def _pes(body, first=14, declared=True, extra=0):
+        # One PES, TS adaptation stuffing (never payload padding), optional PTS.
+        size=(len(body)+8+extra if declared else 0).to_bytes(2,'big')
+        raw=b'\0\0\1\xe0'+size+b'\x80\x80\x05\x21\0\1\0\1'+body
+        out=bytearray()
+        for i in range(0,len(raw),184):
+            part=raw[i:i+184]
+            pad=184-len(part)
+            out += bytes((0x47,0x41 if i==0 else 1,0,(48 if pad else 16)+((first+i//184)&15)))
+            if pad:
+                out += bytes((pad-1,)) + bytes(pad-1)
+            out += part
+        return bytes(out)
+
+    def test_short_idr_at_confirmed_end_of_pes(self):
+        head=bytes(376)
+        for size in (127,128,144,166,167,182,260,511,512,513):
+            payload=b'\x65'+b'w'*(size-1)
+            stored=self._idr_pair(payload)[1]
+            for declared in (True,False):
+                with self.subTest(size=size,declared=declared):
+                    pes=self._pes(b'\0\0\1'+payload,declared=declared)
+                    next_pes=self._pes(b'\0\0\1\x41next',first=14+len(pes)//188)
+                    end=head+pes+next_pes
+                    self.assertEqual(frame_time.picture_id(end),stored)
+                    self.assertEqual(frame_time.picture_id(head+pes),
+                                     stored if declared or size>=512 else None)
+                    tap=live_tap.LiveTap()
+                    tap.remember_picture(end[:564],b'',1,False)
+                    tap.remember_picture(None,end[564:].ljust(frame_time.PREFIX_BYTES,b'\x47'),1.08,False)
+                    self.assertEqual([k for k,_ in tap.arrivals],[stored] if stored else [])
+
+    def test_short_idr_needs_complete_transport(self):
+        raw=b'\0\0\1\x65'+b'x'*417
+        head=bytes(376)
+        pes=self._pes(raw,declared=False)
+        more=self._pes(b'\0\0\1\x41next',first=1)
+        for group in (pes[:-188],pes+more[:93],pes+more[:5]+b'\0'*183,
+                      pes[:188]+pes[376:]+more,pes+self._pes(b'x',first=2),
+                      self._pes(raw,extra=20)+more,self._pes(raw,extra=-10)+more):
+            self.assertIsNone(frame_time.picture_id(head+group))
+        # An inspection cutoff is never the end of a slice.
+        raw=b'\0\0\1\x06'+b'z'*1342+b'\0\0\1\x65'+b'x'*842
+        self.assertIsNone(frame_time.picture_id(head+self._pes(raw)))
+
     def test_tap_discards_a_stale_or_unsafe_partial_prefix(self):
         tap = live_tap.LiveTap()
         sample = b'x'*564
@@ -106,6 +152,287 @@ class FrameTime(unittest.TestCase):
         self.assertIsNone(estimate(live[:16]+[(k,t+1000) for k,t in live[16:]]))
         self.assertIsNone(estimate([(k,t+1200) for k,t in live]))
 
+    def test_other_minutes_cannot_disqualify_a_unique_input_clock(self):
+        # Four minutes of arrivals, with a source repeating after 144 s.
+        # The previous occurrence is wholly outside this movie.
+        base=1798457000000
+        live=[(k%144,base+1000*k) for k in range(240)]
+        frames=[((k+180)%144,1000*k) for k in range(60)]
+        start=base+180000
+        def estimate(data, label=start+1100):
+            return frame_time.estimate(data,frames,label,60000,start+60400,ingress=True)
+        self.assertEqual(estimate(live),start)
+        self.assertEqual(estimate(live,label=start-5400),start)
+        self.assertIsNone(estimate(live[:144]))
+        # Ambiguous inside the file or its boundary guard is still unsafe.
+        self.assertIsNone(estimate(live+live[-60:]))
+        self.assertIsNone(estimate(live+[(key,start-1500+ms//100)for key,ms in frames]))
+        self.assertIsNone(estimate(live+[(key,start+61000+ms//100)for key,ms in frames]))
+
+    def test_short_restart_fragments_require_consistent_input_clock_evidence(self):
+        base=1798457000000
+        frames=[(b'a',0),(b'b',1000),(b'c',2000)]
+        keys=[(k,base+t) for k,t in frames]
+        def estimate(samples=keys, video=frames, duration=2950, tail=5, input_clock=True, label=460):
+            return frame_time.estimate(samples,video,base+label,duration,
+                                       base+duration+tail,ingress=input_clock)
+        self.assertEqual(estimate(),base)
+        self.assertEqual(estimate(keys[:2],frames[:2],1900),base)
+        self.assertEqual(estimate(keys[:1],frames[:1],1200),base)
+        self.assertIsNone(estimate(keys[:1],frames[:1],1200,230))
+        self.assertIsNone(estimate(keys[:1],frames[:1],4800))
+        self.assertIsNone(estimate(keys[:1],frames[:1],1200,label=2800))
+        self.assertIsNone(estimate(input_clock=False))
+        self.assertIsNone(estimate(keys+keys[:1]))
+        self.assertIsNone(estimate(keys[1:]))
+        self.assertIsNone(estimate(keys[:2]+[(b'c',base+2200)]))
+        self.assertIsNone(estimate(keys[1:],frames[1:]))
+        self.assertIsNone(estimate(duration=19000))
+        self.assertIsNone(estimate(tail=-220))
+        self.assertIsNone(estimate(label=6000))
+
+    @staticmethod
+    def _minute(clock, number, offsets, *, shift=0, length=60000):
+        label=1798457000000+number*60000+shift
+        frames=[(i,i*2000) for i in range(len(offsets))]
+        live=[(k,label+pts+offsets[k]) for k,pts in frames]
+        link=clock.follow(number,label,length)
+        at=frame_time.estimate(live,frames,label,length,label+length+offsets[-1]+40,
+                               ingress=True,phase=link)
+        if link and link.measured is not None:
+            clock.last=link
+            if link.last is not None:
+                raise AssertionError('retained a chain of segments')
+        return None if at is None else at-label
+
+    def test_short_regular_files_share_the_confirmed_input_clock(self):
+        clock=frame_time.SourceClock()
+        label=1798457000000
+        # Every IDR matches, including the first and the last in each file.
+        # A camera adds a queue for two complete files, then repays it.
+        for i,delay in enumerate([0,0,390,390,0]):
+            base=label+i*4000
+            frames=[(2*i,0),(2*i+1,2000)]
+            live=[(key,base+t-340+delay) for key,t in frames]
+            link=clock.follow(i,base,4000)
+            start=frame_time.estimate(live,frames,base,4000,base+4000-300+delay,
+                                      ingress=True,phase=link)
+            if link.measured is not None:
+                clock.last=link
+            self.assertEqual(start,base-340)
+
+    def test_repeated_slice_requires_a_unique_leading_picture_and_an_independent_close(self):
+        start=1798457000000
+        frames=[(b'a',0),(b'b',2000)]
+        live=[(b'a',start),(b'b',start-2000),(b'b',start+2000)]
+        def run(arrivals,stored=frames,tail=40):
+            return frame_time.estimate(arrivals,stored,start+350,4000,start+4000+tail,ingress=True)
+        self.assertEqual(run(live),start)
+        self.assertIsNone(run(live+[(b'a',start-4000)]))
+        self.assertIsNone(run(live+[(b'b',start+2020)]))
+        self.assertIsNone(run(live+[(b'b',start+2400)]))
+        self.assertIsNone(run(live[:2]))
+        self.assertIsNone(run(live,tail=300))
+        self.assertIsNone(run(live,[(b'a',0),(b'a',2000)]))
+        self.assertIsNone(run(live,[(b'a',0),(b'b',1500)]))
+
+    def test_static_input_acquires_a_clock_without_an_isolated_jump(self):
+        base=1798457000000
+        clock=frame_time.SourceClock()
+        frames=[(b'a',0),(b'b',2000)]
+        last=None
+        for n in range(23):
+            original=base+n*4000
+            phase=clock.follow(n,original,4000)
+            anchor=original-340
+            live=[(b'a',anchor),(b'b',anchor+2000)]
+            if n!=9:
+                live.insert(0,(b'b',anchor-2000))
+            if n<3:
+                live.append((b'a',anchor-4000))
+            stamp=frame_time.estimate(live,frames,original,4000,anchor+4040,
+                                      ingress=True,phase=phase)
+            if n<3:
+                self.assertIsNone(stamp)
+            else:
+                self.assertEqual(stamp,anchor)
+            chosen=phase.place(original,stamp) if stamp is not None else original
+            if last is not None:
+                self.assertLessEqual(abs(chosen-last-4000),40)
+            clock.committed(phase,original,chosen)
+            last=chosen
+        self.assertEqual(last,anchor)
+        self.assertIsNone(clock.follow(n+2,original+8000,4000).applied)
+        self.assertIsNone(clock.follow(n+1,original+4010,4000).applied)
+        self.assertIsNone(frame_time.SourceClock().follow(n+1,original+4000,4000).applied)
+
+    def test_one_doubtful_short_file_keeps_a_corroborated_position(self):
+        start=1798457000000
+        frames=[(b'a',0),(b'b',2000)]
+        def confirm(clock, n):
+            t=start+4000*n
+            phase=clock.follow(n,t+396,4000)
+            stamp=frame_time.estimate([(k,t+pts)for k,pts in frames],frames,t+396,4000,t+4040,
+                                      ingress=True,phase=phase)
+            self.assertEqual(stamp,t)
+            clock.committed(phase,t+396,stamp)
+        def one(clock, n, extra=(), tail=40, late=0, miss=None, shift=0):
+            t=start+4000*n
+            live=[(k,t+pts+(late if pts else 0)) for k,pts in frames if k!=miss]
+            live.extend((k,t+pts) for k,pts in extra)
+            original=t+396+shift
+            phase=clock.follow(n,original,4000)
+            stamp=frame_time.estimate(live,frames,original,4000,t+4000+tail,
+                                      ingress=True,phase=phase)
+            self.assertIsNone(phase.measured)
+            clock.committed(phase,original,stamp or original)
+            return stamp
+        # A rolling input buffer may still include a copy of the first
+        # picture many files back. It cannot belong to this fragment.
+        remote=[(b'a',-16000),(b'b',-14000)]
+        later=[(b'b',-2000)]
+        both=later+[(b'a',-4000)]
+        for args in (dict(extra=later,tail=240),dict(extra=both),
+                     dict(extra=later,late=120),dict(miss=b'b'),dict(miss=b'a'),
+                     dict(extra=remote+later,tail=240),dict(extra=remote,miss=b'b'),
+                     dict(extra=remote+later,late=120),dict(extra=remote,miss=b'a'),
+                     dict(extra=later,miss=b'b')):
+            with self.subTest(**args):
+                clock=frame_time.SourceClock()
+                confirm(clock,0)
+                confirm(clock,1)
+                self.assertEqual(one(clock,2,**args),start+8000)
+                # One ambiguous segment cannot vouch for the next one.
+                self.assertIsNone(one(clock,3,**args))
+        for args in (dict(extra=both,tail=400),dict(extra=later,tail=1300),
+                     dict(extra=[(b'a',-8000)],miss=b'b'),
+                     dict(extra=[(b'a',-9500)],miss=b'b'),
+                     dict(extra=[(b'b',500)],miss=b'b'),
+                     dict(extra=[(b'b',6000)],miss=b'b'),
+                     dict(extra=later,miss=b'b',tail=240),
+                     dict(extra=both,shift=50),dict(extra=both,late=405),
+                     dict(extra=both+[(b'a',50)]),dict(extra=later,late=-270)):
+            with self.subTest(**args):
+                clock=frame_time.SourceClock()
+                confirm(clock,0)
+                confirm(clock,1)
+                self.assertIsNone(one(clock,2,**args))
+        clock=frame_time.SourceClock()
+        confirm(clock,0)
+        self.assertIsNone(one(clock,1,extra=both))
+        confirm(clock,2)
+        confirm(clock,3)
+        self.assertIsNone(one(clock,5,extra=both))
+
+    def test_queue_midway_through_a_short_file_and_final_half_second(self):
+        clock=frame_time.SourceClock()
+        base=1798457000000
+        # The second file adds a queue, the third drains. The last short
+        # GOP following a second delay is still part of the same source.
+        for n,times in enumerate(([0]*4,[0,0,460,464],[455,64,0,2],[390]*4,[390])):
+            original=base+n*4000
+            frames=[(i,i*1000) for i in range(len(times))]
+            live=[(i,original+pts+times[i])for i,pts in frames]
+            length=500 if n==4 else 4000
+            phase=clock.follow(n,original,length)
+            stamp=frame_time.estimate(live,frames,original,length,original+length+times[-1]+40,
+                                      ingress=True,phase=phase)
+            self.assertLessEqual(abs(stamp-original),10)
+            if n==4:
+                self.assertIsNone(phase.measured)
+            clock.committed(phase,original,stamp)
+
+    def test_short_queue_rejects_unknown_transitions(self):
+        clock=frame_time.SourceClock()
+        self._minute(clock,0,[0]*30)
+        start=1798457060000
+        frames=[(i,i*1000)for i in range(4)]
+        for changes in ([0,0,0,390],[0,210,390,401],[410,410,600,600],
+                        [0,0,1300,1300],[0,700,0,700]):
+            live=[(i,start+pts+changes[i])for i,pts in frames]
+            link=clock.follow(1,start,4000)
+            self.assertIsNone(frame_time.estimate(live,frames,start,4000,start+4000+changes[-1],
+                                                   ingress=True,phase=link),changes)
+            self.assertIsNone(link.measured)
+
+    def test_sustained_queue_does_not_shift_adjacent_pictures(self):
+        clock=frame_time.SourceClock()
+        self.assertEqual(self._minute(clock,0,[-142]*30),-142)
+        self.assertEqual(self._minute(clock,1,[215]*30),-142)
+        self.assertEqual(self._minute(clock,2,[217]*30),-140)
+        self.assertEqual(self._minute(clock,3,[220]*30),-137)
+        self.assertEqual(self._minute(clock,4,[-136]*30),-137)
+        # The first measurement of another camera carries no offsets.
+        self.assertEqual(self._minute(frame_time.SourceClock(),4,[220]*30),220)
+
+    def test_queue_through_middle_and_clock_rate_change(self):
+        clock=frame_time.SourceClock()
+        for number in range(80):
+            # A drifting oscillator matters even with a queued source.
+            shift=4*number-800
+            burst=390 if 8<=number<50 else 0
+            offsets=[shift+burst]*30
+            if number==8:offsets[:14]=[shift]*14
+            if number==50:offsets[:12]=[shift+390]*12
+            self.assertAlmostEqual(self._minute(clock,number,offsets),shift,delta=9)
+        # Without an earlier anchor, or with multiple shifts, the uncertain
+        # file still goes through the original conservative fallback.
+        self.assertIsNone(self._minute(frame_time.SourceClock(),0,[0]*14+[390]*16))
+        self.assertIsNone(self._minute(clock,80,[0]*10+[380]*10+[720]*10))
+
+    def test_last_two_images_can_report_a_queue_before_it_drains(self):
+        clock=frame_time.SourceClock()
+        base=1798457000000
+        frames=[(i,i*1000) for i in range(16)]
+        for i,shift in enumerate(([0]*16,[0]*14+[460]*2,[460]*13+[0]*3,[0]*16)):
+            start=base+i*16000
+            live=[(n,start+t+shift[n]) for n,t in frames]
+            phase=clock.follow(i,start,16000)
+            wall=frame_time.estimate(live,frames,start,16000,start+16000+shift[-1]+40,
+                                     ingress=True,phase=phase)
+            self.assertEqual(wall,start)
+            self.assertEqual(phase.queue,shift[-1])
+            clock.last=phase
+
+    def test_never_carry_a_phase_past_missing_data_or_a_host_clock_jump(self):
+        history=frame_time.InputTimes()
+        for change in ('missing','writer','wall','media','large','corrupt'):
+            clock=history.clock
+            self._minute(clock,0,[0]*30)
+            self._minute(clock,1,[410]*30)
+            after,shift,delay=2,0,412
+            if change=='missing':after=3
+            if change=='writer':
+                history.discontinuity()
+                self.assertIsNot(history.clock,clock)
+            if change=='wall':clock.last.wall-=180
+            if change=='media':shift=50
+            if change=='large':delay=1710
+            if change=='corrupt':
+                self.assertIsNone(self._minute(clock,2,[110]*15+[680]*6+[380]*9))
+                after=3
+            with self.subTest(change=change):
+                self.assertEqual(self._minute(history.clock,after,[delay]*30,shift=shift),delay)
+
+    def test_retained_input_clock_is_bounded_and_loss_is_a_boundary(self):
+        with patch.object(record.health,'read',return_value=record.health.empty()):
+            writer=record.Recorder({'id':'east','recording':True})
+        writer.stats['rtp_monitor']=True
+        history=writer.input_times=frame_time.InputTimes()
+        for line in ['VeoVeo resync V','VeoVeo clock change V','RTP: missed 3 packets']:
+            clock=history.clock
+            writer.progress(line)
+            self.assertIsNot(history.clock,clock)
+        key=('east','1'*16,'input')
+        history.append((b'z'*32,1798457000000))
+        with patch.object(record,'_arrivals',{key:history}),patch.object(record,'_recent_arrivals',{}):
+            self.assertIs(record._arrival_snapshot(key)[1],history.clock)
+            with record._writers_lock:
+                record._retire_arrivals(key)
+            self.assertIs(record._arrival_snapshot(key)[1],history.clock)
+            with patch.object(record.time,'monotonic',return_value=float('inf')):
+                self.assertEqual(record._arrival_snapshot(key),([],None))
+
     def test_ignore_incomplete_video_and_non_picture_headers(self):
         for data in (bytes(10), b'\x47'*564, b'\x00\x00\x01\x65', bytes(2048),
                      b'\0\0\x02\x01\x67'+b'\xff'*715):
@@ -117,6 +444,30 @@ class FrameTime(unittest.TestCase):
             self.assertIsNone(frame_time.matched_start(p,p.stat(),[(b'empty',1200)]*8,22,60000))
 
     @unittest.skipUnless(shutil.which(C.FFMPEG) and shutil.which(C.FFPROBE), 'requires FFmpeg')
+    def test_input_clock_uses_only_current_private_writer_reports(self):
+        from collections import deque
+        with patch.object(record.health, 'read', return_value=record.health.empty()):
+            writer = record.Recorder({'id': 'east', 'recording': True})
+        writer.stats['rtp_monitor'] = True
+        writer.input_times = deque(maxlen=512)
+        wall = 1798457000000
+        key = 'ace1' * 16
+        marker = f'VeoVeo picture {wall} {key}'
+        with patch.object(C, 'now_ms', return_value=wall+12), patch.object(C, 'log') as log:
+            writer.progress(marker[:-1])
+            writer.progress(marker + ' extra')
+            writer.progress('other ' + marker)
+            writer.progress(f'VeoVeo picture {wall+200} {key}')
+            writer.progress(f'VeoVeo picture {wall-7000} {key}')
+            self.assertFalse(writer.input_times)
+            writer.progress('[in#0/rtsp @ 0x11ab] ' + marker)
+            self.assertEqual(list(writer.input_times), [(bytes.fromhex(key), wall)])
+            self.assertNotIn(key, repr(writer.stats))
+            log.assert_not_called()
+            writer.input_times = None
+            writer.progress(marker)
+            self.assertIsNone(writer.input_times)
+
     def test_match_ts_and_mp4_when_fifo_reads_split_packets_and_writer_waits_for_audio(self):
         viewer = test_playback.PlaybackTests()
         self.addCleanup(viewer.doCleanups)
@@ -163,6 +514,41 @@ class FrameTime(unittest.TestCase):
         self.assertEqual(tuple(result),(base,20000))
         self.assertEqual(path.read_bytes(),original)
         self.assertEqual(path.stat().st_mtime_ns,delay)
+        # A backed-up output changes the FIFO's observation by 320 ms.
+        # Prefer independently matched input times. Never use a stray
+        # input mark or an unconfirmed clock, even on another camera.
+        for number, count, bias in [(1, len(tap.arrivals), 0), (2, 3, 320), (3, 0, 320)]:
+            session = f'{number:016x}'
+            later = base + number * 120000
+            dst = folder/f'{later+3300}-{session}-00000001.mp4'
+            dst.write_bytes(original)
+            stamp = (later+20500)*1000000
+            os.utime(dst, ns=(stamp,stamp))
+            ingress = [(key, wall-base+later) for key,wall in tap.arrivals]
+            egress = [(key, wall+320) for key,wall in ingress]
+            clocks = {('east',session,'input'): ingress[:count],
+                      ('east',session): egress, ('west',session,'input'): ingress}
+            with patch.object(record, '_arrivals', clocks):
+                record.Indexer().index_one({'id':'east'},dst)
+            times = viewer.db.execute('SELECT start_ms,dur_ms FROM segments WHERE path=?',(str(dst),)).fetchone()
+            self.assertEqual(tuple(times), (later+bias,20000))
+            self.assertEqual(dst.read_bytes(),original)
+            self.assertEqual(dst.stat().st_mtime_ns,stamp)
+        # An input clock can happen to agree exactly with the file label.
+        # It must survive a later history pass like any nonzero adjustment.
+        label=base+510000
+        peer='9'*16
+        dst=folder/f'{label}-{peer}-00000001.mp4'
+        dst.write_bytes(original)
+        stamp=(label+20500)*1000000
+        os.utime(dst,ns=(stamp,stamp))
+        samples=[(token,ms-base+label) for token,ms in tap.arrivals]
+        with patch.object(record, '_arrivals', {('east',peer,'input'):samples}):
+            record.Indexer().index_one({'id':'east'},dst)
+        verified=viewer.db.execute(
+            'SELECT s.start_ms,c.old_start_ms FROM segments s LEFT JOIN recording_clock c '
+            'ON c.segment_id=s.id WHERE s.path=?',(str(dst),)).fetchone()
+        self.assertEqual(tuple(verified),(label,label))
         # The last segment can be indexed after the writer disconnects.
         closed = 'd'*16
         last = folder/f'{base+63300}-{closed}-00000001.mp4'

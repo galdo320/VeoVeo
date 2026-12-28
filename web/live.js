@@ -164,6 +164,8 @@ function attachFeed(tile,c) {
     } else mountVideo(media,c,tile.dataset.quality);
 }
 function releaseMedia(video){
+  video.cuedSound?.stop();
+  delete video.reviewCopies;
   video.removeAttribute('src');
   video.load();
   if(video.playbackObject){
@@ -173,6 +175,11 @@ function releaseMedia(video){
 }
 function disposePlayer(p) {
   p.dead=true;
+  p.reviewSpeaker?.stop();
+  clearBatch(p);
+  clearTimeout(p.holdTimer);
+  clearTimeout(p.joinTimer);
+  p.showSync?.(false);
   p.stopPicture?.();
   p.lookup?.abort();
   p.releaseStart?.();
@@ -192,6 +199,7 @@ function disposePlayer(p) {
   releaseMedia(p.video);
 }
 function disposePlayers() {
+  scanBatch=null;
   exitZoom(false);
   players.forEach(disposePlayer);
   players=[];
@@ -375,8 +383,9 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   // Audio focus belongs to the camera, never to a tile position or a URL.
   if(ui.sound===c.id&&(!c.audio||!c.audio_codec||(!historical&&quality!=='main')))ui.sound='';
   video.playsInline=true;
-  video.defaultMuted=ui.sound!==c.id;
-  setPlayerSound(p,ui.sound===c.id);
+  video.defaultMuted=historical||ui.sound!==c.id;
+  if(historical)video.muted=true;
+  else setPlayerSound(p,ui.sound===c.id);
   video.preload='auto';
   video.autoplay=!historical;
   if(!historical&&c.live.snapshot)video.poster=snap(c);
@@ -646,8 +655,11 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
         // Both are local performance timestamps. The camera clock and
         // upstream network are outside the interval that this measures.
         if(p.delivery==='rtc'&&Number.isFinite(meta.receiveTime)&&meta.receiveTime>0&&
-           Number.isFinite(meta.expectedDisplayTime)&&meta.expectedDisplayTime>=meta.receiveTime)
+           Number.isFinite(meta.expectedDisplayTime)&&meta.expectedDisplayTime>=meta.receiveTime){
           p.presentationMs=Math.round(meta.expectedDisplayTime-meta.receiveTime);
+          p.wallDelay=p.wallDelay==null||stamp-(p.frameAt??0)>600||
+            p.frameAt<(p.resumedAt||0)?p.presentationMs:.85*p.wallDelay+.15*p.presentationMs;
+        }
         measuredFrame(stamp);
         // A presented frame can precede the first timeupdate by hundreds
         // of milliseconds, especially on WebKit MediaStreams.
@@ -679,8 +691,78 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     updateQuality();
     p.refreshZones();
   });
+  let syncNotice;
+  p.showSync=(visible,stopped=false)=>{
+    if(!visible){
+      syncNotice?.remove();
+      syncNotice=null;
+    }else if(active()&&!p.clearGap){
+      const text=historical?t('Syncing…','Sincronizando…'):stopped?
+        t('Picture stalled','Imagen detenida'):p.unverifiedTime?
+        t('Time unverified','Hora sin verificar'):t('Out of sync','Fuera de sincronía');
+      const style=stopped?'syncNotice pictureStalled':'syncNotice';
+      if(syncNotice){
+        if(syncNotice.className!==style)syncNotice.className=style;
+        if(syncNotice.textContent!==text)syncNotice.textContent=text;
+        return;
+      }
+      syncNotice=document.createElement('span');
+      syncNotice.className=style;
+      syncNotice.setAttribute('role','status');
+      syncNotice.textContent=text;
+      media.appendChild(syncNotice);
+    }
+  };
   if(historical){
     p.target=p.base;
+    // Validate the presented picture after a fast hold. WebKit can complete
+    // the seek at the requested time but leave the prior frame on screen.
+    // At most one earlier decode, followed by the exact original request.
+    p.checkHold=(at,goal)=>{
+      clearTimeout(p.holdTimer);
+      if(p.holdRetry===at||!p.played||!video.requestVideoFrameCallback||players.length<2)return;
+      p.holdTimer=setTimeout(()=>{
+        if(!active()||!p.ready||ui.playing||ui.seek!==at||!video.paused||
+            video.seeking||document.hidden||p.clearGap||!Number.isFinite(p.lastPicture))return;
+        const error=p.lastPicture-goal;
+        // Match the other decoded pictures too. A small lead and a
+        // small lag can sum to several frames across a paused wall.
+        const others=players.filter(q=>q!==p&&q.ready&&!q.dead&&!q.error&&!q.finished&&
+          q.video.paused&&!q.video.seeking&&Number.isFinite(q.lastPicture)&&q.base<=at&&q.end>at)
+          .map(q=>(q.base-at)/1000+q.lastPicture).filter(d=>Math.abs(d)<.32).sort((a,b)=>a-b);
+        const center=others.length ? others[others.length>>1] : 0;
+        if(error<=.018&&error>=-.072&&Math.abs(error-center)<.061)return;
+        // Seek outside the compositor's rounding tolerance in
+        // presentation time, including a compressed scan preview.
+        const lead=Math.max(0,goal-.09*reviewScale(video));
+        if(goal-lead<.001)return;
+        p.holdRetry=at;
+        p.frozenAt=null;
+        p.pendingHold=true;
+        p.showSync?.(true);
+        video.currentTime=lead/reviewScale(video);
+      },47);
+    };
+    video.addEventListener('seeked',()=>{
+      if(!active()||!p.ready||video.seeking||ui.seek===null)return;
+      if(p.alignSeek!=null){
+        const cost=performance.now()-p.alignSeek;
+        if(cost>=0&&cost<300)p.seekCost=.5*((p.seekCost??cost)+cost);
+        p.alignSeek=null;
+      }
+      if(!ui.playing&&!p.pendingHold&&p.frozenAt===ui.seek)
+        p.checkHold(ui.seek,(ui.seek-p.base)/1000);
+      if(!ui.playing&&p.pendingHold){
+        // Wait for the just-completed seek to reach the compositor.
+        // Seeking synchronously in "seeked" can leave that earlier
+        // picture stuck even though currentTime is already exact.
+        p.pendingHold=false;
+        const at=ui.seek;
+        requestAnimationFrame(()=>{
+          if(active()&&p.ready&&!ui.playing&&ui.seek===at)syncPlayback(p);
+        });
+      }
+    });
     const webkit=reviewWebKit();
     p.flat=!!continuation?.resume || (continuation?.next ? continuation.flat : (webkit ? attempt<2 : attempt>0));
     p.lookup=new AbortController();
@@ -689,9 +771,11 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     // A paused seek must also decode the selected frame. Never let the
     // beginning of a file take over the shared clock while seeking.
     let positioned=false;
-    // Keep one stable mapping for the lifetime of the seekable window.
-    // This lets every speed, including 4×, use the same decoder and frame.
+    // Keep one mapping within each group of rates. Crossing the 4×
+    // boundary reuses the downloaded bytes and the shared source time.
+    p.nativeWebKit=webkit;
     p.smoothWindow=webkit&&!attempt;
+    p.preloaded=!!continuation?.next;
     // WebKit occasionally needs a muted decode after a seek. Do not
     // start an idle speculative decoder or move a healthy paused frame.
     function warm(){
@@ -706,12 +790,16 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     }
     function position(){
       if(!active()||p.ready||ui.seek===null||!p.end||!video.readyState||video.seeking)return;
+      // A file can become ready between ruler ticks. Measure the peers
+      // now, before seeking into it, rather than replaying the last tick.
+      if(ui.playing&&players.length>1)ui.seek=reviewCursor(players,performance.now());
       if(ui.seek>=p.end)return restartRecording(p,ui.seek);
       const goal=Math.max(0,(ui.seek-p.base)/1000);
       const offset=Math.min(goal/reviewScale(video),Math.max(0,video.duration-.025));
       // Do this only once. While a slow seek decodes, the other cameras
       // keep advancing. Chasing them on every seeked can starve this tile.
-      if(!positioned&&Math.abs(video.currentTime-offset)*reviewScale(video)>.15){
+      const tolerance=ui.playing&&continuation?.next ? (ui.speed>4&&players.length>1 ? .150:.034)*ui.speed : .0005;
+      if(!positioned&&Math.abs(video.currentTime-offset)*reviewScale(video)>tolerance){
         positioned=true;
         video.currentTime=offset;
         return;
@@ -722,17 +810,41 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       indicator('');
       p.ready=true;
       if(p.clearGap&&ui.seek<p.base){
-        indicator(t('Damaged video · Waiting for the next clear picture','Video dañado · Esperando la próxima imagen'));
+        indicator(p.resume?
+          t('Damaged video · Waiting for the next clear picture','Video dañado · Esperando la próxima imagen'):
+          t('No recording at this time','Sin grabación a esta hora'));
       }
-      if(p.warming){
-        p.warming=false;
-        video.muted=ui.sound!==c.id;
-      }
+      p.warming=false;
+      setPlayerSound(p,ui.sound===c.id);
       watchRecording(p,fallback);
       updateQuality();
       p.refreshZones();
       syncPlayback(p);
     }
+    p.retune=rate=>{
+      if(players.length>1&&(rate>4||video.reviewCopies?.[1]))return;
+      if(!active()||!video.reviewCopies||reviewScale(video)===previewClock(rate))return;
+      // The whole group re-cues when the local preview clock changes.
+      // A hold issued on the previous movie must not satisfy a new seek.
+      p.ready=false;
+      p.joinedWall=false;
+      p.cuedAt=null;
+      p.frozenAt=p.holdRetry=p.lastPicture=null;
+      p.alignSeek=null;
+      clearTimeout(p.holdTimer);
+      positioned=false;
+      p.stopPicture?.();
+      clearTimeout(p.pictureTimer);
+      clearTimeout(p.watch);
+      clearTimeout(p.decodeTimer);
+      clearInterval(p.timer);
+      if(p.frameToken!=null)video.cancelVideoFrameCallback?.(p.frameToken);
+      p.watch=setTimeout(fallback,20000);
+      p.reviewSpeaker?.stop();
+      video.pause();
+      selectRecordingClock(video,rate);
+      warm();
+    };
     function open(segment){
       if(!active())return;
       if(!segment){
@@ -758,27 +870,30 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
       p.segmentStart=segment.start_ms;
       if(continuation?.resume?.start===p.segmentStart && continuation.resume.at<segment.end_ms)
         p.resume=continuation.resume.at;
-      p.base=p.flat?windowStart(segment,p.target):p.segmentStart;
+      p.base=p.flat?(video.reviewBase??windowStart(segment,p.target)):p.segmentStart;
       if(p.resume)p.base=Math.max(p.base,p.resume);
-      if(p.resume&&ui.seek<p.base){
-        // Keep the later picture hidden even while the decoder warms up.
+      if(ui.seek<p.base&&(p.resume||p.target<p.segmentStart)){
+        // A lookup can return the next file early. Hide the later picture
+        // before attaching it, including paused seeks and decoder warmup.
         video.style.opacity='0';
         p.clearGap=()=>{video.style.opacity='';indicator('');p.clearGap=null;};
       }
-      p.end=p.flat?Math.min(segment.end_ms,p.base+12000):segment.end_ms;
+      p.end=p.flat?Math.min(segment.end_ms,p.base+(video.reviewWindowMS||12000)):segment.end_ms;
       video.addEventListener('ended',()=>{
         // At 4× waiting for the next ruler tick can lose 800 ms of
         // footage. Hand off on the boundary itself. A damaged or short
         // file is not allowed to move other cameras across a gap.
-        if(!active()||!p.ready||ui.seek===null||!ui.playing||document.hidden||dragging)return;
-        if(Math.abs(p.base+reviewSeconds(video)*1000-p.end)<150 && p.end-ui.seek<350+250*ui.speed)
+        if(!active()||!p.ready||ui.seek===null||!ui.playing||document.hidden||dragging||sampleGrid())return;
+        if(!players.some(q=>q!==p && q.ready && !q.dead && !q.finished && !q.error && q.base<=ui.seek &&
+            !q.video.paused && performance.now()-q.lastFrame<850) &&
+           Math.abs(p.base+reviewSeconds(video)*1000-p.end)<150 && p.end-ui.seek<350+250*ui.speed)
           ui.seek=Math.max(ui.seek,p.end);
         syncPlayback(p);
       });
       for(const event of ['loadedmetadata','loadeddata','canplay','seeked'])video.addEventListener(event,position);
       if(!continuation?.next)loadRecording(p,video,segment,p.target).then(warm).catch(fallback);
       else if(video.error)fallback();
-      else { position();warm(); }
+      else { p.retune(ui.speed);position();warm(); }
     }
     if(continuation?.segment)open(continuation.segment);
     else recordingAt(p,p.target).then(open).catch(fallback);
@@ -864,8 +979,10 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     const stamp=performance.now(),elapsed=stamp-progress;
     const lastFrame=Math.max(p.frameAt??p.started,p.resumedAt||0);
     const frameAge=stamp-lastFrame;
-    if(p.ready&&p.delivery==='rtc'&&frameAge<750&&!tile.dataset.wallHls&&p.slowWindows>=3)
-      tryFresherRTC(p,stamp,next=>replaceFeed(p,quality,{...recovery},next));
+    if(p.ready&&p.delivery==='rtc'&&frameAge<750&&!tile.dataset.wallHls&&p.audioProblem)
+      tryAudioRTC(p,stamp,next=>replaceFeed(p,quality,{...recovery},next));
+    else if(p.ready&&p.delivery==='rtc'&&frameAge<750&&!tile.dataset.wallHls&&p.slowWindows>=3)
+      tryFresherRTC(p,stamp,next=>replaceFeed(p,quality,{...recovery},next),players);
     if(p.ready&&p.delivery==='rtc'&&frameAge>750){
       if(checkingLatency===p)p.cancelProbe?.();
       if(p.checkedFrame!==lastFrame){
@@ -931,6 +1048,7 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   if(startRTC){
     p.engine='WebRTC';p.delivery='rtc';
     p.failPeer=fallback;
+    p.audioChanged=()=>{if(active())soundButton(p,ui.sound===c.id);};
     if(peer){
       p.refreshZones();
       playLive();
@@ -1047,26 +1165,66 @@ async function recoveryPoint(p,failed){
 }
 // WebKit may turn its clock while still showing the first frame of a long
 // fragmented file. Fetch a complete, independently seekable window once.
+function selectRecordingClock(video,rate){
+  const scale=video.reviewCopies[1]?1:previewClock(rate);
+  video.defaultPlaybackRate=scale===1?1:rate/scale;
+  reviewSource(video,video.reviewCopies[scale],scale);
+}
 async function loadRecording(p,video,segment,at){
   const query=new URLSearchParams({cam:p.c.id,start:segment.start_ms});
   const url='/api/playback.mp4?';
   if(!p.flat){video.src=url+query;return;}
-  query.set('format','flat');
-  query.set('at',video===p.video?p.base:windowStart(segment,at));
-  const res=await fetch(url+query,{signal:p.lookup.signal,mode:'same-origin',cache:'no-store'});
+  // A flat preload already contains the keyframe preroll in its MP4
+  // edit. Let it decode from the start instead of queuing an extra seek
+  // into a second movie while all the main players are advancing.
+  const offset=video===p.video?p.base:Math.max(segment.start_ms,at);
+  video.reviewBase=offset;
+  query.set('at',offset);
+  // Avoid creating a 1–2 second tail at the end of a movie. At 16×
+  // that's less than a typical preload request. Balance the last two
+  // windows without extending either request or crossing an index gap.
+  const remaining=segment.end_ms-offset;
+  let scan=p.smoothWindow&&ui.speed>4&&remaining>12000&&
+    (remaining<=22000||remaining>=30000);
+  const request=()=>{
+    query.set('format',scan?'scan':'flat');
+    return fetch(url+query,{signal:p.lookup.signal,mode:'same-origin',cache:'no-store'});
+  };
+  let res=await request();
+  // On a busy recorder, older server or oversized 22 s window, try the
+  // ordinary 12 s preview once. Never turn an authorization error into a retry.
+  if(scan&&(res.status===400||res.status===503)&&!p.dead&&!p.error&&!p.lookup.signal.aborted){
+    scan=false;
+    res=await request();
+  }
   if(!res.ok||!res.headers.get('Content-Type')?.startsWith('video/mp4'))throw Error('Recording unavailable');
   const blob=await res.blob();
   if(p.dead||p.error||p.lookup.signal.aborted)return;
   if(!blob.size||blob.size>24*1024*1024)throw Error('Invalid recording size');
-  let fast=null;
-  if(p.smoothWindow)fast=await fastReviewBlob(blob).catch(()=>null);
+  video.reviewWindowMS=scan?22000:12000;
+  if(video===p.video)p.end=Math.min(segment.end_ms,offset+video.reviewWindowMS);
+  const copies=p.smoothWindow?await reviewCopies(blob,players.length>1).catch(()=>null):null;
   if(p.dead||p.error||p.lookup.signal.aborted)return;
-  video.defaultPlaybackRate=ui.speed/(fast?2:1);
-  reviewSource(video,fast||blob,fast?2:1);
+  if(copies){
+    video.reviewCopies=copies;
+    // Seeking a muted sample works on the normal clock as well.
+    // Keep its header so a large wall can instantly resume with audio.
+    selectRecordingClock(video,players.length>1&&ui.speed>4?1:ui.speed);
+  }else{
+    video.defaultPlaybackRate=ui.speed;
+    reviewSource(video,blob,1);
+  }
 }
 function watchRecording(p,retry){
   const video=p.video;
   p.lastFrame=performance.now();
+  p.alignAt=p.lastFrame;
+  p.alignFrames=0;
+  p.paintCount=0;
+  p.smallDrift=0;
+  p.inFlight=null;
+  p.lastAdjustment=null;
+  p.latePictures=0;
   let last=-1;
   function progress(time){
     if(time===last)return;
@@ -1075,9 +1233,13 @@ function watchRecording(p,retry){
     else p.stopPicture?.();
     clearTimeout(p.pictureTimer);
     p.lastFrame=stamp;
+    p.alignFrames=Math.min(2,p.alignFrames+1);
     last=time;
     if(!video.requestVideoFrameCallback||!ui.playing||video.paused)return;
     const speed=ui.speed;
+    // Fast scan may intentionally skip a GOP. The real-time rescue
+    // images would already be out of date at these speeds.
+    if(speed>4)return;
     const wait=Math.max(225,160/speed,Math.ceil((p.nextPicture||0)-p.lastFrame));
     // While WebKit waits for a decodable keyframe, the audio clock can
     // still advance. Only cover that interval, never a paused or held seek.
@@ -1095,6 +1257,33 @@ function watchRecording(p,retry){
   }
   function sample(_,frame){
     if(p.dead||p.error)return;
+    p.lastPicture=frame.mediaTime*reviewScale(video);
+    // The audio clock can differ from the actual presentation of the
+    // video by more than one picture. Estimate that offset only while
+    // frames advance steadily. An old callback must not adjust a seek.
+    if(p.ready&&ui.playing&&!video.paused&&!video.seeking&&
+       frame.mediaTime!==last&&Number.isFinite(frame.expectedDisplayTime)){
+      p.played=true;
+      const dt=performance.now()-frame.expectedDisplayTime;
+      const age=(reviewSeconds(video)-p.lastPicture)/ui.speed-dt/1000;
+      if(p.paintRate!==ui.speed){
+        p.paintCount=0;
+        p.paintRate=ui.speed;
+        p.latePictures=0;
+      }
+      // Some decoders keep reporting the requested transport rate while
+      // pictures queue up at half speed. Count fresh presented frames,
+      // not timer ticks or the pending callback from an older seek.
+      p.latePictures=ui.speed>4&&age>.135&&dt>=-90&&dt<100 ?
+        Math.min(4,(p.latePictures||0)+1) : 0;
+      if(dt>=-90&&dt<100&&Math.abs(age)<.12){
+        p.paintLag=p.paintCount ? .85*p.paintLag+.15*age:age;
+        p.paintCount=Math.min(8,(p.paintCount||0)+1);
+      }
+    }
+    if(p.ready&&!ui.playing&&ui.seek!==null&&p.frozenAt===ui.seek&&
+       video.paused&&!video.seeking&&!p.pendingHold)
+      p.checkHold?.(ui.seek,(ui.seek-p.base)/1000);
     progress(frame.mediaTime);
     p.frameToken=video.requestVideoFrameCallback(sample);
   }
@@ -1126,12 +1315,37 @@ function changeReviewRate(rate){
   if(ui.seek!==null){
     for(const p of players){
       if(p.dead||p.error||p.finished||p.base==null)continue;
-      setVideoRate(p.video,rate);
+      const scanned=p.scanCanvas||p.scanHidden;
+      const batch=ui.playing&&typeof sampleGrid==='function'&&sampleGrid();
+      // Never ask WebKit to start accelerated playback just before a seek.
+      // The movie clock can advance while the surface stays on the last
+      // picture from the previous speed.
+      if(batch&&!p.video.paused)p.video.pause();
+      if(scanned&&!batch)clearBatch(p);
+      p.retune?.(rate);
+      // While presenting a sheet, the decoder may already be seeking to
+      // a future sample. Resume all of them at the last *visible* time.
+      if(scanned&&ui.playing&&!batch&&p.ready&&p.base<=ui.seek&&ui.seek<p.end){
+        p.joinedWall=false;
+        p.cuedAt=null;
+        p.alignAt=performance.now();
+        p.alignFrames=p.paintCount=0;
+        p.lastAdjustment=p.inFlight=null;
+        const offset=(ui.seek-p.base)/1000;
+        if(p.video.seeking||Math.abs(reviewSeconds(p.video)-offset)>.001)
+          p.video.currentTime=offset/reviewScale(p.video);
+      }
+      if(p.media&&p.c)setPlayerSound(p,ui.sound===p.c.id);
+      setVideoRate(p.video,batch?1:rate);
       // A preloaded file can span several changes of speed. WebKit reads
       // its default when play starts, before the play promise settles.
       if(p.next){
-        p.next.defaultPlaybackRate=rate/reviewScale(p.next);
-        setVideoRate(p.next,rate);
+        if(!(players.length>1&&(rate>4||p.next.reviewCopies?.[1]))&&p.next.reviewCopies&&reviewScale(p.next)!==previewClock(rate)){
+          selectRecordingClock(p.next,rate);
+          cueNextRecording(p,p.next,p.nextSegment);
+        }
+        p.next.defaultPlaybackRate=(batch?1:rate)/reviewScale(p.next);
+        setVideoRate(p.next,batch?1:rate);
       }
     }
   }
@@ -1161,18 +1375,419 @@ function playRecording(p){
     audioBlocked(p);
     if(p.video.paused)playRecording(p);
   });
+  p.reviewSpeaker?.sync();
 }
-function syncPlayback(p) {
-  if(!p.ready||p.error||p.dead||p.finished||ui.seek===null)return;
-  const v=p.video, goal=(ui.seek-p.base)/1000;
-  // A short break in one camera must not skip frames on the other cameras.
-  if(goal<0){
-    if(!v.paused)v.pause();
+function cueNextRecording(p,next,segment){
+  // Decode from the keyframe without playing the speculative video.
+  const offset=p.end-(p.flat?(next.reviewBase??windowStart(segment,p.end)):segment.start_ms);
+  if(offset<=0)return;
+  const cue=()=>{
+    if(p.next===next&&!p.dead&&!p.error&&next.duration*1000*reviewScale(next)>offset)
+      next.currentTime=offset/1000/reviewScale(next);
+  };
+  if(next.readyState)cue();
+  else next.addEventListener('loadedmetadata',cue,{once:true});
+}
+function alignRecording(p,goal,stamp){
+  const v=p.video;
+  if(v.seeking){
+    if(!ui.playing)p.pendingHold=true;
+    return 1;
+  }
+  const visible=ui.playing && p.paintRate===ui.speed && p.paintCount>=6 && stamp-p.lastFrame<220;
+  const bias=visible ? p.paintLag*Math.min(4,ui.speed) : 0;
+  const drift=reviewSeconds(v)-goal-bias;
+  if(!Number.isFinite(drift))return 1;
+  const magnitude=Math.abs(drift);
+  if(!ui.playing){
+    // A paused tile exposes a decoded picture, not the transport clock.
+    // Commit the same absolute instant once even after a fast scan.
+    p.pendingHold=false;
+    p.joinedWall=false;
+    p.cuedAt=null;
+    p.inFlight=null;
+    p.lastAdjustment=null;
+    p.smallDrift=0;
+    if(p.frozenAt===ui.seek)return 1;
+    p.frozenAt=ui.seek;
+    p.latePictures=0;
+    p.stopPicture?.();
+    clearTimeout(p.pictureTimer);
+    p.showSync?.(false);
+    if(magnitude<.0005&&!p.played)return 1;
+    p.checkHold?.(ui.seek,goal);
+  }else{
+    p.pendingHold=false;
+    p.frozenAt=null;
+    p.holdRetry=null;
+    clearTimeout(p.holdTimer);
+    const elapsed=stamp-p.alignAt;
+    const grouped=typeof players!=='undefined'&&players.length>1;
+    const stale=stamp-p.lastFrame>850;
+    const scale=Math.max(1,ui.speed);
+    const distance=magnitude/scale;
+    const seekingPicture=p.alignFrames<2&&elapsed<1100;
+    const blocked=stale&&drift>0;
+    const overdue=grouped&&ui.speed>4&&p.paintRate===ui.speed&&p.latePictures>=3&&elapsed>680&&
+      stamp-p.lastFrame<230&&goal-p.lastPicture>.105*scale;
+    if(grouped)p.showSync?.(overdue || stale || (distance>.18&&elapsed>260));
+    // Preserve recovery and avoid starvation during the first decode.
+    const fresh=grouped&&p.lastAdjustment==null;
+    if(blocked||elapsed<(fresh?185:480)||seekingPicture)return 1;
+    if(grouped){
+      // A decoder can report a brief lead before delivering the frame.
+      // Recheck small errors on the next tick, keeping the requested
+      // rate constant even with WebKit audio time stretching.
+      if(p.inFlight!=null){
+        if(distance<.14)
+          p.costHint=Math.max(0,Math.min(95,p.inFlight-1000*drift/scale));
+        p.inFlight=null;
+      }
+      const scanning=ui.speed>4, large=players.length>4;
+      // Settle a dense wall by changing only the silent decoders.
+      // A random seek can cost more than a one-frame correction.
+      if(large&&!p.nativeWebKit&&!p.smoothWindow&&p.joinedWall&&ui.speed>=1&&ui.speed<=4&&
+         !v.paused&&stamp-p.lastFrame<150&&distance<.245&&p.end-ui.seek>120*scale){
+        if(!v.muted&&distance<.115)return 1;
+        if(v.muted){
+          if(distance<.008||(distance<.016&&!p.trimming))return 1;
+          // A delayed start needs to catch up before several new frames pass.
+          const pull=ui.speed===1&&drift<-.10 ? .65:Math.min(.48,5*distance);
+          return drift>0?1-pull:1+pull;
+        }
+      }
+
+      const limit=scanning ? (large ? .120:.042) : ui.speed>1 ? .040 : .033;
+      // A new movie can start a little earlier on one tile. At 2× a
+      // corrective seek may cost more than the error, especially with
+      // several GOPs decoding at once. Nudge only moving, silent tracks
+      // on a continuous clock. Never alter the selected soundtrack.
+      if(!p.nativeWebKit&&!p.smoothWindow&&ui.speed>1&&ui.speed<=4&&p.joinedWall&&v.muted&&
+         !v.paused&&visible&&distance<.145&&p.end-ui.seek>180*scale&&stamp-p.lastFrame<130){
+        if(magnitude<.012 || (magnitude<.035&&!p.trimming))return 1;
+        const correction=distance>.055 ? .10 : distance>.022 ? .055 : .025;
+        return drift>0?1-correction:1+correction;
+      }
+      // Avoid a second seek during a prepared handoff while the output
+      // device and compositor settle on the speed of the new segment.
+      if(p.preloaded&&!p.nativeWebKit&&!p.smoothWindow&&fresh&&ui.speed>1&&ui.speed<=4&&elapsed<630&&distance<.155)
+        return 1;
+      if(scanning&&large&&(elapsed<1080||distance<.315))return 1;
+      // At full wall density an extra round of random seeks can starve
+      // all the decoders. Converge small visual errors progressively on
+      // silent, advancing tiles. Keep the selected microphone unchanged.
+      // WebKit can jump directly to the next IDR on a small rate
+      // change just after opening a file. Keep its native clock at 1×.
+      if(!p.nativeWebKit&&!p.smoothWindow&&large&&ui.speed===1&&p.joinedWall&&v.muted&&!v.paused&&visible&&
+         distance<.145&&p.end-ui.seek>180&&stamp-p.lastFrame<160){
+        if(distance<.014 || (distance<.028&&!p.trimming))return 1;
+        return drift>0 ? .95:1.05;
+      }
+      // Correct an actual picture outlier. Minor one-tick differences
+      // between reported player clocks can vanish on the very next frame.
+      if(!scanning&&large&&distance<.115&&
+        (elapsed<580||stamp-p.lastFrame>150||!Number.isFinite(p.lastPicture)||
+          Math.abs(p.lastPicture+(stamp-p.lastFrame)/1000*scale-goal)<.072*scale))return 1;
+      if(!overdue&&distance<limit){p.smallDrift=0;return 1;}
+      if(!overdue&&distance<.115){
+        if(Math.sign(p.smallDrift||0)!==Math.sign(drift)){p.smallDrift=drift;return 1;}
+        if(!fresh&&elapsed<780)return 1;
+      }
+      if(p.end-ui.seek<Math.max(150,190*scale)&&distance<.18)return 1;
+      // Avoid a swarm of unnecessary simultaneous GOP decodes. Keep
+      // measuring the others while a single decoder makes a small seek.
+      if(!overdue&&(ui.speed>1||large)&&distance<.21&&players.some(q=>q!==p&&q.ready&&!q.dead&&
+        !q.finished&&!q.error&&(q.video.seeking||stamp-q.lastAdjustment<55&&q.lastAdjustment!=null)))return 1;
+      p.smallDrift=0;
+      p.lastAdjustment=stamp;
+    }else if(magnitude<=Math.max(.45,.14*ui.speed))return 1;
+  }
+  p.alignAt=stamp;
+  p.alignFrames=0;
+  p.stopPicture?.();
+  clearTimeout(p.pictureTimer);
+  // Learn the effective seek delay from the next moving pictures. A
+  // seeked event alone does not include decoder/compositor startup.
+  const cost=p.costHint??Math.min(75,p.seekCost??(p.played&&p.lastAdjustment!=null?(ui.speed<=2?9:28):0));
+  const lead=ui.playing?cost*ui.speed/1000:0;
+  p.inFlight=ui.playing&&p.lastAdjustment!=null?cost:null;
+  const when=Math.min(goal+lead,Math.max(goal,(p.end-p.base-25)/1000));
+  p.paintCount=0;
+  p.latePictures=0;
+  p.alignSeek=ui.playing?stamp:null;
+  v.currentTime=Math.max(0,when)/reviewScale(v);
+  return 1;
+}
+// Use the middle of the advancing clocks. A single stalled or premature
+// decoder must not pull the other cameras across a file boundary.
+function reviewCursor(current,stamp){
+  if(current.some(p=>p.scanCanvas||p.scanHidden))return ui.seek;
+  const times=[];
+  for(const p of current){
+    const v=p.video;
+    if(p.dead||p.error||!p.ready||p.finished||p.base>ui.seek||
+       v.seeking||v.paused||v.readyState<2||stamp-p.lastFrame>850)continue;
+    const lag=p.paintRate===ui.speed&&p.paintCount>=6&&stamp-p.lastFrame<220 ?
+      p.paintLag*Math.min(4,ui.speed) : 0;
+    const at=p.base+(reviewSeconds(v)-lag)*1000;
+    if(Number.isFinite(at))times.push(Math.min(p.end,Math.round(at)));
+  }
+  times.sort((a,b)=>a-b);
+  // Follow the selected microphone only when it agrees with the wall.
+  // A buffering tile must never become the reference for the others.
+  let at=times[Math.floor(times.length/2)];
+  if(times.length&&current.length>4&&ui.sound&&ui.speed>=1&&ui.speed<=4){
+    const voice=current.find(p=>p.c?.id===ui.sound);
+    if(voice&&!voice.nativeWebKit&&!voice.smoothWindow&&!voice.dead&&!voice.error&&voice.ready&&voice.base<=ui.seek&&
+       !voice.finished&&!voice.video.paused&&!voice.video.seeking&&voice.video.readyState>=2&&
+       stamp-voice.lastFrame<135){
+      const sound=voice.base+Math.round(1000*reviewSeconds(voice.video));
+      if(Math.abs(sound-at)<105*ui.speed)at=Math.min(sound,voice.end);
+    }
+  }
+  return times.length?Math.max(ui.seek,at):ui.seek;
+}
+function startReviewGroup(p){
+  if(typeof players==='undefined'||players.length<2||p.joinedWall)return false;
+  // Resolve the initial seek before starting the wall. Never hold running
+  // cameras for a late join, a missing file, or an unavailable camera.
+  const active=players.filter(q=>!q.dead&&!q.error&&!q.finished);
+  if(active.some(q=>q.joinedWall))return false;
+  const now=performance.now();
+  p.cuedAt??=now;
+  if(active.some(q=>!q.ready||q.video.seeking)&&
+      active.every(q=>now-(q.cuedAt??now)<650))return true;
+  for(const q of active){
+    if(!q.ready||q.video.seeking||q.base>ui.seek||q.end<=ui.seek)continue;
+    q.joinedWall=q.played=true;
+    if(q.video.paused)playRecording(q);
+  }
+  return p.joinedWall;
+}
+// A dense 1520p wall can outrun the decoders at 8× and 16×. An HTML
+// media clock can advance while its pictures are still seconds behind.
+// Ask for the same source instant on every tile, then paint together.
+// A stalled feed gets a notice; it never holds the healthy feeds forever.
+let scanBatch=null;
+function sampleGrid(){
+  if(!ui.playing||ui.seek===null||typeof players==='undefined'||players.length<2)return false;
+  if(ui.speed>4)return true;
+  return ui.speed>=2&&players.every(p=>p.dead||p.finished||p.error||
+    p.smoothWindow&&(!p.ready||p.video.playbackObject));
+}
+function clearBatch(p){
+  p.scanCanvas?.remove();
+  p.scanCanvas=null;
+  p.scannedAt=null;
+  if(p.scanHidden){p.video.style.visibility='';p.scanHidden=false;}
+}
+function scanSurface(p){
+  if(!p.scanCanvas){
+    const c=document.createElement('canvas');
+    c.className='reviewSample';
+    c.setAttribute('aria-hidden','true');
+    p.media.appendChild(c);
+    p.scanCanvas=c;
+  }
+  return p.scanCanvas;
+}
+function collectSample(p,at){
+  if(p.dead||p.error||p.finished||!p.ready||p.base>at)return null;
+  let v=p.video,base=p.base;
+  if(at>=p.end){
+    const segment=p.nextSegment;
+    if(!p.next||p.next.error||!segment||segment.start_ms>at||at>=segment.end_ms)return null;
+    v=p.next;
+    base=v.reviewBase??segment.start_ms;
+  }
+  const offset=(at-base)/1000;
+  if(offset<0||!v.readyState||v.seeking||offset>=v.duration*reviewScale(v))return null;
+  if(!v.paused)v.pause();
+  if(v.sampleAt!==at||Math.abs(reviewSeconds(v)-offset)>.032){
+    v.sampleAt=at;
+    v.sampleSince=performance.now();
+    v.sampleRetry=false;
+    v.staleFrameAt=null;
+    v.staleSeenAt=null;
+    if(Math.abs(reviewSeconds(v)-offset)>.001){
+      v.currentTime=offset/reviewScale(v);
+      return null;
+    }
+  }
+  if(v.readyState<2||!v.videoWidth||!v.videoHeight||Math.abs(reviewSeconds(v)-offset)>.032)return null;
+  // A completed seek does not mean WebKit has replaced the picture yet.
+  // Wait for the actual presentation time on a mounted, observed decoder.
+  // Offscreen successors may receive no video frame callbacks at all.
+  if(v===p.video&&v.requestVideoFrameCallback&&Number.isFinite(p.lastPicture)&&
+     Math.abs(p.lastPicture-offset)>Math.max(.102,1/(Number(p.c?.fps)||12)+.015)&&
+     !coversReviewTime(v.reviewCopies?.frames,p.lastPicture,offset)){
+    v.staleFrameAt=at;
+    v.staleSeenAt??=performance.now();
+    // A slow fragmented seek can finish immediately before the compositor
+    // callback. Give it one paint before asking for a second seek.
+    if(!v.sampleRetry&&performance.now()-v.sampleSince>75&&v.staleSeenAt!=null&&performance.now()-v.staleSeenAt>=28){
+      v.sampleRetry=true;
+      if(offset+.001<v.duration*reviewScale(v))v.currentTime=(offset+.001)/reviewScale(v);
+    }
+    return null;
+  }
+  v.staleFrameAt=null;
+  return v;
+}
+function drawSample(p,v,at){
+  const surface=scanSurface(p);
+  const w=Math.min(ui.speed>4||players.length>4?896:1344,v.videoWidth);
+  const h=Math.max(1,Math.round(w*v.videoHeight/v.videoWidth));
+  if(surface.width!==w||surface.height!==h){surface.width=w;surface.height=h;}
+  try{
+    const g=surface.getContext('2d',{alpha:false});
+    g.drawImage(v,0,0,w,h);
+  }catch{
+    clearBatch(p);
+    return false;
+  }
+  p.scannedAt=at;
+  p.committedAt=performance.now();
+  if(p.scanHidden){p.video.style.visibility='';p.scanHidden=false;}
+  p.lastFrame=performance.now();
+  p.played=true;
+  p.frozenAt=null;
+  p.showSync?.(false);
+  return true;
+}
+function advanceScan(current,stamp){
+  if(!scanBatch||scanBatch.rate!==ui.speed||ui.seek!==scanBatch.last||stamp-scanBatch.stamp>850){
+    const prior=scanBatch;
+    scanBatch={last:ui.seek,origin:ui.seek,rate:ui.speed,began:stamp,stamp};
+    // On entry to silent scan, keep a visible sheet even if it came
+    // from a sampled 2×–4× wall with sound. Finish a close, in-flight
+    // sample when due at the new rate. Drop a distant one on slowdown.
+    if(prior?.painted&&prior.rate!==ui.speed&&prior.rate>=2&&ui.speed>4&&
+       prior.last===ui.seek&&stamp-prior.stamp<250&&current.length>1&&
+       current.every(p=>p.scanCanvas&&!p.scanHidden&&p.scannedAt===ui.seek)){
+      scanBatch.painted=true;
+      if(!(prior.target>ui.seek&&prior.target-ui.seek<=240*ui.speed))return;
+      scanBatch.target=prior.target;
+      scanBatch.since=prior.since;
+      scanBatch.refreshed=prior.refreshed;
+    }
+  }
+  const scan=scanBatch;
+  scan.stamp=stamp;
+  if(scan.target==null){
+    scan.since=stamp;
+    scan.refreshed=false;
+    scan.target=scan.origin+Math.round((stamp-scan.began)*scan.rate);
+  }
+  const at=scan.target;
+  if(at>scan.origin+Math.round((stamp-scan.began)*scan.rate))return;
+  const images=current.map(p=>collectSample(p,at));
+  const count=images.filter(Boolean).length;
+  // At a new edit WebKit may hold the first image even after seeked.
+  // Retry the full wall at one new instant. Keep the old sheet on
+  // screen until every decoder returns, without extending the deadline.
+  if(count<images.length&&scan.painted&&!scan.refreshed&&stamp-scan.since>=60&&
+     stamp-scan.since<250&&current.some(p=>p.smoothWindow&&p.video.staleFrameAt===at)){
+    scan.target=scan.origin+Math.round((stamp-scan.began)*scan.rate);
+    scan.refreshed=true;
     return;
   }
+  const waiting=players.some(p=>!p.ready&&!p.error&&!p.dead&&!p.finished);
+  // Give a dense, high-speed wall one bounded extra decode window.
+  const patience=scan.rate>4&&current.length>4 ? 490:370;
+  if((count<images.length||waiting)&&stamp-scan.since<patience)return;
+  const stalled=!count && current.some(p=>p.base<=at&&at<p.end);
+  if(stalled&&stamp-scan.since<550)return;
+  // No callback or await between drawing the tiles. Never show an old
+  // image with a new time, even across an unavailable recording.
+  current.forEach((p,i)=>{
+    const v=images[i];
+    if(v&&drawSample(p,v,at))return;
+    clearBatch(p);
+    p.video.style.visibility='hidden';
+    p.scanHidden=true;
+    p.showSync?.(true);
+  });
+  // Let normal recovery retry a stalled decoder at the held time.
+  // When a real gap begins the lookup below can move to its next file.
+  if(stalled){
+    scan.began=stamp;
+    scan.origin=at;
+    return;
+  }
+  if(!scan.painted){
+    scan.origin=at;
+    scan.began=stamp;
+    scan.painted=true;
+  }
+  if(scan.rate<=4&&scan.lastPaint!=null){
+    const gap=stamp-scan.lastPaint;
+    if(gap>0&&gap<150)scan.period=(scan.period??gap)*.7+gap*.3;
+  }
+  scan.lastPaint=stamp;
+  scan.last=ui.seek=at;
+  scan.target=null;
+}
+function followBoundary(p,edge){
+  const at=ui.seek;
+  if(!ui.playing||players.length<2||p.joinTimer||edge<=at||
+      edge-at>=135*ui.speed||ui.speed>4)return;
+  p.joinTimer=setTimeout(()=>{
+    p.joinTimer=null;
+    if(p.dead||p.error||p.finished||!p.ready||ui.seek===null||!ui.playing||
+       document.hidden||dragging||!players.includes(p))return;
+    const cursor=reviewCursor(players,performance.now());
+    if(cursor<=at)return;
+    ui.seek=cursor;
+    syncPlayback(p);
+  },Math.max(6,Math.ceil((edge-at)/ui.speed)));
+}
+function syncPlayback(p) {
+  if(!ui.playing||ui.speed<2||!sampleGrid()){
+    if(p.scanCanvas||p.scanHidden)clearBatch(p);
+    if(typeof scanBatch!=='undefined')scanBatch=null;
+  }
+  if(!p.ready||p.error||p.dead||p.finished||ui.seek===null)return;
+  const v=p.video, goal=(ui.seek-p.base)/1000;
+  // Honor a hold even on a truncated tail or at a prepared boundary.
+  if(!ui.playing&&!v.paused)v.pause();
+  p.reviewSpeaker?.sync();
+  // A prepared item can arrive a fraction before its own start. At
+  // 16x a 90 ms ruler tick would let other cameras run 1.44 s ahead.
+  // Recheck their actual media time at this boundary. Never predict
+  // across a gap, wake up paused media or spin if all peers are stuck.
+  if(goal>=0||!ui.playing){clearTimeout(p.joinTimer);p.joinTimer=null;}
+  if(goal<0){
+    // A fast decoder may already have switched files when the user
+    // pauses the wall. Ask for the file containing that precise instant
+    // once. Never advance peers to the beginning of the prepared video.
+    // If the fresh lookup itself starts later, respect the genuine gap.
+    if(!ui.playing&&!p.clearGap&&p.target>ui.seek)return restartRecording(p,ui.seek);
+    followBoundary(p,p.base);
+    if(!v.paused)v.pause();
+    if(!p.clearGap&&!p.waitingForStart){
+      p.waitingForStart=true;
+      v.style.visibility='hidden';
+      p.showSync?.(true);
+    }
+    return;
+  }
+  if(p.waitingForStart){v.style.visibility='';p.waitingForStart=false;p.showSync?.(false);}
   p.clearGap?.();
-  if(ui.seek>=p.end||v.ended||goal>=v.duration*reviewScale(v)){
-    if(ui.playing){
+  // A fast decoder can reach the end of a file between two ruler ticks.
+  // Keep the outgoing frame in place for that fraction of a tick instead
+  // of swapping it for a hidden, future video. Honor actual gaps below.
+  if(ui.playing&&v.ended&&!sampleGrid()&&ui.seek<p.end&&p.end-ui.seek<135*ui.speed&&
+     Math.abs(p.base+reviewSeconds(v)*1000-p.end)<150&&players.length>1){
+    const stamp=performance.now();
+    if(players.some(q=>q!==p&&q.ready&&!q.dead&&!q.error&&!q.finished&&q.base<=ui.seek&&
+        !q.video.ended&&!q.video.paused&&stamp-q.lastFrame<850)){
+      ui.seek=reviewCursor(players,stamp);
+      if(ui.seek<p.end){followBoundary(p,p.end);return;}
+    }
+  }
+  if(ui.seek>=p.end||(ui.playing&&v.ended&&!sampleGrid())||goal>=v.duration*reviewScale(v)){
+    if(ui.playing||ui.seek>=p.end){
       const at=Math.max(ui.seek,p.end);
       const next=p.next && !p.next.error && p.nextSegment.end_ms>at ? p.next : null;
       if(next)p.next=null;
@@ -1180,7 +1795,8 @@ function syncPlayback(p) {
     }
     return;
   }
-  if(ui.playing&&!p.prepared&&p.end-ui.seek<Math.min(10000,6000*Math.max(1,ui.speed))){
+  const lead=ui.speed>4?Math.min(19000,1800*ui.speed):Math.min(10000,6000*Math.max(1,ui.speed));
+  if(ui.playing&&!p.prepared&&p.end-ui.seek<lead){
     p.prepared=true;
     recordingAt(p,p.end).then(async segment=>{
       if(!segment||p.dead||p.error)return;
@@ -1191,37 +1807,204 @@ function syncPlayback(p) {
       if(p.dead||p.error){releaseMedia(next);return;}
       p.nextSegment=segment;
       p.next=next;
-      // Resolve the keyframe and the three-second lead-in while this
-      // window is still playing. Never play the speculative video.
-      const offset=p.end-(p.flat?windowStart(segment,p.end):segment.start_ms);
-      if(offset>0){
-        const cue=()=>{
-          if(p.next===next&&!p.dead&&!p.error&&next.duration*1000*reviewScale(next)>offset)
-            next.currentTime=offset/1000/reviewScale(next);
-        };
-        if(next.readyState)cue();
-        else next.addEventListener('loadedmetadata',cue,{once:true});
-      }
+      cueNextRecording(p,next,segment);
+      if(ui.sound===p.c.id&&next.reviewCopies?.audio&&ui.speed<=4)cueSpeaker(next);
     }).catch(()=>{}); // A speculative miss is retried at the boundary.
   }
-  // Allow the usual startup jitter at ordinary speeds. At 4× a 220 ms
-  // lag used to cost nearly a second of footage before the next check.
-  const tolerance=ui.playing?Math.max(.45,.14*ui.speed):.15;
-  if(!v.seeking&&Math.abs(reviewSeconds(v)-goal)>tolerance)v.currentTime=Math.max(0,goal)/reviewScale(v);
-  setVideoRate(v,ui.speed);
-  if(ui.playing && v.paused)playRecording(p);
-  else if(!ui.playing && !v.paused)v.pause();
+  if(ui.playing&&ui.speed>=2&&sampleGrid()){
+    if(!v.paused)v.pause();
+    p.joinedWall=false;
+    p.cuedAt=null;
+    p.paintCount=0;
+    p.trimming=false;
+    setVideoRate(v,1);
+    p.stopPicture?.();
+    clearTimeout(p.pictureTimer);
+    if(!p.scanCanvas&&!p.scanHidden&&v.readyState>=2&&!v.seeking){
+      if(Math.abs(reviewSeconds(v)-goal)<=.055)drawSample(p,v,ui.seek);
+      else {
+        v.style.visibility='hidden';
+        p.scanHidden=true;
+        p.showSync?.(true);
+      }
+    }
+    return;
+  }
+  const trim=alignRecording(p,goal,performance.now());
+  p.trimming=trim!==1;
+  if(p.trimming){
+    const value=ui.speed*trim/reviewScale(v);
+    if(v.playbackRate!==value)v.playbackRate=value;
+  }else setVideoRate(v,ui.speed);
+  if(ui.playing&&v.paused&&!startReviewGroup(p)){
+    p.joinedWall=p.played=true;
+    playRecording(p);
+  }
 }
 function restartRecording(p,at,tries=0,next=null,resume=null){
   if(p.dead||!p.media.isConnected||ui.seek===null)return;
+  const frame=next&&p.scannedAt===ui.seek?p.scanCanvas:null;
   disposePlayer(p);
   players=players.filter(x=>x!==p);
   p.media.replaceChildren();
   mountVideo(p.media,p.c,p.quality,{tries},{next,at:next?p.end:at,flat:p.flat,segment:next?p.nextSegment:null,resume});
+  const tile=players.find(q=>q.media===p.media);
+  if(frame&&tile&&sampleGrid()){
+    tile.scanCanvas?.remove();
+    tile.scanCanvas=frame;
+    tile.scannedAt=ui.seek;
+    tile.committedAt=p.committedAt;
+    p.media.appendChild(frame);
+  }
+}
+// Segment numbers, window positions and native currentTime values are
+// independent. Map to the recorder's program date before comparing feeds.
+function liveDate(p,tick){
+  const v=p.video;
+  if(!v||v.paused||v.seeking||v.readyState<2)return null;
+  const edge=p.hls?.playingDate;
+  const stamp=edge?+edge:+(v.getStartDate?.())+v.currentTime*1000;
+  if(!Number.isFinite(stamp)||stamp<=0)return null;
+  // On a writer restart the local player can rewind to zero before
+  // HLS publishes the date for its new playlist. An old date attached to
+  // a new movie would push a fresh picture several seconds into the future.
+  const previous=p.programPoint;
+  if(previous&&tick>=previous.tick&&tick-previous.tick<2500&&
+      previous.seconds-v.currentTime>.8&&previous.date-stamp>1500&&
+      tick-(p.lastWallSeek??-Infinity)>500){
+    p.clockReset={previous,until:tick+1400};
+  }
+  p.programPoint={tick,seconds:v.currentTime,date:stamp};
+  if(p.clockReset){
+    const {previous:prior,until}=p.clockReset;
+    if(tick<until&&prior.date-stamp>1500)return null;
+    p.clockReset=null;
+  }
+  return stamp;
+}
+function returnToLiveRate(p){
+  if(!p.wallRate)return;
+  const v=p.video;
+  if(v?.playbackRate===p.wallRate)v.playbackRate=1;
+  p.wallRate=null;
+}
+function alignPlaylists(live,stamp){
+  const positions=[];
+  for(const p of live){
+    p.playlistLate=p.unverifiedTime=false;
+    if(p.delivery==='rtc')continue;
+    // Only one controller can own playbackRate. Hls.js otherwise resets
+    // it on every timeupdate, restarting the audio clock on WebKit.
+    if(p.hls?.config){
+      const maximum=live.length>1?1:1.06;
+      if(p.hls.config.maxLiveSyncPlaybackRate!==maximum){
+        p.hls.config.maxLiveSyncPlaybackRate=maximum;
+        if(maximum===1&&p.video.playbackRate!==1)p.video.playbackRate=1;
+      }
+    }
+    if(live.length>1&&p.ready&&stamp-p.frameAt<600&&p.frameAt>=(p.resumedAt||0)){
+      const date=liveDate(p,stamp);
+      if(date!==null&&Math.abs(now()-date)<30000){
+        positions.push({p,date});
+        continue;
+      }
+      if(!p.video.seeking&&p.video.readyState>=2)p.unverifiedTime=true;
+    }
+    returnToLiveRate(p);
+  }
+  if(positions.length<2){
+    if(positions.length)returnToLiveRate(positions[0].p);
+    return;
+  }
+  // Prefer the middle feed. In a pair aim halfway between the two,
+  // unless one has fallen too far behind to safely hold the other.
+  positions.sort((a,b)=>a.date-b.date);
+  const i=positions.length>>1, fast=positions[i].date;
+  const goal=positions.length%2 ? fast : fast-Math.min(190,(fast-positions[i-1].date)/2);
+  for(const {p,date} of positions){
+    const v=p.video,delta=goal-date,gap=Math.abs(delta);
+    p.playlistLate=gap>230;
+    if(gap<=(p.wallRate?32:72)){returnToLiveRate(p);continue;}
+    if(gap>125&&stamp-(p.lastWallSeek??-Infinity)>(gap>550?1350:2500)){
+      const current=v.currentTime,step=delta/1000;
+      let target;
+      for(let j=0;j<v.buffered.length;j++){
+        const lo=v.buffered.start(j),hi=v.buffered.end(j);
+        // Do not jump over a discontinuity just because the far end
+        // also has buffered media. Close a large gap in bounded steps.
+        if(!(lo<=current&&current<hi))continue;
+        const change=Math.min(step,hi-current-.28);
+        if(step>0&&change<Math.min(step,.26))continue;
+        if(step<0&&change<step)continue;
+        if(current+change>=lo)target=current+change;
+        break;
+      }
+      if(Number.isFinite(target)&&target>=0){
+        returnToLiveRate(p);
+        p.lastWallSeek=stamp;
+        v.currentTime=target;
+        continue;
+      }
+    }
+    // Stay inside the current buffered range. Avoid oscillating seeks
+    // around a segment boundary or stretching a healthy feed for a stall.
+    if(gap>1000||!v.buffered.length){returnToLiveRate(p);continue;}
+    const rate=delta>0?1.05:0.95;
+    if(v.playbackRate!==rate)v.playbackRate=rate;
+    p.wallRate=rate;
+  }
+}
+// Use only pictures actually presented for this warning. The primary
+// decoder's watchdog still runs while recovery images are arriving.
+function wallStillLimit(p){
+  const rate=Number(p.c?.fps);
+  if(rate>0&&rate<5)return Math.max(600,3000/rate);
+  if(p.liveIntervals?.filter(ms=>ms<=130).length>=4)
+    return Math.max(320,rate>0?Math.min(600,4000/rate):320);
+  return 600;
+}
+// Per visible wall, independent of camera order, ID or count. Never compare
+// RTP or media clocks across peers. Presentation delay is measured on this
+// screen. A frozen, delayed or segmented feed cannot hold back the group.
+function alignLiveWall(group,stamp){
+  const live=group.filter(p=>p.base===null&&!p.dead&&!p.error&&p.media?.isConnected);
+  const grouped=live.length>1;
+  alignPlaylists(live,stamp);
+  let low=Infinity, direct=false;
+  for(const p of live){
+    const wire=p.delivery==='rtc'&&p.ice?.source!=='recorder';
+    const fresh=p.ready&&stamp-p.frameAt<wallStillLimit(p)&&p.frameAt>=(p.resumedAt||0);
+    if(wire&&fresh){
+      direct=true;
+      if(Number.isFinite(p.wallDelay))low=Math.min(low,p.wallDelay);
+    }
+    const target=grouped&&wire?160:0;
+    if(p.liveTarget!==target){
+      p.liveTarget=target;
+      p.setPlayout?.(target);
+    }
+  }
+  for(const p of live){
+    const wire=p.delivery==='rtc'&&p.ice?.source!=='recorder';
+    const since=Math.max(p.frameAt??p.started,p.resumedAt||0);
+    const held=stamp-since;
+    const limit=wallStillLimit(p);
+    const stopped=stamp-Math.max(since,p.livePictureAt||0)>=limit;
+    const fallback=!wire&&(direct||p.playlistLate||p.unverifiedTime);
+    const late=wire&&(p.wallDelay>Math.min(420,low+130)||p.recentBufferMs>=500);
+    if(!p.ready||(!stopped&&(!grouped||(!fallback&&!late&&held<limit)))){
+      p.behindSince=null;
+      p.showSync?.(false);
+      continue;
+    }
+    p.behindSince??=stamp;
+    p.showSync?.(fallback||held>=limit||stamp-p.behindSince>=600,stopped);
+  }
 }
 function tick() {
   const stamp=performance.now();
   if(!document.hidden&&authenticated){
+    if(ui.seek===null&&players.length)alignLiveWall(players,stamp);
     for(const clock of $$('.recorderClock time')){
       const text=timeOf(now(),true);
       if(clock.textContent!==text)clock.textContent=text;
@@ -1247,11 +2030,8 @@ function tick() {
     // A stalled tile cannot keep the others at the same frame forever.
     const current=viable.filter(p=>p.base<=ui.seek);
     if(current.length){
-      for(const p of current){
-        const v=p.video;
-        if(v.seeking||v.paused||v.readyState<2||stamp-p.lastFrame>850)continue;
-        ui.seek=Math.max(ui.seek,Math.min(p.end,Math.round(p.base+reviewSeconds(v)*1000)));
-      }
+      if(sampleGrid())advanceScan(current,stamp);
+      else ui.seek=reviewCursor(current,stamp);
     }else if(viable.length){
       // Only step over a shared gap once every camera has resolved its lookup.
       if(players.every(p=>p.ready||p.finished||p.error&&!p.retry))
@@ -1276,10 +2056,12 @@ function saveFrame(id) {
   const a=document.createElement('a');
   const c=cam(id), p=players.find(p=>p.c.id===id);
   if(demo) a.href=snap(c);
-  else if(p?.video.videoWidth && !p.finished && !p.error && !p.clearGap) {
+  else if(p?.video.videoWidth && !p.finished && !p.error && !p.clearGap && !p.waitingForStart && !p.scanHidden) {
     const canvas=document.createElement('canvas');
-    canvas.width=p.video.videoWidth;canvas.height=p.video.videoHeight;
-    canvas.getContext('2d').drawImage(p.video,0,0);
+    const image=p.scanCanvas||p.video;
+    canvas.width=p.scanCanvas?.width||p.video.videoWidth;
+    canvas.height=p.scanCanvas?.height||p.video.videoHeight;
+    canvas.getContext('2d').drawImage(image,0,0);
     a.href=canvas.toDataURL('image/jpeg',.95);
   } else if(ui.seek===null&&c.live.snapshot)a.href=snap(c);
   else return toast(t('No image available','Imagen no disponible'));
@@ -1288,12 +2070,265 @@ function saveFrame(id) {
 }
 function setPlayerSound(p,on) {
   if(on)$('.audioResume',p.media.parentNode)?.remove();
-  p.video.muted=!on||!!p.warming;
+  const audible=on&&!p.warming&&!(ui.seek!==null&&ui.speed>4);
+  const mirror=audible&&ui.seek!==null&&p.smoothWindow&&p.video.playbackObject&&
+    (players.length>1||p.video.reviewCopies?.audio);
+  if(!mirror){
+    p.video.cuedSound?.stop();
+    p.next?.cuedSound?.stop();
+  }
+  if(!mirror||p.reviewSpeaker?.source!==p.video.playbackObject)p.reviewSpeaker?.stop();
+  if(audible&&!mirror&&p.trimming&&ui.seek!==null){
+    p.trimming=false;
+    setVideoRate(p.video,ui.speed);
+  }
+  p.video.muted=!audible||!!mirror;
+  if(mirror){
+    if(p.next?.reviewCopies?.audio)cueSpeaker(p.next);
+    p.reviewSpeaker??=reviewSpeaker(p);
+    p.reviewSpeaker.sync();
+  }
+  soundButton(p,on);
+}
+// Some WebKit decoders let an audible tile's audio device pace the
+// pictures. Use a single audio player on the same local movie bytes.
+// It follows the visible video clock; it can never drive the playhead.
+function cueSpeaker(video){
+  const source=video.playbackObject;
+  if(video.cuedSound&&video.cuedSound.source===source){
+    video.cuedSound.prepare?.(ui.speed);
+    return video.cuedSound;
+  }
+  video.cuedSound?.stop();
+  const track=reviewScale(video)===1&&video.reviewCopies?.audio;
+  const decoded=decodeReviewCue(video,track);
+  if(decoded)return video.cuedSound=decoded;
+  const audio=new Audio();
+  const scale=track?1:reviewScale(video);
+  audio.preload='auto';
+  audio.preservesPitch=true;
+  audio.defaultPlaybackRate=ui.speed/scale;
+  const url=track?URL.createObjectURL(track):source;
+  audio.src=url;
+  const cue=video.cuedSound={audio,source,scale,stop(){
+    if(video.cuedSound===cue)delete video.cuedSound;
+    audio.onerror=null;
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+    if(url!==source)URL.revokeObjectURL(url);
+  }};
+  return cue;
+}
+function soundFromFrames(p,cue){
+  const video=p.video,{source,ctx}=cue;
+  let closed=false, node=null, gain=null, began=0, offset=0, finish=0;
+  let lastFix=-Infinity, tail=null, awaiting=null;
+  const opened=performance.now();
+  const current=()=>!closed&&!p.dead&&!p.error&&p.reviewSpeaker===api&&
+    ui.seek!==null&&p.video===video&&video.playbackObject===source&&ui.sound===p.c.id;
+  const stopNode=()=>{
+    if(tail){
+      tail.onended=null;
+      try{tail.stop();}catch{}
+      tail.disconnect();
+      tail=null;
+    }
+    if(!node)return;
+    node.onended=null;
+    try{node.stop();}catch{}
+    node.disconnect();
+    gain?.disconnect();
+    node=gain=null;
+  };
+  // Account for sound still queued on the output device, without trusting
+  // an unbounded driver estimate or carrying an offset between devices.
+  const output=()=>Math.min(.12,Math.max(0,(ctx.baseLatency||0)+(ctx.outputLatency||0)));
+  const seconds=()=>node?Math.max(0,offset+ctx.currentTime-began-output())*cue.rate:null;
+  // The final audio quantum may finish just before the wall swaps
+  // players. Bridge at most one short tick, only from an already
+  // decoded, contiguous recording of the same camera. All changes of
+  // speaker, time, speed and document visibility cancel both nodes.
+  function bridge(){
+    const next=p.next, prepared=next?.cuedSound;
+    if(!node||tail||!prepared?.buffer||prepared.ctx!==ctx||prepared.rate!==cue.rate||
+       prepared.source!==next.playbackObject||next.reviewBase!==p.end||
+       next.error||!p.nextSegment||p.nextSegment.start_ms>p.end||
+       p.end-ui.seek>320*cue.rate||finish<ctx.currentTime||
+       Math.abs(finish-began+offset-(p.end-p.base)/1000/cue.rate)>.005)return;
+    const duration=Math.min(.100,prepared.buffer.duration,(p.nextSegment.end_ms-p.end)/1000/cue.rate);
+    if(duration<.008)return;
+    try{
+      tail=ctx.createBufferSource();
+      tail.buffer=prepared.buffer;
+      tail.connect(gain);
+      gain.gain.linearRampToValueAtTime(1,finish+.003);
+      gain.gain.setValueAtTime(1,finish+duration-.003);
+      gain.gain.linearRampToValueAtTime(0,finish+duration);
+      tail.onended=stopNode;
+      tail.start(finish,0,duration);
+    }catch{
+      if(tail){tail.onended=null;tail.disconnect();tail=null;}
+    }
+  }
+  function fallback(){
+    if(!current())return;
+    video.noMixer=true;
+    api.stop();
+    setPlayerSound(p,true);
+  }
+  function sync(){
+    if(closed)return;
+    if(cue.failed||ctx.state==='closed')return fallback();
+    const batch=sampleGrid();
+    if(!current()||!p.ready||!ui.playing||ui.speed>4||document.hidden||
+       (!batch&&(video.paused||video.ended))||p.scanHidden||p.clearGap||
+       p.waitingForStart||ui.seek<p.base||ui.seek>=p.end){
+      awaiting=null;
+      stopNode();
+      return;
+    }
+    if(cue.rate!==ui.speed){stopNode();cue.prepare(ui.speed);}
+    if(ctx.state!=='running'){
+      if(performance.now()-opened>850)fallback();
+      return;
+    }
+    const t=performance.now();
+    // play() and a completed seek can both precede the first visible
+    // picture. Do not start the speaker on that old, stationary clock.
+    // A canvas from the previous rate can still match the requested
+    // instant. Wait for this rate's first committed sheet before sound.
+    if(batch ? !scanBatch?.painted||scanBatch.rate!==ui.speed||scanBatch.last!==ui.seek||
+        !p.scanCanvas||p.scannedAt!==ui.seek||t-p.committedAt>145 : video.seeking){
+      awaiting=null;
+      stopNode();return;
+    }
+    if(!batch&&!p.preloaded&&video.requestVideoFrameCallback&&!node&&p.paintCount===0){
+      awaiting??=t;
+      if(t-awaiting<180&&p.lastFrame<=awaiting)return;
+    }
+    if(!cue.buffer)return;
+    let target=(ui.seek-p.base)/1000;
+    const age=(t-p.lastFrame)/1000;
+    if(!batch&&Number.isFinite(p.lastPicture)&&age>=0&&age<.135&&
+       Math.abs(target-p.lastPicture)<.150*cue.rate){
+      target=Math.max(0,p.lastPicture+age*cue.rate);
+    }
+    // Between sheets compare with the elapsed display clock. Repeated
+    // polling on one frame must never cause a spurious rewind. A large
+    // slip after a speed change must not wait for the minor trim window.
+    if(batch){
+      const age=Math.max(0,t-p.committedAt);
+      // At 2–4× center the sound on the interval covered by this frame.
+      const centre=cue.rate>=2 ? Math.min(48,(scanBatch.period??52)/2):0;
+      target=Math.max(0,target+(age-centre)*cue.rate/1000);
+    }
+    const slip=node?Math.abs(seconds()-target)/cue.rate:0;
+    if(node&&(slip<(batch ? .041 : .060)||slip<.140&&t-lastFix<450)){
+      bridge();
+      return;
+    }
+    const start=target/cue.rate+output();
+    const duration=Math.min((p.end-p.base)/1000/cue.rate,cue.buffer.duration)-start;
+    if(duration<.008){bridge();return;}
+    stopNode();
+    try{
+      lastFix=t;
+      node=ctx.createBufferSource();
+      node.buffer=cue.buffer;
+      gain=ctx.createGain();
+      node.connect(gain);
+      gain.connect(ctx.destination);
+      began=ctx.currentTime;
+      offset=start;
+      gain.gain.setValueAtTime(0,began);
+      gain.gain.linearRampToValueAtTime(1,began+.003);
+      gain.gain.setValueAtTime(1,began+duration-.003);
+      gain.gain.linearRampToValueAtTime(0,began+duration);
+      node.start(began,offset,duration);
+      finish=began+duration;
+      node.onended=()=>{if(!tail)stopNode();};
+      if(Math.abs(start+duration-(p.end-p.base)/1000/cue.rate)<.005)bridge();
+    }catch{fallback();}
+  }
+  const api={source,ctx,sync,seconds,get node(){return node;},get rate(){return cue.rate;},
+    stop(){
+      if(closed)return;
+      closed=true;
+      if(p.reviewSpeaker===api)p.reviewSpeaker=null;
+      document.removeEventListener('visibilitychange',sync);
+      stopNode();
+      cue.stop();
+    }};
+  document.addEventListener('visibilitychange',sync);
+  if(ctx.state!=='running')ctx.resume().catch(fallback);
+  return api;
+}
+function reviewSpeaker(p){
+  const video=p.video;
+  const cue=cueSpeaker(video);
+  delete video.cuedSound;
+  if(cue.ctx)return soundFromFrames(p,cue);
+  const {audio,source,scale}=cue;
+  let pending=false, closed=false, lastJump=-Infinity;
+  let everPlayed=false;
+  const current=()=>!closed&&!p.dead&&!p.error&&p.reviewSpeaker?.audio===audio&&
+    ui.seek!==null&&p.video===video&&video.playbackObject===source&&ui.sound===p.c.id;
+  function failed(){
+    if(!current())return;
+    api.stop();
+    audioBlocked(p);
+  }
+  const sync=()=>{
+    if(closed)return;
+    const batch=ui.speed>=2&&sampleGrid();
+    if(!current()||!p.ready||!ui.playing||ui.speed>4||(!batch&&(video.paused||video.ended))||
+        p.scanHidden||p.clearGap||p.waitingForStart||ui.seek<p.base||ui.seek>=p.end){
+      if(!audio.paused)audio.pause();
+      return;
+    }
+    const t=performance.now(),rate=ui.speed/scale;
+    if(audio.playbackRate!==rate)audio.playbackRate=rate;
+    const reference=(ui.seek-p.base)/1000/scale;
+    const delta=reference-audio.currentTime;
+    if(!audio.seeking&&(!everPlayed||audio.paused||Math.abs(delta)>.140*rate&&t-lastJump>750)){
+      lastJump=t;
+      everPlayed=true;
+      const advance=(audio.readyState>=2 ? .095 : .125)*rate;
+      audio.currentTime=Math.min(reference+advance,Math.max(reference,(p.end-p.base-25)/1000/scale));
+    }
+    if(audio.paused&&!pending&&!audio.ended){
+      pending=true;
+      audio.play().then(()=>{pending=false;if(!current()||(!sampleGrid()&&video.paused)||!ui.playing)audio.pause();},err=>{
+        pending=false;
+        if(err.name!=='AbortError')failed();
+      });
+    }
+  };
+  const api={audio,scale,source,sync,stop(){
+    if(closed)return;
+    closed=true;
+    if(p.reviewSpeaker===api)p.reviewSpeaker=null;
+    audio.onerror=null;
+    video.removeEventListener('pause',sync);
+    video.removeEventListener('playing',sync);
+    cue.stop();
+  }};
+  audio.onerror=failed;
+  video.addEventListener('pause',sync);
+  video.addEventListener('playing',sync);
+  return api;
+}
+function soundButton(p,on){
   const button=$('[data-do="sound:'+p.c.id+'"]',p.media.parentNode);
   if(!button)return;
-  button.innerHTML=icon(on?'volume-2':'volume-x');
+  const silent=ui.seek!==null&&ui.speed>4;
+  button.innerHTML=icon(on&&!silent?'volume-2':'volume-x');
   button.setAttribute('aria-pressed',String(on));
-  button.title=on?t('Mute audio','Silenciar audio'):t('Enable audio','Activar audio');
+  const action=on?t('Mute audio','Silenciar audio'):t('Enable audio','Activar audio');
+  button.title=silent ? speedChoice(ui.speed)+' · '+action :
+    p.audioProblem?t('Waiting for sound','Esperando sonido')+' · '+action:action;
+  button.setAttribute('aria-label',button.title);
 }
 function audioBlocked(p) {
   if(p.dead||p.error||ui.sound!==p.c.id)return;
@@ -1320,13 +2355,15 @@ function toggleAudio(id) {
     return toast(t('Open a camera with audio on the main stream.','Abre una cámara con audio en el flujo principal.'));
   for(const item of players)if(item!==p){
     $('.audioResume',item.media)?.remove();
-    if(!item.video.muted)setPlayerSound(item,false);
+    if(!item.video.muted||item.reviewSpeaker)setPlayerSound(item,false);
   }
   ui.sound=id;
   setPlayerSound(p,true);
+  if(ui.seek!==null&&ui.speed>4)
+    return toast(t('Audio resumes at 4× or slower.','El audio vuelve a 4× o menos.'));
   // Keep the browser's user activation on the existing media element. Safari
   // can pause when unmuted outside the originating tap or after a reload.
-  if(ui.seek===null||ui.playing)p.video.play().catch(err=>{
+  if(ui.seek===null||ui.playing&&!sampleGrid())p.video.play().catch(err=>{
     if(err.name!=='AbortError')audioBlocked(p);
   });
 }
@@ -1344,7 +2381,6 @@ const spanLabel=(span=ui.span)=>span<hour?span/60000+'m':span/hour+'h';
 function timelineControls() {
   const live=ui.seek===null;
   const selected=ui.seek??now();
-  const skip=(back)=>btn('skip:'+(back?'-10':'10'),back?t('Back 10s','Retroceder 10 s'):t('Forward 10s','Avanzar 10 s'),back?'rotate-ccw':'rotate-cw','icon skip','<b>10</b>',23);
   $('#timeline').innerHTML=`<div class="transport">
     <div class="row dates">
       <label class="dateBtn">${icon('calendar-days',16)}${dayLabel(selected)} ${icon('chevron-down',14)}
@@ -1354,7 +2390,7 @@ function timelineControls() {
       ${btn('hour:1',t('Next interval','Próximo intervalo'),'chevron-right')}
     </div>
     <div class="row playerTools">
-      ${skip(true)}${btn('play',ui.playing?t('Pause','Pausa'):live?t('Play last 2 minutes','Reproducir últimos 2 minutos'):t('Play','Reproducir'),ui.playing?'pause':'play','play','',16)}${skip(false)}
+      ${jumpButton(true)}${btn('play',ui.playing?t('Pause','Pausa'):live?t('Play last 2 minutes','Reproducir últimos 2 minutos'):t('Play','Reproducir'),ui.playing?'pause':'play','play','',16)}${jumpButton(false)}
       ${btn('speed',t('Playback speed','Velocidad de reproducción')+' · '+rateLabel(ui.speed),'','speed',rateLabel(ui.speed)+icon('chevron-down',13))}
     </div>
     <div class="row scale">
@@ -1375,7 +2411,7 @@ function timelineControls() {
     goTo(Math.min(now()-1000,when));
   };
   $$('.range [data-do^="scale:"]').forEach((el,i)=>el.disabled=ui.span===(i?spans[0]:day));
-  for(const control of $$('[data-do="hour:1"],[data-do="skip:10"]'))control.disabled=live;
+  for(const control of $$('[data-do="hour:1"],#timeline .skipAhead'))control.disabled=live;
   const ruler=$('.ruler');
   let markedTime=null, initialX;
   const pick=e=>{
@@ -1401,8 +2437,8 @@ function timelineControls() {
     if(['ArrowLeft','ArrowRight'].includes(e.key)) {
       e.preventDefault();
       if(ui.seek===null){
-        if(e.key==='ArrowLeft')fromLive(10);
-      }else goTo(ui.seek+(e.key==='ArrowLeft'?-10000:10000));
+        if(e.key==='ArrowLeft')fromLive(reviewJump(true));
+      }else goTo(ui.seek+1000*(e.key==='ArrowLeft'?-reviewJump(true):reviewJump(false)));
       $('.ruler').focus();
     }
   };

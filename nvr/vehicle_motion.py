@@ -257,5 +257,12 @@ def moving_vehicles(samples, parking=None):
         nearest = min(abs(i-j) for i, _ in reliable for j in evidence)
         for i, d in reliable:
             if any(abs(i-j) == nearest for j in evidence):
+                if d.get('_paint') == 'red':
+                    # A red claim needs a second, nearby view of this same
+                    # vehicle. A visible non-red panel vetoes a transient flash.
+                    adjacent = [other.get('_paint') for j, other in reliable
+                                if 0 < abs(j-i) <= 2 and j in evidence]
+                    if 'red' not in adjacent or 'lit' in adjacent:
+                        d = dict(d, _paint='lit')
                 result[indexes[i]].append(d)
     return result

@@ -17,6 +17,39 @@ function setup() {
   return {context,player,sample,probes};
 }
 
+test('avoid splitting an aligned wall after a brief common buffer increase',()=>{
+  const {player,context:c,probes}=setup();
+  const tile=ms=>({delivery:'rtc',ice:{source:'tap'},ready:true,media:{isConnected:true},
+    base:null,slowWindows:3,recovery:{},recentBufferMs:ms,bufferWindow:{stamp:8100},frameAt:8180});
+  Object.assign(player,tile(579));
+  const peers=[player,tile(605),tile(594),tile(501)];
+  c.tryFresherRTC(player,8200,()=>{},peers);
+  assert.equal(probes.length,0);
+  assert.equal(player.recovery.bufferRetryAt,undefined);
+  for(const [i,ms] of [533,559,580,506].entries())Object.assign(peers[i],tile(ms));
+  c.tryFresherRTC(player,8400,()=>{},peers);
+  assert.equal(probes.length,0);
+  // A faster peer, a long queue or a persistent common delay still gets a probe.
+  for(const q of peers){q.frameAt=15100;q.bufferWindow.stamp=15000;}
+  c.tryFresherRTC(player,15150,()=>{},peers);
+  assert.deepEqual(probes,[[player,true]]);
+});
+test('one laggard, a stalled feed or a hidden peer never delays repair',()=>{
+  for(const change of [
+    p=>p.recentBufferMs=120, p=>p.recentBufferMs=680, p=>p.slowWindows=0,
+    p=>p.frameAt=7800, p=>p.resumedAt=8190, p=>p.media.isConnected=false,
+    p=>p.bufferWindow.stamp=1000, p=>p.dead=true, p=>p.base=400, p=>p.audioProblem=true,
+    p=>p.wallDelay=135, p=>p.wallDelay=681, p=>p.ice.source='recorder',p=>p.recentBufferMs=NaN]){
+    const {player,context:c,probes}=setup();
+    Object.assign(player,{delivery:'rtc',base:null,media:{isConnected:true},wallDelay:552,
+       slowWindows:3,recentBufferMs:548,bufferWindow:{stamp:8100},frameAt:8180});
+    const peer={...player,ice:{source:'tap'},media:{isConnected:true},bufferWindow:{stamp:8100}};
+    change(peer);
+    c.tryFresherRTC(player,8200,()=>{},[player,peer]);
+    assert.deepEqual(probes,[[player,true]],String(change));
+  }
+});
+
 test('only recently emitted frames drive the delay estimate',()=>{
   const {sample,player}=setup();
   sample(2000,100,400);

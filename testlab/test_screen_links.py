@@ -79,6 +79,46 @@ class ScreenLinks(unittest.TestCase):
         self.assertEqual('; Secure' in value, kwargs.get('tls', False))
         return value.split(';')[0]
 
+    def test_owner_limits_lifetime_from_approval_not_from_poll(self):
+        item = self.begin()
+        data = dict(action='check', pin=item['pin'])
+        claim = self.call(data, self.owner)[1]['claim']
+        data.update(action='approve', claim=claim, seconds=12 * 3600)
+        approved = C.now_ms()
+        with patch.object(C, 'now_ms', return_value=approved):
+            self.assertEqual(self.call(data, self.owner)[0], 200)
+        poll = dict(action='poll', device=item['device'])
+        self.assertEqual(self.call(dict(poll, seconds=86400))[0], 400)
+        with patch.object(C, 'now_ms', return_value=approved+6200):
+            status, _, headers = self.call(poll)
+        self.assertEqual(status, 200)
+        self.assertIn('Max-Age=43193', headers['Set-Cookie'])
+        cookie = headers['Set-Cookie'].split(';')[0]
+        screen, = self.call({'action':'list'}, self.owner)[1]['screens']
+        deadline = approved + 43200000
+        self.assertEqual(screen['expires_ms'], deadline)
+        self.assertEqual(self.call({}, cookie, '/api/state', 'GET')[0], 200)
+        with patch.object(time, 'time', return_value=(deadline+500)/1000):
+            self.assertEqual(self.call({}, cookie, '/api/state', 'GET')[0], 401)
+            self.assertEqual(self.call({'action':'list'}, self.owner)[1]['screens'], [])
+            self.assertEqual(self.call({}, self.owner, '/api/me', 'GET')[0], 200)
+
+    def test_duration_is_explicitly_approved_and_bounded(self):
+        item = self.begin()
+        data = dict(action='check', pin=item['pin'])
+        claim = self.call(data, self.owner)[1]['claim']
+        data.update(action='approve', claim=claim)
+        for value in (None, True, 0, -1, 12.0, '43200', 2592001, [], {}):
+            self.assertEqual(self.call(dict(data, seconds=value), self.owner)[0], 400)
+        self.assertEqual(self.call(dict(data, action='deny', seconds=900), self.owner)[0], 400)
+        self.assertEqual(self.call(dict(data, seconds=900), self.owner)[0], 200)
+        self.assertEqual(self.call(dict(data, seconds=3600), self.owner)[0], 410)
+
+    def test_legacy_device_approval_keeps_current_lifetime(self):
+        self.link()
+        row, = self.call({'action':'list'}, self.owner)[1]['screens']
+        self.assertEqual(row['expires_ms'] - row['created_ms'], api.SESSION_TTL * 1000)
+
     def test_browser_shortcut_only_to_the_selected_local_recorder(self):
         import ipaddress
         target = ipaddress.ip_address('10.12.1.50')

@@ -97,7 +97,7 @@ main{padding:0 var(--pad) max(18px,env(safe-area-inset-bottom));max-width:2300px
 .feedTools{gap:2px}
 .feedTools svg{filter:drop-shadow(0 1px 2px #0007)}
 .feedTools .icon{width:33px;height:33px}
-.focus .feed:not(:first-child) .feedTools,.grid:has(.feed:nth-child(5)) .feedTools button:first-child{display:none}
+.focus .feed:not(:first-child) .feedTools,.grid:has(.feed:nth-child(5)) .feedTools button[data-do^="enlarge:"]{display:none}
 .focus .feed:not(:first-child) .feedName{font-size:13px}
 .videoMessage,.empty,.welcome{display:flex;align-items:center;justify-content:center;flex-direction:column;color:var(--low);gap:13px;text-align:center;font-size:13px}
 .still{position:absolute;top:13px;font-size:11px;padding:4px 6px}

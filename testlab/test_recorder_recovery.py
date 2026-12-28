@@ -78,6 +78,39 @@ class ClosedFileTiming(unittest.TestCase):
         self.report(190800, 190800)
         self.assertEqual(self.starts[-1], 130800)
 
+    def test_late_flush_after_drift_keeps_the_observed_outage(self):
+        self.report(60000, 60000)
+        w = self.writer
+        # The media clock fell behind by four seconds. Seven seconds later
+        # the muxer closed the last file. A restart follows in one second.
+        last = self.epoch + 124000
+        w.stalled_tail = (w.pending, w.epoch, last)
+        self.report(131000, 131000)
+        self.assertEqual(self.starts, [0, 71000])  # existing drift safeguard
+        self.assertEqual(w.stalled_end_ms, last)
+        w.open_gap(w.stalled_end_ms or self.epoch + 131000)
+        w.close_gap(self.epoch + 132000)
+        self.assertEqual(w.gap_end - w.gap_start, 8000)
+        self.report(191000, 191000)
+        self.assertIsNone(w.stalled_end_ms)
+
+    def test_early_progress_does_not_move_a_drifting_file(self):
+        w = self.writer
+        last = self.epoch + 56000
+        w.stalled_tail = (w.pending, w.epoch, last)
+        self.report(63000, 63000)
+        self.assertEqual(self.starts, [0])
+        self.assertEqual(w.stalled_end_ms, last)
+
+    def test_an_unrelated_tail_cannot_create_a_silent_period(self):
+        w = self.writer
+        w.stalled_tail = (w.pending.with_name('other.part'), w.epoch, self.epoch + 64000)
+        self.report(71000, 71000)
+        self.assertIsNone(w.stalled_end_ms)
+        w.stalled_tail = (w.pending, w.epoch, self.epoch + 98000)
+        self.report(134000, 134000)
+        self.assertIsNone(w.stalled_end_ms)
+
     def test_fast_silence_preserves_final_file_before_audio_drains(self):
         self.report(60000, 60000)
         w = self.writer

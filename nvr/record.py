@@ -4,6 +4,7 @@ The primary writer never waits for a browser, a second camera connection or
 the indexer. FFmpeg closes an individual staging file before reporting it over
 CSV. Only complete MP4 fragments are published under a permanent name.
 """
+from collections import deque
 import fcntl
 import math
 import os
@@ -19,7 +20,7 @@ import subprocess
 import threading
 import time
 
-from . import common as C, native, record_health as health, writer_assets
+from . import common as C, frame_time, native, record_health as health, writer_assets
 from .live_tap import LiveTap, tap_output
 
 LEGACY = re.compile(r'(\d{4})-(\d{2})-(\d{2})/(\d{2})/(\d{2})(\d{2})\.mp4$')
@@ -46,6 +47,7 @@ _RTP_SAMPLE = re.compile(_RX_PREFIX + r'RX ([VA])' + r' ([0-9]{1,20})' * len(_RT
 _RTP_GAP = re.compile(_RX_PREFIX + r'gap ([VA]) ([1-9][0-9]{0,4})')
 _TRUNCATED_TAIL = re.compile(_RX_PREFIX + 'incomplete final H264 fragment')
 _VIDEO_BOUNDARY = re.compile(_RX_PREFIX + r'(resync|clock change) V')
+_PICTURE_TIME = re.compile(_RX_PREFIX + r'picture ([0-9]{13}) ([0-9a-f]{64})')
 
 
 def input_failure(line):
@@ -153,18 +155,27 @@ def _retire_arrivals(key):
             break
         del _recent_arrivals[first]
     # Only picture fingerprints and arrival times, never encoded frames.
-    _recent_arrivals[key] = now + 120, tuple(stamps)[-128:]
+    limit = 512 if len(key) == 3 else 128
+    _recent_arrivals[key] = now + 120, tuple(stamps)[-limit:], getattr(stamps, 'clock', None)
+
+
+def _arrival_snapshot(key):
+    with _writers_lock:
+        if key in _arrivals:
+            stamps = _arrivals[key]
+            # Take this reference first. A simultaneous loss can retire it
+            # but can never commit an old anchor into the new clock.
+            clock = getattr(stamps, 'clock', None)
+            return list(stamps), clock
+        saved = _recent_arrivals.get(key)
+        if saved and saved[0] > time.monotonic():
+            return list(saved[1]), saved[2]
+        _recent_arrivals.pop(key, None)
+        return [], None
 
 
 def _arrival_samples(key):
-    with _writers_lock:
-        if key in _arrivals:
-            return list(_arrivals[key])
-        saved = _recent_arrivals.get(key)
-        if saved and saved[0] > time.monotonic():
-            return list(saved[1])
-        _recent_arrivals.pop(key, None)
-        return []
+    return _arrival_snapshot(key)[0]
 
 
 def end_process(proc, *, stalled_input=False, group_stop=False):
@@ -320,6 +331,7 @@ class Recorder(threading.Thread):
         self.service_stop = service_stop or threading.Event()
         self.proc = None
         self.tap = None
+        self.input_times = None
         self.gap_id = None
         self.gap_start = self.gap_end = None
         self.state = ''
@@ -359,6 +371,9 @@ class Recorder(threading.Thread):
         if (counters['packets'] <= prev.get('packets', 0)
                 or any(v >= 2 ** 64 or v < prev.get(k, 0) for k, v in counters.items())):
             return
+        if (kind == 'rtp_video' and isinstance(self.input_times, frame_time.InputTimes)
+                and any(counters[k] > prev.get(k, 0) for k in ('missing', 'incomplete_idr'))):
+            self.input_times.discontinuity()
         self.stats[kind] = counters
         now = time.monotonic()
         if kind == 'rtp_audio':
@@ -436,6 +451,7 @@ class Recorder(threading.Thread):
             # clock boundary instead. Never rewrite packet timestamps.
             clock = self.clock_segments and url.startswith(('rtsp://', 'rtsps://'))
             cmd += tracks + [
+                *(['-metadata', 'comment=VeoVeo-arr-v1'] if self.stats['arrival_clock'] else []),
                 '-max_interleave_delta', INTERLEAVE_US,
                 '-f', 'segment', '-segment_time', str(C.SEGMENT_SECONDS), '-reset_timestamps', '1',
                 *(['-segment_atclocktime', '1'] if clock else []),
@@ -552,8 +568,13 @@ class Recorder(threading.Thread):
                 with _writers_lock:
                     if self.prefix:
                         _writers.add(self.prefix)
+                        identity = self.prefix.split('-')[1]
                         if tap:
-                            _arrivals[self.cam_id,self.prefix.split('-')[1]] = tap.arrivals
+                            _arrivals[self.cam_id,identity] = tap.arrivals
+                        if self.stats.get('drain_writer'):
+                            self.input_times = (deque(maxlen=512) if self.arrival_clock
+                                                else frame_time.InputTimes())
+                            _arrivals[self.cam_id,identity,'input'] = self.input_times
                 self.stats.update(started_ms=C.now_ms(), pending_bytes=0, fps=0, bitrate_bps=0)
                 self.publish('blocked' if blocked else 'starting',
                              'Recording folder unavailable' if blocked else '')
@@ -562,6 +583,8 @@ class Recorder(threading.Thread):
                 env = dict(os.environ, VEOVEO_RTSP_DRAIN='1') if self.stats.get('rtp_monitor') else None
                 if env and self.stats.get('drain_writer'):
                     env['VEOVEO_RTSP_BURST'] = '1'
+                    if self.input_times is not None:
+                        env['VEOVEO_PICTURE_CLOCK'] = '1'
                     if not native.BUNDLED:
                         env['VEOVEO_USE_WRITER'] = '1'
                 self.proc = C.spawn(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
@@ -604,7 +627,10 @@ class Recorder(threading.Thread):
                 with _writers_lock:
                     _writers.discard(self.prefix)
                     if self.prefix:
-                        _retire_arrivals((self.cam_id, self.prefix.split('-')[1]))
+                        identity = self.prefix.split('-')[1]
+                        _retire_arrivals((self.cam_id, identity))
+                        _retire_arrivals((self.cam_id, identity, 'input'))
+                    self.input_times = None
                 try:
                     clear_playlist(self.cam_id, 'picture', create=False)
                 except OSError:
@@ -686,18 +712,20 @@ class Recorder(threading.Thread):
             self.stop_flag.wait(0 if clean_end or input_lost else backoff)
             backoff = min(backoff * 2, 30)
 
+    def _tail_progress_ms(self, reported_ms):
+        """A recent, pre-shutdown picture for this part of this session only."""
+        if self.stalled_tail:
+            path, epoch, last_frame = self.stalled_tail
+            if (path == self.pending and self.epoch == epoch and epoch > 0
+                    and last_frame >= self.stats['started_ms'] > 0
+                    and FAST_SILENCE_MS <= reported_ms - last_frame <= health.FRAME_MS + 5000):
+                return last_frame
+        return None
+
     def _tail_clock_matches(self, expected_ms, reported_ms):
-        """Bound the delayed final flush using progress seen before SIGTERM."""
-        if not self.stalled_tail:
-            return False
-        path, epoch, last_frame = self.stalled_tail
-        return (path == self.pending and self.epoch == epoch and epoch > 0
-                and last_frame >= self.stats['started_ms'] > 0
-                # The fastest watchdog can close this very part before five
-                # seconds of silence. A final report can still arrive over
-                # five seconds after the last encoded video timestamp.
-                and FAST_SILENCE_MS <= reported_ms - last_frame <= health.FRAME_MS + 5000
-                and abs(expected_ms - last_frame) <= 2500)
+        """Only corroborated progress may override the file clock safeguard."""
+        progress = self._tail_progress_ms(reported_ms)
+        return progress is not None and abs(expected_ms - progress) <= 2500
 
     def complete(self, line):
         name, begin, end = line.split(',')
@@ -707,21 +735,22 @@ class Recorder(threading.Thread):
         end_ms = round(float(end) * 1000)
         expected_ms = self.epoch + end_ms
         reported_ms = C.now_ms()
+        # Capture the evidence before a drifting media clock can be rebased.
+        # A late disk flush proves a write, not a new picture.
+        progress_ms = self._tail_progress_ms(reported_ms)
+        matched = self._tail_clock_matches(expected_ms, reported_ms)
         delay = reported_ms - expected_ms
         if abs(delay) > 5000:
             # A delayed CSV read can contain multiple on-time closes. Keep
             # the existing clock only when this file confirms it. A real
             # input delay, unreadable timestamp or forward jump still rebases.
-            if not (delay > 0 and self.epoch and (self._tail_clock_matches(expected_ms, reported_ms)
-                                                 or _closed_on_time(self.pending, expected_ms))):
+            if not (delay > 0 and self.epoch and (matched or _closed_on_time(self.pending, expected_ms))):
                 self.epoch = reported_ms - end_ms
         start_ms = max(self.epoch + round(float(begin) * 1000), self.last_start + 1)
         path = finish_segment(self.cam_id, self.pending, start_ms)
-        # Closing the muxer may flush an old picture many seconds after
-        # capture. Use its proven media end for the interruption while
-        # preserving the actual write time in the storage heartbeat.
-        self.stalled_end_ms = (expected_ms if self._tail_clock_matches(expected_ms, reported_ms)
-                               and expected_ms <= reported_ms else None)
+        # Prefer an aligned media boundary. When the timestamps disagree,
+        # report the observed silence independently of the segment label.
+        self.stalled_end_ms = expected_ms if matched and delay >= 0 else progress_ms
         self.last_start = start_ms
         self.note_write(path.stat().st_size, path)
         self.pending = self.pending.parent / (
@@ -804,8 +833,18 @@ class Recorder(threading.Thread):
             # does not establish a damaged video frame or a broken writer.
             # Never persist FFmpeg text, which can contain access details.
             if self.stats.get('rtp_monitor'):
+                picture = _PICTURE_TIME.fullmatch(line)
+                if picture:
+                    # A short-lived match key, never a persisted diagnostic.
+                    # Do not pass unchecked input to a decoder or to logs.
+                    wall = int(picture[1])
+                    if self.input_times is not None and -100 <= C.now_ms() - wall <= 5000:
+                        self.input_times.append((bytes.fromhex(picture[2]), wall))
+                    return
                 boundary = _VIDEO_BOUNDARY.fullmatch(line)
                 if boundary:
+                    if isinstance(self.input_times, frame_time.InputTimes):
+                        self.input_times.discontinuity()
                     # Record the action. Neither a new sequence nor a clock
                     # discontinuity tells us how many packets went missing.
                     counter = 'video_resyncs' if boundary[1] == 'resync' else 'video_clock_changes'
@@ -831,8 +870,11 @@ class Recorder(threading.Thread):
                     # The stock helper cannot distinguish the tracks. Be
                     # conservative there, but keep a known good group for
                     # new viewers when only an audio packet was missing.
-                    if self.tap and (not gap or gap[1] == 'V'):
-                        self.tap.discontinuity()
+                    if not gap or gap[1] == 'V':
+                        if isinstance(self.input_times, frame_time.InputTimes):
+                            self.input_times.discontinuity()
+                        if self.tap:
+                            self.tap.discontinuity()
                     return
                 if 'Thread message queue blocking' in line:
                     self.last_input_block = time.monotonic()
@@ -1306,15 +1348,29 @@ class Indexer(threading.Thread):
                 return
             dur, raw = _movie_timing(path)
             original = start
+            anchor = input_clock = input_phase = None
             if raw is not None:
                 start = _clock_start(original, raw, dur, st.st_mtime_ns) or original
             else:
-                from . import frame_time
                 match = CLOSED.fullmatch(path.name)
-                stamps = _arrival_samples((cam['id'], match[2])) if match else None
-                # Match only the same camera and writer. Never hold a writer
-                # lock across file I/O or delay indexing for a missing sample.
-                anchor = frame_time.matched_start(path,st,stamps,original,dur) if stamps else None
+                # Prefer the earliest observable recorder instant, before a
+                # slow disk, audio or live FIFO can delay one camera alone.
+                # Never mix clocks within a file or across writer sessions.
+                if match:
+                    key = (cam['id'], match[2])
+                    for source in (key + ('input',), key):
+                        samples, clock = _arrival_snapshot(source)
+                        phase = None
+                        if clock and source != key:
+                            input_clock = clock
+                            phase = input_phase = clock.follow(int(match[3]), original, dur)
+                        if samples:
+                            anchor = frame_time.matched_start(path, st, samples, original, dur,
+                                                              ingress=source != key, phase=phase)
+                            if anchor is not None:
+                                if phase:
+                                    anchor = phase.place(original, anchor)
+                                break
                 start = anchor or _drift_start(cam['id'], path, original, dur, st.st_mtime_ns) or original
             with db:
                 db.execute('BEGIN IMMEDIATE')
@@ -1324,7 +1380,10 @@ class Indexer(threading.Thread):
                 # A retried notification for the same path is idempotent. A
                 # second recording that resolves to the very same millisecond
                 # after an interrupted restart must retain its own index slot.
-                corrected = raw is not None or start != original
+                # A verified zero offset is still an observation. Otherwise
+                # idle recovery could later replace the input clock with
+                # the file close time after the in-memory samples expired.
+                observed = raw is not None or anchor is not None
                 while db.execute('SELECT 1 FROM segments WHERE cam=? AND start_ms=?',
                                  (cam['id'], start)).fetchone():
                     start += 1
@@ -1332,8 +1391,10 @@ class Indexer(threading.Thread):
                                  (cam['id'], os.fspath(path), start, dur, st.st_size))
                 if row.rowcount:
                     storage.remember_file(path)
-                    if corrected:
+                    if observed or start != original:
                         db.execute('INSERT INTO recording_clock VALUES(?,?,?)', (row.lastrowid, original, raw or dur))
+            if row.rowcount and input_phase is not None and start == (anchor or original):
+                input_clock.committed(input_phase, original, start)
         except FileNotFoundError:
             pass
         except (OSError, RuntimeError, subprocess.TimeoutExpired, KeyError, ValueError) as exc:

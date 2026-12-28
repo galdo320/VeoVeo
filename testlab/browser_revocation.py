@@ -1,4 +1,7 @@
-"""Revoke one of two lab viewers sharing a publisher, without client cooperation."""
+"""Revoke one of two lab viewers sharing a publisher, without client cooperation.
+
+Set VEO_TEST_EXPIRY=1 to test an actual 15-minute expiry without revoking.
+"""
 from contextlib import ExitStack
 import os
 import time
@@ -16,11 +19,55 @@ def request(context, base, path, expected=200, **body):
     return response.json()
 
 
-def link(browser, base, owner):
+def approve(owner, base, pin, seconds):
+    # Follow the same QR link and approval form as a phone. The URL
+    # contains only a disposable number, never the private polling token.
+    page = owner.new_page()
+    page.set_default_timeout(10000)
+    media = []
+    page.on('request', lambda r: media.append(r.method) if '/api/cameras/' in r.url else None)
+    try:
+        page.goto(base + '#link-' + pin)
+        lifetime = page.locator('#screenLifetime')
+        lifetime.wait_for()
+        assert page.url == base and lifetime.input_value() == '2592000'
+        assert page.locator('#denyDevice:focus').count() == 1
+        assert page.locator('.pairDigits').inner_text().replace(' ', '') == pin
+        assert page.locator('.linkConfirm').evaluate('e=>e.scrollWidth<=e.clientWidth+1')
+        assert page.locator('label[for=screenLifetime]').inner_text() in (
+            'Permitir acceso por', 'Allow access for')
+        # A status poll, tab resume or page redraw must not start the wall
+        # while a code opened directly from the camera app is being reviewed.
+        page.evaluate('''async () => {
+            await refresh();
+            await refresh(true);
+            render();
+        }''')
+        assert not media and page.locator('#grid').count() == 0, media
+        assert lifetime.input_value() == '2592000'
+        lifetime.select_option(value=str(seconds))
+        page.locator('#approveDevice').click()
+        page.wait_for_selector('#deviceForm [role=status]')
+        page.evaluate('() => refresh()')
+        assert not media and page.locator('#grid').count() == 0, media
+        # Closing the dialog must still return to the usual live view.
+        page.route('**/api/cameras/**', lambda route: route.abort())
+        page.keyboard.press('Escape')
+        page.wait_for_selector('#grid')
+        if not media:
+            page.wait_for_event('request', predicate=lambda r: '/api/cameras/' in r.url)
+    finally:
+        page.close()
+
+
+def link(browser, base, owner, duration=None):
     context = browser.new_context()
     grant = request(context, base, 'link', action='start', kind='browser')
-    check = request(owner, base, 'link', action='check', pin=grant['pin'])
-    request(owner, base, 'link', action='approve', pin=grant['pin'], claim=check['claim'])
+    if duration:
+        approve(owner, base, grant['pin'], duration)
+    else:
+        check = request(owner, base, 'link', action='check', pin=grant['pin'])
+        request(owner, base, 'link', action='approve', pin=grant['pin'], claim=check['claim'])
     result = request(context, base, 'link', action='poll', device=grant['device'])
     assert result['linked']
     # Use a minimal receiver. The app's auto-logout must not hide a relay
@@ -70,10 +117,17 @@ COUNTS = """async () => {
 
 
 def check(browser, base, password):
-    owner = browser.new_context()
+    expiry = os.getenv('VEO_TEST_EXPIRY') == '1'
+    duration = 900 if expiry else 43200
+    owner = browser.new_context(locale='es-PR' if browser.browser_type.name == 'webkit' else 'en-US',
+                                viewport={'width':320, 'height':640}, reduced_motion='reduce')
     request(owner, base, 'login', user='admin', password=password)
-    remove = link(browser, base, owner)
+    started = time.time()
+    remove = link(browser, base, owner, duration)
     first, = request(owner, base, 'link', action='list')['screens']
+    deadline = first['expires_ms'] / 1000
+    assert started - .001 <= deadline - duration <= time.time()
+    print('PASS  Owner selected duration in the browser', duration, flush=True)
     keep = link(browser, base, owner)
     sessions = [page.evaluate(START) for page in (remove, keep)]
     for page in (remove, keep):
@@ -84,10 +138,27 @@ def check(browser, base, password):
     path = 'cameras/gate/webrtc'
     for page, viewer in zip((remove, keep), sessions):
         request(page.context, base, path, action='renew', viewer=viewer)
+    if expiry:
+        # Keep both viewers active until just before the approved time.
+        # Renew past the deadline so a normal media lease cannot hide a bug.
+        last = [page.evaluate(COUNTS) for page in (remove, keep)]
+        while deadline - time.time() > 6:
+            time.sleep(max(0, min(10, deadline - time.time() - 5)))
+            for index, page in enumerate((remove, keep)):
+                request(page.context, base, path, action='renew', viewer=sessions[index])
+                fresh = page.evaluate(COUNTS)
+                assert all(x > y for x,y in zip(fresh, last[index]))
+                last[index] = fresh
+        with realtime._lock:
+            assert shared.viewers[sessions[0]][1] > time.monotonic()+10
+        time.sleep(max(0,deadline - time.time() - .15))
     before = [page.evaluate(COUNTS) for page in (remove, keep)]
     assert min(before[0] + before[1]) > 0, before
+    if expiry:
+        time.sleep(max(0,deadline - time.time() + .02))
     start = time.monotonic()
-    request(owner, base, 'link', action='revoke', id=first['id'])
+    if not expiry:
+        request(owner, base, 'link', action='revoke', id=first['id'])
     request(remove.context, base, path, expected=401, action='renew', viewer=sessions[0])
     assert remove.request.get(base + 'api/me').status == 401
     request(keep.context, base, path, action='renew', viewer=sessions[1])
@@ -104,7 +175,7 @@ def check(browser, base, password):
         time.sleep(.075)
     after = keep.evaluate(COUNTS)
     delta = [x - y for x, y in zip(after, before[1])]
-    print('Last observed increase after revoke (ms), other viewer increments',
+    print('Expiry' if expiry else 'Revocation', 'last change (ms), other viewer increments',
           changed, delta, '(video packets, audio packets, decoded, displayed)', flush=True)
     assert max(changed) < 2000 and min(delta) >= 20
     with realtime._lock:
@@ -125,7 +196,7 @@ def main():
         stack.callback(browser.close)
         check(browser, base, password)
         assert all(w.proc is p and p.poll() is None and w.verified for w, p in zip(writers, original))
-        print('PASS', browser.browser_type.name, 'one revoked viewer, one live peer, four writers retained')
+        print('PASS', browser.browser_type.name, 'one viewer ended, one live peer, four writers retained')
 
 
 if __name__ == '__main__':

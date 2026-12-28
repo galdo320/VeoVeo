@@ -213,7 +213,8 @@ def check(cam_id):
         JOIN cameras c ON s.cam=c.id LEFT JOIN recording_identity i ON i.path=s.path
         WHERE s.cam=? AND s.id=?""", (cam_id, latest)).fetchone()
     repaired = db.execute("""SELECT COUNT(*) FROM segments s JOIN recording_clock c
-        ON c.segment_id=s.id WHERE s.cam=? AND s.start_ms>=?""", (cam_id, cutoff)).fetchone()[0]
+        ON c.segment_id=s.id WHERE s.cam=? AND s.start_ms>=?
+        AND (c.old_start_ms<>s.start_ms OR c.old_dur_ms<>s.dur_ms)""", (cam_id, cutoff)).fetchone()[0]
     return dict(now_ms=now, start_ms=first, end_ms=end, ahead_ms=max(0, (end or 0) - now),
                 overlap_after_last_gap_ms=overlap_ms, overlap_before_last_gap_ms=before_gap,
                 segments=count, corrected_files=repaired, gaps=gaps, recorder_gaps=reported, sample=_sample(row))

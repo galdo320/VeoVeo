@@ -8,13 +8,13 @@ const vm=require('node:vm');
 const source=readFileSync(join(__dirname,'browser_speed.py'),'utf8');
 const code=source.slice(source.indexOf('function checkPlayback('),source.indexOf('function sample(){'));
 const check=vm.runInNewContext('('+code+')',{
-  ui:{playing:true},rate:4,reviewScale:v=>v.scale,reviewSeconds:v=>v.currentTime*v.scale
+  ui:{playing:true},rate:4,batch:false,reviewScale:v=>v.scale,reviewSeconds:v=>v.currentTime*v.scale
 });
 function transition(change=()=>{}){
   const state={wrong:0};
   const old={scale:1,paused:true,ended:true,playbackRate:4,currentTime:12.008};
   const next={scale:2,paused:false,ended:false,playbackRate:2,currentTime:1.55};
-  const player={video:old,next,prepared:true,base:10000,end:22000};
+  const player={c:{id:'gate'},segmentStart:10000,video:old,next,prepared:true,base:10000,end:22000};
   const resume={video:next,delay:82};
   change(player,resume);
   check(state,player,0);

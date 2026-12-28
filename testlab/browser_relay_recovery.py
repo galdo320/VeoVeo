@@ -6,6 +6,51 @@ ICE, audio, playback time, recording, and the watchdog continue normally.
 from nvr import realtime
 
 
+def check_audio_recovery(page, relay):
+    """Only the first WebRTC viewer loses audio, always on loopback."""
+    assert len(relay.peers) == 1
+    peer = next(iter(relay.peers))
+    assert peer[0] == '127.0.0.1'
+    pt = page.evaluate("""async () => {
+        const p=window.priorRTC=players[0],stats=await tonePeer.getStats();
+        const audio=[...stats.values()].find(v=>v.type==='inbound-rtp'&&v.kind==='audio');
+        const codec=stats.get(audio.codecId);
+        if(codec.mimeType.toLowerCase()!=='audio/opus'||p.video.muted||p.ice.source!=='tap')return null;
+        window.handoff={max:0,last:0,count:0,problems:0,probed:false};
+        const count=(s)=>{
+            if(!p.video.isConnected||p.dead)return;
+            const h=handoff;
+            if(h.last)h.max=Math.max(h.max,s-h.last);
+            h.last=s;h.count++;
+            if(p.audioProblem)h.problems++;
+            if(p.audioProblem&&p.cancelProbe)h.probed=true;
+            p.video.requestVideoFrameCallback(count);
+        };
+        p.video.requestVideoFrameCallback(count);
+        return codec.payloadType;
+    }""")
+    assert type(pt) is int and 96 <= pt <= 127, pt
+    relay.front.drop = (peer, pt)
+    try:
+        page.wait_for_function("""() => players[0]!==priorRTC && players[0]?.ready &&
+             players[0].video.videoHeight===1520 && players[0].audioPackets>0""", timeout=23000)
+        sample = page.evaluate("""() => {
+            const p=players[0];
+            return [handoff.count,handoff.problems,handoff.probed,Math.round(handoff.max),
+                    Math.round(p.frameAt-handoff.last),!!priorRTC.dead,!priorRTC.video.isConnected,
+                    p.recovery.audioSwitches,p.ice?.source,p.delivery,p.video.muted,
+                    !!p.audioAdvancedAt,rtcFailures.size,checkingLatency===null];
+        }""")
+        print('Audio interruption', relay.front.dropped, 'dropped, frames/affected/probe/max/ms/flags',
+              sample, flush=True)
+        assert relay.front.dropped > 200
+        assert sample[0] > 60 and sample[1] > 2 and sample[2], sample
+        assert sample[3] < 1000 and 0 <= sample[4] < 1000, sample
+        assert sample[5:] == [True, True, 1, 'tap', 'rtc', False, True, 0, True], sample
+    finally:
+        relay.front.drop = None
+
+
 def check_buffer_recovery(page):
     """Inflate *only* the initial player's buffer statistics.
 

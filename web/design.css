@@ -103,6 +103,23 @@ dialog::backdrop{background:#03061172;-webkit-backdrop-filter:blur(9px);backdrop
 #appSettings .transportSetting{background:var(--hover);color:var(--low);border-color:var(--line)}
 #appSettings .transportSetting label{color:var(--text)}
 #appSettings .transportSetting p{color:var(--low)}
+.playbackPrefs{border-block:1px solid var(--edge);min-width:0}
+.playbackPrefs summary{cursor:pointer;min-height:44px;align-content:center;font-size:14px;font-weight:600}
+.playbackPrefs summary::marker{color:var(--blue)}
+.jumpChoices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-block:6px 18px}
+.playbackPrefs fieldset{border:0;min-width:0;padding:0;margin:0 0 10px}
+.playbackPrefs legend{font-size:13px;font-weight:550;margin-bottom:8px;padding:0}
+.rateChoices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.rateChoices button{min-height:44px;justify-content:center;gap:5px;padding:0 4px;
+  border:1px solid var(--edge);color:var(--low);border-radius:13px;font-size:14px;font-weight:600}
+.rateChoices [aria-pressed="true"]{background:var(--soft);color:var(--blue);border-color:currentColor}
+.rateChoices [aria-pressed="false"] svg{visibility:hidden}
+.playbackPrefs small{display:block;line-height:1.5;color:var(--low)}
+.restorePlayback{min-height:44px;font-size:14px;color:var(--blue);padding:0}
+.eventTransport{display:flex;align-items:center;gap:6px;max-width:100%;flex-wrap:wrap}
+.eventTransport:has(select:disabled),dialog:has(.showPhoto) .eventTransport .skip{display:none}
+.eventTransport .skip{width:44px;height:44px;background:var(--hover);border-radius:50%}
+.eventTransport .skip b{top:50%;transform:translateY(-50%);font-size:9px;line-height:1}
 @media (hover:hover) {
   .icon:hover,.btn:hover,.event:hover,.system:hover,.viewAll:hover,.segment button:hover,.language:hover,
   .btn.square:hover,.themePicker button:hover,nav button:hover,.shortcut:hover,button.demo:hover{background:var(--hover);color:var(--text)}

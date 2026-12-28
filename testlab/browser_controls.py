@@ -52,7 +52,7 @@ def main():
             page.wait_for_selector('.feed.enlarged')
             rate = page.locator('.zoomControls .reviewSpeed')
             if playback:
-                assert rate.evaluate('s=>s.offsetWidth>0 && s.options.length===7')
+                assert rate.evaluate('s=>s.offsetWidth>0 && Array.from(s.options,x=>Number(x.value)).join(",")==="0.5,1,1.5,2,2.5,3,4,8,16"')
                 rate.select_option('3')
                 assert page.evaluate('subject.paused && subject.playbackRate*(subject.reviewScale||1)===3 && ui.speed===3')
                 rate.select_option('1')
@@ -196,7 +196,7 @@ def main():
         page.locator('.eventBody').last.click()
         page.wait_for_function("document.querySelector('.preview video')?.videoWidth===640")
         event_speed = page.locator('#eventSpeed')
-        assert event_speed.evaluate('s=>[...s.options].map(o=>Number(o.value))') == [.5, 1, 1.5, 2, 2.5, 3, 4]
+        assert event_speed.evaluate('s=>[...s.options].map(o=>Number(o.value))') == [.5, 1, 1.5, 2, 2.5, 3, 4, 8, 16]
         mark = page.eval_on_selector('.preview video', 'v=>{v.pause();return v.currentTime}')
         event_speed.select_option('1.5')
         assert page.eval_on_selector('.preview video', 'v=>v.paused && v.playbackRate===1.5')
@@ -227,8 +227,16 @@ def main():
             assert page.evaluate('r=>subject.paused && subject.playbackRate*(subject.reviewScale||1)===r && ui.speed===r',float(rate))
             assert page.eval_on_selector('.speed', 's=>s.title===s.ariaLabel && s.title.endsWith(s.innerText.trim())')
         assert '2×' in page.inner_text('.speed')
+        initial=page.evaluate('ui.seek')
         act('play')
-        page.wait_for_function('subject.playbackRate*(subject.reviewScale||1)===2 && subject.currentTime>originalTime+.25')
+        page.wait_for_function("""origin=>{
+          if(!ui.playing||ui.speed!==2||ui.seek<=origin+250)return false;
+          if(!sampleGrid())return subject.playbackRate*(subject.reviewScale||1)===2 &&
+                                  subject.currentTime>originalTime+.25;
+          return players.length>=2&&players.every(p=>p.ready&&!p.error&&!p.scanHidden&&
+            p.scannedAt===ui.seek&&p.scanCanvas?.isConnected&&p.scanCanvas.width>0&&
+            getComputedStyle(p.scanCanvas).visibility==='visible'&&p.video.paused);
+        }""",arg=initial)
         act('play')
         assert page.evaluate('subject.paused')
         act('speed')

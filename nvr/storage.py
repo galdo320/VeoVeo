@@ -245,6 +245,15 @@ def _probe(root):
     return 'ok'
 
 
+def _retry_later(db, current):
+    db.execute('''INSERT INTO recording_deferred
+                  SELECT id,path,1,:now+600000 FROM segments WHERE id=:id AND path=:path
+                  ON CONFLICT(id) DO UPDATE SET
+                  failures=MIN(7,failures+1),path=:path,
+                  retry_ms=:now+MIN(21600000,600000 << failures)''',
+               {'id': current['id'], 'path': current['path'], 'now': C.now_ms()})
+
+
 def delete_segment(row, keep, version=None):
     def remove(current, keep):
         if version is not None and C.setting('retention_revision', '0') != version:
@@ -258,11 +267,7 @@ def delete_segment(row, keep, version=None):
         if not freed and current['path'] not in keep:
             # A stale or replaced file must neither be unlinked nor occupy a
             # slot in every FIFO pass. Keep the index and retry with backoff.
-            db.execute('''INSERT INTO recording_deferred VALUES(:id,:path,1,:now+600000)
-                          ON CONFLICT(id) DO UPDATE SET
-                          failures=MIN(7,failures+1),path=:path,
-                          retry_ms=:now+MIN(21600000,600000 << failures)''',
-                       {'id': current['id'], 'path': current['path'], 'now': C.now_ms()})
+            _retry_later(db, current)
         return freed
 
     # The filesystem and SQLite cannot commit atomically. A tiny write-ahead
@@ -304,31 +309,35 @@ def _finish_unlinks(root):
 
 
 
+_SEGMENT_NAME = re.compile(r'(?:\d{4}|\d{13}-[a-f0-9]{16}-\d{8,})\.mp4')
+
+
+def _closed_file(path, size, identity):
+    """Never use an open, linked or replaced file as evidence for a quota."""
+    try:
+        st = os.stat(path, follow_symlinks=False)
+        return (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size == size
+                and (identity is None or tuple(identity) == (st.st_ino, st.st_mtime_ns)))
+    except OSError:
+        return False
+
+
 def _matches_volume(row):
-    """Check a closed file on this volume, including identity where recorded."""
+    """Check the full authorized path again on each actual expiry."""
     path = row['path']
     if not path or not row['cam'] or (row['size'] or 0) <= 0 or (row['dur_ms'] or 0) <= 0:
         return False
     root = C.recording_root()
-    rel = os.path.relpath(path, root)
     if not C.SAFE_ID.fullmatch(row['cam']):
         return False
     camera = re.escape(row['cam'])
-    # Only recognized indexed segment names may be unlinked. Skip open parts,
-    # aliases, linked files and files which changed since validation.
-    pattern = camera + r'/\d{4}-\d{2}-\d{2}/\d{2}/(?:\d{4}|\d{13}-[a-f0-9]{16}-\d{8,})\.mp4'
+    rel = os.path.relpath(path, root)
+    pattern = camera + r'/\d{4}-\d{2}-\d{2}/\d{2}/' + _SEGMENT_NAME.pattern
     if (not C.root_ok(path) or os.path.realpath(path) != os.path.join(os.path.realpath(root), rel)
             or not re.fullmatch(pattern, rel)):
         return False
-    try:
-        st = os.stat(path, follow_symlinks=False)
-        identity = C.db().execute('SELECT inode,mtime_ns FROM recording_identity WHERE path=?', (path,)).fetchone()
-        if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size != row['size']
-                or identity and tuple(identity) != (st.st_ino, st.st_mtime_ns)):
-            return False
-        return True
-    except OSError:
-        return False
+    identity = C.db().execute('SELECT inode,mtime_ns FROM recording_identity WHERE path=?', (path,)).fetchone()
+    return _closed_file(path, row['size'], identity)
 
 
 def _latest_present(camera, after=None):
@@ -373,19 +382,140 @@ def prune_dirs(path):
         path = os.path.dirname(path)
 
 
+# A bounded, disposable scan position. No event is deleted without
+# rechecking its hold and footage inside the write transaction.
+_event_cursors = {}
+
+
 def drop_orphan_events():
     for cam in C.db().execute('SELECT id FROM cameras').fetchall():
         cutoff = protection.orphan_cutoff(cam['id'])
         if not cutoff:
             continue
-        events = C.db().execute('SELECT id, thumb FROM events WHERE cam=? AND start_ms < ? '
-                                'ORDER BY start_ms LIMIT 100', (cam['id'], cutoff))
-        for ev in events.fetchall():
+        # Move past protected events and thumbnails which cannot be
+        # removed. Restart at the beginning after the last page.
+        key = (C.recording_root(), cam['id'])
+        position = _event_cursors.pop(key, (-1, -1))
+        events = C.db().execute('SELECT id,thumb,start_ms FROM events WHERE cam=? AND start_ms < ? '
+                                'AND (start_ms,id) > (?,?) ORDER BY start_ms,id LIMIT 100',
+                                (cam['id'], cutoff, *position)).fetchall()
+        if len(events) == 100:
+            if len(_event_cursors) >= 1024:
+                del _event_cursors[next(iter(_event_cursors))]
+            _event_cursors[key] = events[-1]['start_ms'], events[-1]['id']
+        for ev in events:
             protection.delete_event(ev)
         C.db().execute('DELETE FROM gaps WHERE cam=? AND end_ms IS NOT NULL AND end_ms < ?', (cam['id'], cutoff))
 
 
-def run_once():
+class QuotaProof:
+    """A size limit needs positive evidence, including the middle of the index.
+
+    The worker keeps only a resumable, in-memory map of checked hour folders.
+    Newest, held and disabled cameras still occupy space. Never count an open
+    part, a deferred file, or an unexamined path. The free-space reserve uses
+    the filesystem directly and never depends on finishing this sweep.
+    """
+    def __init__(self):
+        self.source = None
+        self.hours = {}
+
+    @staticmethod
+    def _stamp(folder):
+        try:
+            st = os.stat(folder, follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode):
+                return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns
+        except OSError:
+            pass
+        return None
+
+    def _hour(self, db, folder, real, cam, until):
+        # A folder timestamp can repeat after a fast unlink and is not
+        # updated at all by an in-place truncate. Reuse only the lookup
+        # work. Recheck every contributing file, even on a coarse clock.
+        stamp = self._stamp(folder)
+        prior = self.hours.pop(folder, None)
+        if not stamp or os.path.realpath(folder) != real:
+            return 0
+        prefix = folder + '/'
+        size = 0
+        if prior and prior[0] == stamp and prior[1] == cam:
+            for name, length, identity in prior[2]:
+                if time.monotonic() >= until:
+                    self.hours[folder] = prior
+                    return 0
+                if _closed_file(prefix + name, length, identity):
+                    size += length
+            if self._stamp(folder) != stamp or os.path.realpath(folder) != real:
+                return 0
+            self.hours[folder] = prior
+            return size
+        checked = []
+        # Paths MUST be direct children of this checked directory. Join
+        # identity here to avoid one database round trip and repeated
+        # resolution of all ancestor directories for each minute of video.
+        # Unary + keeps the query on the unique path range index.
+        for path, length, recorded, inode, mtime in db.execute('''
+                SELECT s.path, s.size, f.path, f.inode, f.mtime_ns
+                FROM segments s LEFT JOIN recording_identity f ON f.path=s.path
+                WHERE s.path>=? AND s.path<? AND +s.cam=? AND s.dur_ms>0 AND s.size>0
+                AND NOT EXISTS (SELECT 1 FROM recording_deferred d
+                  WHERE d.id=s.id AND d.path=s.path AND d.retry_ms>?)
+                ORDER BY s.path''', (prefix, folder+'0', cam, C.now_ms())):
+            if time.monotonic() >= until:
+                return 0
+            identity = None if recorded is None else (inode, mtime)
+            if (_SEGMENT_NAME.fullmatch(path, len(prefix))
+                    and _closed_file(path, length, identity)):
+                checked.append((path[len(prefix):], length, identity))
+                size += length
+        if self._stamp(folder) != stamp or os.path.realpath(folder) != real:
+            return 0
+        self.hours[folder] = (stamp, cam, checked)
+        return size
+
+    def measure(self, cameras, revision, until):
+        db, root = C.db(), C.recording_root()
+        source = db, root, revision
+        if self.source != source:
+            self.source = source
+            self.hours.clear()
+        actual = os.path.realpath(root)
+        measured = {}
+        for row in cameras:
+            cam = row['id']
+            if not row['segments'] or not C.SAFE_ID.fullmatch(cam or ''):
+                continue
+            total = 0
+            prefix = os.path.join(root, cam)
+            start = prefix + '/'
+            # Jump over each hour using the unique path index. Do not
+            # materialize the history or hold a SQLite lock between passes.
+            while time.monotonic() < until:
+                item = db.execute('SELECT path FROM segments WHERE path>=? AND path<? '
+                                  'ORDER BY path LIMIT 1', (start, prefix+'0')).fetchone()
+                if not item:
+                    break
+                path = item[0]
+                tail = path[len(prefix)+1:]
+                if not re.match(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9]{2}/', tail):
+                    start = path + '\0'
+                    continue
+                folder = os.path.join(prefix, tail[:13])
+                start = folder + '0'
+                total += self._hour(db, folder, os.path.join(actual, cam, tail[:13]), cam, until)
+            else:
+                # Only a partial sweep may retain receipts between passes.
+                # Do not use a partial result to authorize a deletion.
+                return None
+            measured[cam] = min(total, row['recordings'] - row['pending_bytes'])
+        # A completed pass is single-use. No prior verdict survives it.
+        self.hours.clear()
+        return measured
+
+
+def run_once(proof=None):
     result = {'removed': 0, 'freed': 0}
     root = C.recording_root()
     status = _probe(root)
@@ -427,38 +557,69 @@ def run_once():
         # after each deletion, even though zero space was made available.
         return dict(result, status='blocked', skipped='awaiting storage reclaim')
 
-    def clean(excess=None, cam=None, cutoff=None, reserve=False):
-        nonlocal left, blocked
-        if excess is not None and excess > 0 and not reserve:
-            # An old index row whose file is missing or no longer matches is
-            # not proof that another real segment needs to expire for size.
-            # Reserve decisions use statvfs and never credit skipped paths.
-            deferred = C.db().execute('''SELECT COALESCE(SUM(s.size),0)
-                FROM recording_deferred d JOIN segments s ON s.id=d.id AND s.path=d.path
-                WHERE d.retry_ms>? AND (? IS NULL OR s.cam=?)''', (C.now_ms(), cam, cam)).fetchone()[0]
-            excess -= deferred
+    verified = None
+    attempted = False
+
+    def clean(excess=None, cam=None, cutoff=None, reserve=False, limit=None):
+        nonlocal left, blocked, verified, attempted
         if excess is not None and excess <= 0:
             return
         if not left or time.monotonic() - start >= 2:
             return
-        if excess is not None and not reserve:
-            # The newest row never enters the FIFO, so it never becomes a
-            # deferred row. Do not let its stale size expire other cameras.
-            for camera in stats['per_camera']:
-                if camera['segments'] and (cam is None or camera['id'] == cam):
-                    if time.monotonic() - start >= 2 or not _latest_present(camera['id']):
-                        blocked = True
-                        return
+        excluded = []
+        for camera in stats['per_camera']:
+            cid = camera['id']
+            if not camera['segments'] or cam is not None and cam != cid:
+                continue
+            if time.monotonic() - start >= 2:
+                return
+            if _latest_present(cid):
+                continue
+            blocked = True
+            # Never spend another camera's quota on unverified bytes. Age
+            # and reserve are independent of them. Keep this whole camera
+            # but allow other eligible cameras into the bounded FIFO.
+            if excess is not None and not reserve:
+                return
+            excluded.append(cid)
+            if len(excluded) >= 900:
+                return
+        if limit is not None:
+            if not attempted:
+                attempted = True
+                verified = (proof or QuotaProof()).measure(stats['per_camera'], version, start + 1)
+            if verified is None:
+                blocked = True
+                return
+            # Never let pending writes, missing clips or a projection based on
+            # their sizes push a different recording over its budget.
+            scope = [c for c in stats['per_camera'] if cam is None or c['id'] == cam]
+            actual = sum(verified.get(c['id'], 0) for c in scope)
+            closed = sum(c['recordings'] - c['pending_bytes'] for c in scope)
+            if actual < closed:
+                blocked = True
+            if actual < closed or any(c['pending_bytes'] for c in scope):
+                excess = min(excess, actual - limit)
         batch = min(left, 16) if reserve or relative else left
         removed_before = result['removed']
-        rows = protection.candidates(batch, cutoff, cam)
+        rows = protection.candidates(batch, cutoff, cam, excluded=excluded)
         for row in rows:
             if (C.setting('retention_revision', '0') != version or C.recording_root() != root
                     or time.monotonic() - start >= 2):
                 return
             left -= 1
+            if limit is not None and not _matches_volume(row):
+                # Even when nothing may expire, advance past an unavailable
+                # FIFO head. This branch can only schedule a check, never unlink.
+                _retry_later(C.db(), row)
+                blocked = True
+                continue
+            if limit is not None and excess <= 0:
+                break
             freed = delete_segment(row, set(), version)
             if freed:
+                if verified is not None:
+                    verified[row['cam']] = max(0, verified.get(row['cam'], 0) - freed)
                 result['freed'] += freed
                 result['removed'] += 1
             if excess is not None:
@@ -480,12 +641,13 @@ def run_once():
     for camera in stats['per_camera']:
         limit = camera['limit_bytes']
         if limit is not None:
-            clean(camera['recordings'] - limit + min(limit // 20, _margin(camera['per_day'])), camera['id'])
+            clean(camera['recordings'] - limit + min(limit // 20, _margin(camera['per_day'])),
+                  camera['id'], limit=limit)
     if result['removed']:
         stats = usage()
     cap = stats['limit_bytes']
     if cap is not None:
-        clean(stats['recordings'] - cap + min(cap // 20, _margin(stats['per_day'])))
+        clean(stats['recordings'] - cap + min(cap // 20, _margin(stats['per_day'])), limit=cap)
     if stats['reserve_bytes']:
         # If NAS snapshots keep blocks allocated, do not keep purging the
         # archive each pass. Retry after five minutes or a free-space increase.
@@ -518,12 +680,13 @@ def main():
     from . import update_client
     update_client.ready()
     previous = ''
+    proof = QuotaProof()
     while True:
         try:
             if C.recording_root() not in C.ALLOWED_ROOTS:
                 state = 'offline'
             else:
-                state = run_once()['status']
+                state = run_once(proof)['status']
         except Exception as e:
             C.log('storage', 'Retention pass failed', str(e), 'error')
             state = 'stale'

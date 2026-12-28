@@ -197,6 +197,35 @@ test('silence with fresh packets stays connected, a stalled audio feed recovers'
   assert.deepEqual(s.failures,['Audio stalled']);
 });
 
+
+test('audio loss on the shared stream keeps the same video and lease until packets resume',async t=>{
+  for(const missing of ['stopped','ended','absent','never']){
+    const s=await connect(t,missing==='absent'?{tracks:['video']}:{});
+    const stream=s.p.video.srcObject;
+    s.p.ice.source='tap';
+    const rx={type:'inbound-rtp',kind:'audio',packetsReceived:missing==='never'?0:50};
+    if(missing!=='absent')s.report=new Map([['rx',rx]]);
+    if(missing==='ended'){
+      const track=stream.getAudioTracks()[0];
+      track.readyState='ended';
+      track.onended();
+    }
+    await s.advance(15000);
+    assert.deepEqual(s.failures,[],missing);
+    assert.match(s.p.audioProblem,/audio/i);
+    assert.equal(s.renewals,2);
+    assert.equal(s.p.video.srcObject,stream);
+    if(missing==='ended'||missing==='absent')s.emit('audio');
+    rx.packetsReceived+=50;
+    s.report=new Map([['rx',rx]]);
+    await s.advance(2000);
+    assert.ok(!s.p.audioProblem);
+    assert.equal(s.p.video.srcObject,stream);
+    stream.getVideoTracks()[0].onended();
+    assert.deepEqual(s.failures,['Video ended']);
+  }
+});
+
 test('a background interval never counts as an audio outage',async t=>{
   const s=await connect(t);
   const rx={type:'inbound-rtp',kind:'audio',packetsReceived:5};

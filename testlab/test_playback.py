@@ -211,6 +211,21 @@ class PlaybackTests(unittest.TestCase):
             # B-frame reordering and AAC packet boundaries can extend -t.
             self.assertAlmostEqual(float(stream['duration']), 12, delta=.5)
         self.assertEqual(self.flat(at=15300, rng='bytes=0-15')[:2], (206, data[:16]))
+        # Scanning may fetch more source time, but must seek to the exact
+        # same picture and return both original tracks in a bounded file.
+        query=f'cam=east&start={self.start}&format=scan&at={self.start+3300}'
+        code, data, _ = self.request(media=True, query=query)
+        self.assertEqual(code, 200)
+        self.assertLess(len(data), api._FLAT_LIMIT)
+        output.write_bytes(data)
+        self.assertEqual(frames(output)[0], expected[33])
+        streams = C.probe(output, rtsp=False)['streams']
+        self.assertEqual([s['codec_name'] for s in streams], ['h264','aac'])
+        for stream in streams:
+            self.assertAlmostEqual(float(stream['duration']), 22, delta=.5)
+        for extra in ('&at=123', '&format=flat', '&size=99999'):
+            self.assertEqual(self.request(media=True, query=query+extra)[0], 400)
+        self.assertEqual(source.read_bytes(), self.request(media=True)[1])
         self.assertEqual(list(Path(C.CACHE_DIR).iterdir()), [])
 
     def test_flat_requires_valid_indexed_time_and_session(self):
@@ -264,6 +279,43 @@ class PlaybackTests(unittest.TestCase):
             for track in streams:
                 self.assertAlmostEqual(float(track['duration']), duration, delta=.25)
         self.assertEqual(path.read_bytes(), original)
+
+    @unittest.skipUnless(shutil.which(C.FFMPEG) and shutil.which(C.FFPROBE), 'requires FFmpeg and ffprobe')
+    def test_export_respects_the_index_at_each_camera_boundary(self):
+        # Three independent origins exercise a real gap, a slight overlap
+        # and an ordinary join. Never slide later images by the duration
+        # of a missing section, or play a duplicated tail twice.
+        spans = (0, 3650, 6350, 9350)
+        for i, ms in enumerate(spans):
+            item = self.root/f'part{i}.mp4'
+            subprocess.run([C.FFMPEG, '-nostdin', '-v', 'error', '-filter_threads', '1', '-f', 'lavfi',
+                            '-i', 'color=0x%02x%02x%02x:size=160x90:rate=20' % ((20+60*i,)*3),
+                            '-f', 'lavfi', '-i', 'sine=frequency=600:sample_rate=16000',
+                            '-t', '3', '-c:v', 'libx264', '-threads:v', '1', '-bf', '0', '-g', '20',
+                            '-sc_threshold', '0', '-c:a', 'aac', '-movflags',
+                            '+frag_keyframe+empty_moov+default_base_moof', str(item)], check=True, timeout=15)
+            self.index(offset=ms, duration=3064, data=item.read_bytes())
+        for offset in (0,1150):
+            clip = api.build_clip('east', self.start+offset, 12000-offset)
+            self.assertTrue(clip)
+            frames = json.loads(subprocess.check_output([
+                C.FFPROBE, '-v', 'error', '-select_streams', 'v', '-show_frames',
+                '-show_entries', 'frame=best_effort_timestamp_time', '-of', 'json', clip], timeout=15))
+            pts = [round(float(f['best_effort_timestamp_time'])*1000) for f in frames['frames']]
+            data = subprocess.check_output([
+                C.FFMPEG, '-nostdin', '-v', 'error', '-filter_threads', '1', '-i', clip,
+                '-vf', 'scale=1:1:flags=neighbor,format=gray', '-an', '-vsync', '0',
+                '-f', 'rawvideo', 'pipe:1'], timeout=20)
+            self.assertEqual(len(data), len(pts))
+            self.assertTrue(all(a<b for a,b in zip(pts,pts[1:])))
+            colors = [round((x-20)/60) for x in data]
+            self.assertEqual(colors,sorted(colors))
+            for i, ms in enumerate(spans):
+                at = pts[colors.index(i)] + offset
+                expected = ms if i else offset
+                self.assertAlmostEqual(at,expected,delta=110,msg=(offset,i,at,expected))
+                if i and i+1<len(spans):
+                    self.assertLessEqual(pts[colors.index(i+1)-1]+offset,spans[i+1]+60)
 
     def test_flat_window_limits_and_cleanup(self):
         path = self.index()

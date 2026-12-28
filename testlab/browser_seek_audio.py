@@ -59,6 +59,33 @@ def lab(stack):
 # Inspect the real media element selected by the UI. Capture each new player
 # before it can emit a sound, without changing the machine's output settings.
 PROBE = """
+  // Only the test page intercepts the final output. Measuring the live
+  // signal before the zero-gain sink catches a silent or wrong microphone.
+  const original=AudioNode.prototype.connect;
+  const meters=new WeakMap();
+  AudioNode.prototype.connect=function(to,...args){
+    if(to!==this.context.destination)return original.call(this,to,...args);
+    if(!meters.has(this.context)){
+      const g=this.context.createGain();
+      const meter=this.context.createAnalyser();
+      meter.fftSize=2048;
+      meter.smoothingTimeConstant=0;
+      g.gain.value=0;
+      original.call(meter,g);
+      original.call(g,to);
+      meters.set(this.context,meter);
+    }
+    return original.call(this,meters.get(this.context),...args);
+  };
+  window.playedTone=ctx=>{
+    const meter=meters.get(ctx);
+    if(!meter)return -1;
+    const x=new Float32Array(meter.frequencyBinCount);
+    meter.getFloatFrequencyData(x);
+    let best=0;
+    for(let i=1;i<x.length;i++)if(x[i]>x[best])best=i;
+    return x[best]>-70?Math.round(best*ctx.sampleRate/meter.fftSize):0;
+  };
   const context = new AudioContext();
   const sink=context.createGain();
   sink.gain.value=0;
@@ -99,10 +126,8 @@ PROBE = """
     for(let i=1;i<samples.length;i++)if(samples[i-1]<=0&&samples[i]>0)crossings++;
     return Math.max(...samples.slice(0,32768))>.01 ? Math.round(crossings/track.duration) : 0;
   };
-  const create=document.createElement;
-  document.createElement=function(...args){
-    const v=create.apply(this,args);
-    if(v instanceof HTMLVideoElement){
+  const monitor=v=>{
+    if(v instanceof HTMLMediaElement){
       const source=context.createMediaElementSource(v);
       const analyser=context.createAnalyser();
       analyser.smoothingTimeConstant=0;
@@ -116,6 +141,12 @@ PROBE = """
     }
     return v;
   };
+  const create=document.createElement;
+  document.createElement=function(...args){return monitor(create.apply(this,args));};
+  const make=window.Audio;
+  window.Audio=function(...args){return monitor(new make(...args));};
+  window.speakerTone=p=>p.reviewSpeaker?.ctx?playedTone(p.reviewSpeaker.ctx):
+      (p.reviewSpeaker?.audio??p.video).tone();
 """
 
 
@@ -138,9 +169,16 @@ def exercise(browser, url, password, touch):
         page.wait_for_function("""([live,sound,touch])=>players.length===2&&
           ui.sound===(sound?'left':'')&&players.every(p=>{
             const v=p.video, on=sound&&p.c.id==='left';
-            if(!p.ready||p.error||p.dead||(p.base===null)!==live||v.paused||v.muted===on||
-                v.videoHeight!==180||v.readyState<2||v.currentTime<.35)return false;
-            return !on|| (touch&&live ? v.audioTracks[0]?.enabled : Math.abs(v.tone()-1000)<40);
+            const batch=touch&&!live&&ui.speed>=2;
+            if(!p.ready||p.error||p.dead||(p.base===null)!==live||v.videoHeight!==180||v.currentTime<.35||
+              (batch?(!v.paused||!p.scanCanvas?.isConnected||p.scannedAt!==ui.seek):
+                     (v.paused||v.readyState<2)))return false;
+            if(!on)return v.muted&&!p.reviewSpeaker;
+            if(touch&&!live){
+              const s=p.reviewSpeaker;
+              if(!v.muted||!s||(s.ctx?(!s.node||s.ctx.state!=='running'):s.audio.paused))return false;
+            }else if(v.muted||p.reviewSpeaker)return false;
+            return touch&&live ? v.audioTracks[0]?.enabled : Math.abs(speakerTone(p)-1000)<40;
           })""",arg=[live,sound,touch])
         assert page.locator('[data-do="sound:left"]').get_attribute('aria-pressed')==str(sound).lower()
         assert page.locator('[data-do="sound:right"]').get_attribute('aria-pressed')=='false'
@@ -149,7 +187,7 @@ def exercise(browser, url, password, touch):
             assert abs(hz-1000)<40,hz
             print(step,'selected AAC decoded',hz,'Hz',flush=True)
         else:
-            print(step,page.evaluate("players.map(p=>[p.c.id,p.video.tone(),p.video.muted])"),flush=True)
+            print(step,page.evaluate("players.map(p=>[p.c.id,speakerTone(p),p.video.muted,!!p.reviewSpeaker?.ctx])"),flush=True)
 
     try:
         page.wait_for_function("players.length===2&&players.every(p=>p.ready)")
@@ -187,8 +225,9 @@ def exercise(browser, url, password, touch):
         for rate in (1.5, 2, 2.5, 3, 4, .5, 1):
             act('speed')
             act(f'rate:{rate}')
-            page.wait_for_function("""r=>players.every(p=>p.ready&&!p.video.paused&&
-                p.video.playbackRate*(p.video.reviewScale||1)===r)""",arg=rate)
+            page.wait_for_function("""([r,touch])=>ui.speed===r&&players.every(p=>p.ready&&
+                (r>=2&&touch ? p.scanCanvas?.isConnected&&p.scannedAt===ui.seek&&!p.scanHidden :
+                 !p.video.paused&&p.video.playbackRate*(p.video.reviewScale||1)===r))""",arg=[rate,touch])
             page.wait_for_timeout(600)
             check(f'Audio at {rate}×')
         act('live')
@@ -197,11 +236,14 @@ def exercise(browser, url, password, touch):
         check('Rewind from live')
         # Reject only the next play on the audible MP4. A cancelled request
         # should keep sound, while a denied autoplay should offer a real tap.
+        if touch:
+            # Force the real HTML audio fallback on every replacement.
+            page.evaluate("window.AudioContext=undefined")
         for reason in ('AbortError', 'NotAllowedError'):
             page.evaluate("""reason=>{
               const play=HTMLMediaElement.prototype.play;
               HTMLMediaElement.prototype.play=function(){
-                if(!this.muted&&(this.playbackObject||this.src.includes('/api/playback.mp4'))){
+                if(!this.muted&&(this instanceof HTMLAudioElement||this.playbackObject||this.src.includes('/api/playback.mp4'))){
                   HTMLMediaElement.prototype.play=play;
                   return Promise.reject(new DOMException('Simulated playback refusal',reason));
                 }
@@ -223,7 +265,7 @@ def exercise(browser, url, password, touch):
     except Exception:
         print('Diagnostics',errors,page.evaluate("""()=>({sound:ui.sound,playing:ui.playing,seek:ui.seek,
           media:players.map(p=>[p.c.id,p.base,p.error,p.ready,p.video.currentTime,p.video.duration,p.video.muted,
-            p.video.paused,p.video.audioTracks?.[0]?.enabled,p.video.tone(),p.media.innerText])})"""))
+            p.video.paused,p.video.audioTracks?.[0]?.enabled,speakerTone(p),p.reviewSpeaker?.ctx?.state,p.reviewSpeaker?.audio?.paused,p.media.innerText])})"""))
         raise
     finally:
         page.close()

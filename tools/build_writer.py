@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 SOURCE = 'ffmpeg_5.1.9.orig.tar.xz'
 SHA256 = 'd9b593bb2ba93d4b50f74177e0cdcd41747e708596367deed0c30348a71dd176'
 PATCH = Path(__file__).resolve().with_name('ffmpeg-5.1.9-rtsp.patch')
-VERSION = '0.9.18'
+VERSION = '0.9.19'
 OPTIONS = [
     '--target-os=linux', '--enable-cross-compile', '--arch={arch}', '--cc=veo-{arch}-cc',
     '--ar=veo-{arch}-ar', '--ranlib=veo-{arch}-ranlib', '--nm=/usr/bin/true', '--strip=/usr/bin/true',
@@ -82,6 +82,7 @@ def build(archive, output, targets):
         notes = ['VeoVeo recording helper for Linux, modified FFmpeg 5.1.9 (LGPL 2.1 or later).',
                  'https://ffmpeg.org/  ·  Source and build instructions included with the Synology sources.',
                  'This patch adds RTSP input draining, burst reads and bounded H.264 fragment reordering with reception counters.',
+                 'It also recognizes confirmed sender clock changes and supports opt-in recorder-time matching of H.264 pictures.',
                  'Run python3 tools/build_writer.py ' + SOURCE + ' output. See tools/ffmpeg-5.1.9-rtsp.patch.',
                  (source / 'COPYING.LGPLv2.1').read_text(), 'Zig 0.14.1', (zig / 'LICENSE').read_text(),
                  'musl', (zig / 'lib/libc/musl/COPYRIGHT').read_text()]

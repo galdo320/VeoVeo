@@ -79,6 +79,7 @@ def main():
         page.wait_for_selector('#downloadClip:visible')
         query = parse_qs(urlsplit(page.get_attribute('#downloadClip', 'href')).query)
         assert int(query['start'][0]) == midnight-10000
+        assert query.get('clock') == ['review'] and query.get('download') == ['1']
         # Dates with DST shifts have distinct wall-day and elapsed durations.
         assert page.evaluate("""() => {
           state.settings.timezone='America/New_York';

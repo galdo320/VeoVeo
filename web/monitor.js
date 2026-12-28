@@ -181,6 +181,9 @@ function cameraAdvice(c,p,failure,audioTrack){
       t('Choose Main in the quality menu for camera audio.','Elige Principal en el menú de calidad para escuchar la cámara.'),'info');
     else if(active&&p.media.querySelector('.audioResume'))warn(t('Sound needs a tap','Toca para activar el sonido'),
       t('Close this panel and tap Restore sound on the video.','Cierra este panel y toca Recuperar audio sobre el video.'),'info');
+    else if(active&&p.audioProblem)warn(t('Waiting for sound','Esperando sonido'),
+      t('The picture stays on while the viewer retries the audio.',
+        'La imagen sigue visible mientras el visor intenta recuperar el sonido.'));
     else if(active&&!audioTrack&&!c.audio_codec)warn(t('No audio track detected','No se detectó audio'),
       t('Check the camera microphone, enable audio on its main stream and verify it under Change streams.',
         'Revisa el micrófono, activa el audio del flujo principal y compruébalo en Cambiar flujos.'));
@@ -404,7 +407,7 @@ function drawDiagnostics(panel) {
   // camera's configured codec. Muted players can still receive AAC segments.
   const media=active?.video;
   const audioTrack=active?.hasAudioTrack||active?.audioCodec||active?.audioAt||media?.audioTracks?.length||media?.webkitAudioDecodedByteCount;
-  const audioState=!media||active.error?'—':!audioTrack?
+  const audioState=!media||active.error?'—':active.audioProblem?t('Waiting for sound','Esperando sonido'):!audioTrack?
     (active.quality!=='main'||!c.audio?t('Off','Desactivado'):t('No track detected','Sin pista detectada')):
     [media.muted?t('Muted','Silenciado'):t('Enabled','Activado'),
       /^mp4a[.]40[.]2$/i.test(active.audioCodec)?'AAC-LC':active.audioCodec].filter(Boolean).join(' · ');

@@ -237,7 +237,8 @@ test('a recorded stall can outlast a picture cooldown while the audio clock keep
     const {ctx}=view;
     const video={currentTime:4,paused:false,requestVideoFrameCallback(fn){this.show=fn;return 1;}};
     const p={video,ready:true,c:{id:'gate'},base:0,segmentStart:0,end:60000,nextPicture:1450};
-    ctx.reviewSeconds=v=>v.currentTime;
+    ctx.reviewScale=v=>v.reviewScale||1;
+    ctx.reviewSeconds=v=>v.currentTime*ctx.reviewScale(v);
     ctx.recoverPicture=(player,path)=>calls.push([ctx.performance.now(),path]);
     vm.runInContext('ui.seek=4000;ui.speed=1;ui.playing=true;',ctx);
     if(state==='slow')vm.runInContext('ui.speed=.5;',ctx);
@@ -484,6 +485,70 @@ test('a new decoder can take over the shared feed only after presenting frames w
   show(5);
   assert.equal(view.player.rtcRecoveryMs,2250);
   assert.equal(view.offers.length,2);
+});
+
+
+function audioProbe(){
+  const view=liveTile(false),p=view.player;
+  view.frame(1);
+  p.audioProblem='Audio stalled';
+  p.watch();
+  view.advance(100);
+  const candidate=view.offers[1];
+  assert.ok(candidate?.p.tapOnly);
+  assert.equal(candidate.p.video.muted,true);
+  assert.equal(p.video.muted,false);
+  Object.assign(candidate.p.video,{paused:false,readyState:4,videoWidth:2688,videoHeight:1520,currentTime:0,
+    srcObject:{getAudioTracks:()=>[{muted:false,readyState:'live'}]}});
+  candidate.play();
+  const show=index=>{
+    view.advance(100);
+    view.frame(1+index);
+    candidate.p.video.show(view.ctx.performance.now(),{mediaTime:0,presentedFrames:index});
+  };
+  return {view,p,candidate,show};
+}
+
+test('repair a stalled audio receiver only with fresh packets, full resolution and moving video',()=>{
+  const {view,p,candidate,show}=audioProbe();
+  show(1);show(2);
+  assert.equal(view.player,p);
+  candidate.p.audioAdvancedAt=view.ctx.performance.now();
+  candidate.p.video.videoHeight=360;
+  show(3);show(4);
+  candidate.p.video.videoHeight=1520;
+  show(5);
+  assert.equal(view.player,p);
+  show(6);
+  assert.equal(view.player,candidate.p);
+  assert.equal(view.player.video.muted,false);
+  assert.equal(p.dead,true);
+  assert.equal(view.player.audioProblem,undefined);
+  assert.equal(view.player.recovery.audioSwitches,1);
+  assert.equal(vm.runInContext('rtcFailures.size+rtcBackoff.size',view.ctx),0);
+});
+
+test('a failed audio handoff never interrupts a good picture or floods the recorder',()=>{
+  for(const reason of ['resume','offline','hidden','deadline','picture']){
+    const {view,p,candidate,show}=audioProbe();
+    let released=0;
+    candidate.p.closePeer=()=>released++;
+    show(1);
+    if(reason==='resume'){p.audioProblem=null;show(2);}
+    if(reason==='offline')candidate.fail('No live publisher');
+    if(reason==='hidden'){view.ctx.document.hidden=true;show(2);view.ctx.document.hidden=false;}
+    if(reason==='picture'){view.advance(850);p.watch();view.frame(3);}
+    if(reason==='deadline'){
+      for(let i=0;i<50;i++){view.advance(200);view.frame(3+i);p.watch();}
+    }
+    assert.equal(released,1,reason);
+    assert.equal(view.player,p);
+    assert.equal(p.error,undefined);
+    assert.equal(p.video.muted,false);
+    p.watch();view.advance();
+    assert.equal(view.offers.length,2);
+    assert.equal(vm.runInContext('rtcFailures.size+rtcBackoff.size',view.ctx),0);
+  }
 });
 
 test('a fresh probe keeps only its own cadence across a live handoff',()=>{

@@ -7,6 +7,7 @@ function settings() {
         'El navegador está cambiando los colores. Revisa sus ajustes de apariencia o las extensiones de color.')}</small>
     </div>
     <label>${t('Language','Idioma')}<select id="lang">${optionsHtml([['en','English'],['es','Español']],lang)}</select></label>
+    ${playbackSetting()}
     ${demo?timeFormatPicker():transportSetting()}
     ${state?.viewer?`<p>${t('Linked for viewing only. Sign out to remove access on this screen.',
       'Esta pantalla solo puede ver las cámaras y las grabaciones. Cierra sesión para quitarle el acceso.')}</p>
@@ -24,6 +25,7 @@ function settings() {
     ${state.mac_recorder?'':pill('updates',t('Updates','Actualizaciones'),'refresh-cw')}
     ${pill('logs',t('System log','Registro del sistema'),'activity')}${pill('logout',t('Sign out','Cerrar sesión'),'log-out')}`}
     `}</div>`);
+  bindPlaybackSettings($('.playbackPrefs',modal));
   if(!demo&&!state?.viewer)loadAccountButton($('#accountSlot'));
   if(demo)$('#appSettings [name=time_format]').onchange=e=>{
     state.settings.time_format=e.target.value;
@@ -215,16 +217,20 @@ async function dispatch(el) {
     case 'play':
       if(ui.seek===null)return fromLive(120,true);
       if(!ui.playing&&players.length&&players.every(p=>p.error||p.finished))return goTo(ui.seek,true);
+      if(ui.playing)ui.seek=reviewCursor(players,performance.now());
       ui.playing=!ui.playing;
       for(const p of [...players]){
         if(ui.playing&&p.error&&!p.retry)restartRecording(p,ui.seek);
         else syncPlayback(p);
       }
       timelineControls();return paintTracks();
-    case 'skip':return ui.seek===null?fromLive(10):goTo(ui.seek+Number(id)*1000);
+    case 'clipSkip':return skipInClip(Number(id));
+    case 'skip':
+      if(!reviewJumps.includes(Math.abs(Number(id))))return;
+      return ui.seek===null?fromLive(reviewJump(true)):goTo(ui.seek+Number(id)*1000);
     case 'live':return goTo(null);
     case 'hour':return goTo((ui.seek??now())+Number(id)*ui.span);
-    case 'speed':return dropdown(el,reviewRates.map(v=>['rate:'+v,rateLabel(v),'',v===ui.speed]));
+    case 'speed':return dropdown(el,playbackControls().rates.map(v=>['rate:'+v,speedChoice(v),'',v===ui.speed]));
     case 'rate':
       changeReviewRate(Number(id));
       $('#timeline .speed')?.focus({preventScroll:true});
@@ -267,7 +273,17 @@ refresh(true).then(()=>{
     openLocalAI();
   }
 });
-setInterval(tick,200);
+// A 200 ms tick spans over three seconds in a 16× scan. Follow the
+// presented frames more often only while a fast scan is visible.
+function schedulePlaybackTick(){
+  const grouped=ui.seek!==null&&ui.playing&&!document.hidden&&players.length>1;
+  const scan=ui.seek!==null&&ui.playing&&ui.speed>4&&!document.hidden;
+  setTimeout(()=>{
+    schedulePlaybackTick();
+    tick();
+  },scan?40:grouped?(ui.speed>=2&&sampleGrid()?22:ui.speed>1?55:70):200);
+}
+schedulePlaybackTick();
 setInterval(()=>{if(authenticated && !document.hidden && !dragging && menu.hidden && !polling) {polling=true;refresh().finally(()=>polling=false);}},demo?30000:6500);
 function resumeFeeds(event){
   if(document.hidden||!authenticated)return;
