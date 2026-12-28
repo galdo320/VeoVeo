@@ -80,15 +80,45 @@ class ReleaseGate(unittest.TestCase):
         self.assertEqual(cmd[1:6], ('release', 'create', 'v' + release.release.VERSION, '-R', 'galdo320/VeoVeo'))
         for arg in ('--verify-tag', '--prerelease', '--latest=false'):
             self.assertIn(arg, cmd)
-        names = cmd[cmd.index('--notes-file') + 1:]
+        notes, *uploads = cmd[cmd.index('--notes-file') + 1:]
+        pairs = [arg.split('#') for arg in uploads]
+        self.assertTrue(all(len(pair) == 2 for pair in pairs))
+        names = (notes, *(name for name, _ in pairs))
         self.assertEqual(names, (release.NOTES, *self.names))
+        labels = dict(pairs)
+        prefix = f'VeoVeo {release.release.VERSION} - '
+        self.assertEqual(labels[self.spk], prefix + 'Synology.spk')
+        self.assertEqual(labels[self.app], prefix + 'Recorder update.zip')
+        self.assertEqual(labels[f'VeoVeo-{release.release.VERSION}-macOS-universal.zip'], prefix + 'macOS.zip')
+        self.assertEqual(labels[f'VeoVeo-Windows-{release.release.VERSION}.zip'], prefix + 'Windows (Docker).zip')
+        self.assertEqual(len(set(labels.values())), len(self.names))
+        for name, label in pairs:
+            self.assertTrue(label.startswith(prefix) and label.endswith(Path(name).suffix))
         self.assertEqual([cwd / name for name in names], self.scan.call_args.args[0])
-        self.assertEqual((cwd / release.NOTES).read_bytes(), b'Release notes')
+        page = (cwd / release.NOTES).read_text()
+        self.assertTrue(page.endswith('Release notes'))
+        self.assertEqual(page.count('/releases/download/'), 3)
+        self.assertIn(f'/{self.spk})', page)
+        self.assertIn('macOS-universal.zip)', page)
+        self.assertIn(f'VeoVeo-Windows-{release.release.VERSION}.zip)', page)
+        self.assertEqual(page, release.format_notes(page, release.release.VERSION, self.spk))
         self.assertEqual((cwd / self.app).read_bytes(), self.app.encode())
         return b''
 
+    def test_download_table_cannot_accept_a_different_asset(self):
+        with self.assertRaises(ValueError):
+            release.format_notes('Test', release.release.VERSION, self.app)
+
+    def test_download_labels_reject_wrong_versions_and_unrecognized_names(self):
+        version = release.release.VERSION
+        for name, other in [(self.spk, version + '0'), (self.app, '0.9'), ('../' + self.app, version),
+                            (self.app + '#extra', version), ('unknown.zip', version), (self.app, 'v' + version)]:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                release.asset_label(name, other)
+
     def test_offline_is_default_and_covers_notes_and_all_assets(self):
         release.review(self.assets, self.notes)
+        self.assertEqual(self.notes.read_bytes(), b'Release notes')
         self.history.assert_called_once_with('HEAD')
         self.assertEqual(self.github, [])
         self.assertEqual(len(self.names), 25)

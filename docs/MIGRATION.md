@@ -1,4 +1,10 @@
-# Move a 0.7.x recorder to VeoVeo on Synology
+# Moving a 0.7.x recorder to VeoVeo on Synology
+
+> [!WARNING]
+> **The 0.9.20 preview can reject the original 0.7 database during manual import.** Keep the existing project and its backups intact. Wait for a compatible importer to migrate an existing library. For an independent test, start a new installation with empty folders. The in-app update of a 0.9.18 recorder uses a separate path.
+
+<details>
+<summary>Historical procedure for compatible versions</summary>
 
 Use **File Station** and **Container Manager**. Migration is optional. The new project uses separate copies of the recorder database and footage. The old project can remain stopped and intact as a rollback option.
 
@@ -32,3 +38,5 @@ Sign in with the previous recorder account. Check the camera list, timezone, ret
 If the logs say **VeoVeo migration stopped**, stop the new project and check the copy against the stated error. Common causes include an extra database, an incorrect key, missing recordings, low free space and insufficient folder permissions. Correct only the new copy while all services are stopped. If the page unexpectedly asks you to create an administrator, stop and check the selected project folder before proceeding.
 
 To undo the move, stop the entire **veoveo** project, preserve any new recordings separately and start the original project with its original folders. No database merge takes place. Do not delete either project or point the old containers at the new folders.
+
+</details>

@@ -18,6 +18,7 @@ from nvr.ai_assets import _RUNNER as GEMMA_RUNTIME
 from nvr.release_feed import asset_names
 from nvr.writer_assets import PINS as WRITER_PINS, asset as writer_name, expand as verify_writer
 from tools import release, synology_spk
+from tools.downloads import asset_label, format_notes
 from tools.privacy_archives import MAX_CONTAINER
 from tools.privacy_git import check_history
 from tools.privacy_guard import check_assets
@@ -140,8 +141,10 @@ def _publish(stage, names):
     if remote != oid:
         raise Blocked('The remote release tag differs from the checked tag.')
     _verified_run(head.decode())
+    # gh splits file#label locally. Keep the checked names for old updaters and direct URLs.
+    uploads = [f'{name}#{asset_label(name, release.VERSION)}' for name in names]
     _run('gh', 'release', 'create', tag, '-R', REPO, '--verify-tag', '--prerelease',
-         '--latest=false', '--title', f'VeoVeo {release.VERSION}', '--notes-file', NOTES, *names, cwd=stage)
+         '--latest=false', '--title', f'VeoVeo {release.VERSION}', '--notes-file', NOTES, *uploads, cwd=stage)
 
 
 def review(assets, notes, *, publish=False):
@@ -152,6 +155,14 @@ def review(assets, notes, *, publish=False):
     with TemporaryDirectory() as tmp:
         stage = Path(tmp)
         _snapshot(notes, stage / NOTES)
+        # Check exactly the bytes that will serve as the public release page.
+        page = stage / NOTES
+        if page.stat().st_size > 125000:
+            raise Blocked('Release notes are too large.')
+        content = format_notes(page.read_bytes().decode('utf-8'), release.VERSION, spk)
+        if len(content.encode('utf-8')) > 125000:
+            raise Blocked('Release notes are too large.')
+        page.write_bytes(content.encode('utf-8'))
         hashes = {name: _snapshot(assets / name, stage / name) for name in names}
         _integrity(stage, hashes, app, spk, pem)
         check_assets([stage / name for name in [NOTES, *names]])

@@ -96,6 +96,12 @@ Include both optional captioning assets in the 0.9.20 release. Verify the compre
 
 Include `VeoVeo-Writer-0.9.20-linux-amd64.gz`, `VeoVeo-Writer-0.9.20-linux-arm64.gz` and `VeoVeo-Writer-Notices.txt`. See [the build script](../tools/build_writer.py), [the change to FFmpeg](../tools/ffmpeg-5.1.9-rtsp.patch) and the source archive. The ARM64 writer is for compatible Linux deployments. The DSM installer remains x86-64.
 
+## Download names
+
+The release page starts with one choice each for a Synology NAS, a Mac and a Windows PC. Write changes, important limits and upgrade steps in the notes. The publisher adds the table to its temporary copy before privacy review. Keep the same download labels in the [English](../README.md#downloads) and [Spanish](ES.md#descargas) pages.
+
+GitHub displays **VeoVeo**, the version and the platform. After download the local filename can also include a build number or architecture. Keep that filename for checksum checks. The updater, optional components, verification tools and source bundles use exact file paths. Update [the labels](../tools/downloads.py) and tests when adding a platform. Keep technical assets out of the main table.
+
 ## Privacy and publication
 
 1. [Install both Git hooks](../CONTRIBUTING.md#before-your-first-commit) in each full clone. Run the tests. Build from the same commit that will be tagged. The kit, app and DSM builders inspect their output before handing it off. The application ZIP is checked before signing.
