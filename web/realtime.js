@@ -574,7 +574,7 @@ function openPeer(p,play,fail){
     if(failure&&failure!==previous)failure.ice={...ice};
     closed=true;
     clearTimeout(lateSample);
-    clearTimeout(renewRetry);
+    clearTimeout(renewRetry?.timer);
     clearTimeout(deadline);clearInterval(timer);clearTimeout(disconnected);clearTimeout(statsTimer);
     abort.abort();
     pc.close();
@@ -660,8 +660,9 @@ function openPeer(p,play,fail){
     }
     statsTimer=setTimeout(pollStats,p.measuringDelay?600:3000);
     const check=async(failedAt=null)=>{
-      if(closed||checking||document.hidden)return;
-      clearTimeout(renewRetry);
+      // Stall probes and the heartbeat share one retry. An extra check
+      // must not restart the grace period for a stationary picture.
+      if(closed||checking||document.hidden||renewRetry)return;
       checking=true;
       try{
         await api(path,{action:'renew',viewer});
@@ -674,8 +675,12 @@ function openPeer(p,play,fail){
         const transient=['TypeError','NetworkError','AbortError'].includes(err?.name);
         const playing=transient&&p.ready&&(p.frameAt>failedAt||p.livePictureAt>failedAt);
         if(err?.code!=='ended'&&!p.leaseExpired()&&(failedAt===null||playing)){
-          const stamp=performance.now();
-          renewRetry=setTimeout(()=>check(stamp),failedAt===null?750:1500);
+          const stamp=performance.now(),delay=failedAt===null?750:1500;
+          const timer=setTimeout(()=>{
+            renewRetry=null;
+            check(stamp);
+          },delay);
+          renewRetry={timer,stamp,due:Date.now()+delay};
         }else{
           p.publisherEnded=err?.code==='ended';
           fail(t('WebRTC session ended','La sesión WebRTC terminó'));
@@ -684,7 +689,15 @@ function openPeer(p,play,fail){
       finally{checking=false;}
     };
     // A return just before expiry cannot wait for the next periodic tick.
-    p.resumeLease=()=>{if(Date.now()-renewedAt>=7000)check();};
+    p.resumeLease=()=>{
+      if(closed||document.hidden||Date.now()-renewedAt<7000)return;
+      if(renewRetry&&renewRetry.due>=renewedAt+25000){
+        const {timer,stamp}=renewRetry;
+        clearTimeout(timer);
+        renewRetry=null;
+        check(stamp);
+      }else check();
+    };
     // A dead publisher may stop presenting frames without an ICE event.
     // Ask the recorder once per interruption before giving up on the peer.
     p.checkStall=()=>{sample();check();};

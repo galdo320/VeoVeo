@@ -44,7 +44,7 @@ function clock() {
   };
 }
 
-async function connect(t, {tracks = ['video', 'audio'], audio = true, failStats = false} = {}) {
+async function connect(t, {tracks = ['video', 'audio'], audio = true, failStats = false, holdRenewal = false} = {}) {
   const {timers, advance} = clock();
   const p = {c: {id: 'gate', audio, audio_codec: 'aac'}, video: {srcObject: null}, ready: false};
   const result = {p, advance, failures: [], plays: 0, renewals: 0, stats: 0, document: {hidden:false}};
@@ -89,6 +89,23 @@ async function connect(t, {tracks = ['video', 'audio'], audio = true, failStats 
       return {ok: true};
     },
   });
+  if (holdRenewal) {
+    const listener={addEventListener(){}};
+    const http=vm.createContext({
+      ...timers, AbortController, URLSearchParams, window:{}, navigator:{language:'en'},
+      location:{protocol:'http:',search:''}, document:{querySelector:()=>listener}, matchMedia:()=>listener,
+      fetch:async (path,{body,signal})=>{
+        if (JSON.parse(body).action==='renew'&&++result.renewals===1) {
+          result.waiting=signal;
+          const held=()=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)));
+          return holdRenewal==='headers'?held():{ok:true,json:held};
+        }
+        return {ok:true,json:async()=>({ok:true})};
+      },
+    });
+    vm.runInContext(readFileSync(join(__dirname,'../web/core.js'),'utf8'),http);
+    context.api=http.api;
+  }
   player.runInContext(context);
   context.openPeer(p, () => {
     result.plays++;
@@ -261,6 +278,103 @@ test('a network retry needs fresh video and cannot extend an expired lease',asyn
   await moving.advance(1500);
   assert.deepEqual(moving.failures,['WebRTC session ended']);
   assert.ok(moving.renewals<=20);
+});
+
+test('a hanging renewal cannot consume the entire lease while pictures advance',async t=>{
+  for(const holdRenewal of ['headers','body']){
+    const s=await connect(t,{holdRenewal});
+    const stream=s.p.video.srcObject;
+    await s.advance(7000);
+    assert.equal(s.renewals,1);
+    s.p.frameAt=7000;
+    await s.advance(2999);
+    assert.equal(s.waiting.aborted,false);
+    await s.advance(1);
+    assert.equal(s.waiting.aborted,true);
+    s.p.frameAt=10000;
+    await s.advance(750);
+    assert.equal(s.renewals,2);
+    assert.equal(s.p.video.srcObject,stream);
+    assert.deepEqual(s.failures,[]);
+    assert.equal(s.plays,1);
+  }
+});
+
+test('a stall just before the heartbeat cannot reset the retry for a frozen picture',async t=>{
+  const s=await connect(t);
+  s.noNetwork=true;
+  await s.advance(6984);
+  s.p.frameAt=6983;
+  s.p.checkStall();
+  await flush();
+  await s.advance(16);
+  assert.equal(s.renewals,1);
+  await s.advance(733);
+  s.p.checkStall();
+  await flush();
+  assert.equal(s.renewals,1);
+  await s.advance(1);
+  assert.equal(s.renewals,2);
+  assert.deepEqual(s.failures,['WebRTC session ended']);
+});
+
+test('repeated probes keep the same retry and require another visible frame',async t=>{
+  const s=await connect(t);
+  const stream=s.p.video.srcObject;
+  s.noNetwork=true;
+  await s.advance(7000);
+  for(let i=1;i<=8;i++){
+    await s.advance(250);
+    s.p.checkStall();
+    s.p.resumeLease();
+    await flush();
+    assert.equal(s.renewals,i<3?1:2);
+    if(i===2)s.p.livePictureAt=7500;
+  }
+  assert.deepEqual(s.failures,[]);
+  assert.equal(s.p.video.srcObject,stream);
+  await s.advance(250);
+  assert.equal(s.renewals,3);
+  assert.deepEqual(s.failures,['WebRTC session ended']);
+});
+
+test('a retry skipped while hidden does not block renewal on return',async t=>{
+  const s=await connect(t);
+  s.noNetwork=true;
+  await s.advance(7000);
+  s.document.hidden=true;
+  await s.advance(17200);
+  assert.equal(s.renewals,1);
+  s.noNetwork=false;
+  s.document.hidden=false;
+  s.p.resumeLease();
+  await flush();
+  await s.advance(2000);
+  assert.equal(s.renewals,2);
+  assert.equal(s.p.leaseExpired(),false);
+  assert.deepEqual(s.failures,[]);
+});
+
+test('a foreground return can bring a pending retry forward just before expiry',async t=>{
+  const s=await connect(t);
+  s.document.hidden=true;
+  await s.advance(24400);
+  s.document.hidden=false;
+  s.noNetwork=true;
+  s.p.checkStall();
+  await flush();
+  s.document.hidden=true;
+  await s.advance(300);
+  s.document.hidden=false;
+  s.noNetwork=false;
+  s.p.resumeLease();
+  s.p.resumeLease();
+  await flush();
+  assert.equal(s.renewals,2);
+  await s.advance(1000);
+  assert.equal(s.renewals,2);
+  assert.equal(s.p.leaseExpired(),false);
+  assert.deepEqual(s.failures,[]);
 });
 
 test('an explicit end wins immediately, including during a transport retry',async t=>{

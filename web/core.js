@@ -138,7 +138,11 @@ async function api(path, data, method = data ? 'POST' : 'GET') {
   if (demo) throw Error('Demo');
   const abort=new AbortController();
   const cameraRequest=path.startsWith('cameras/')&&!path.endsWith('/preview')||path==='cameras';
-  const deadline=setTimeout(()=>abort.abort(),cameraRequest?100000:path==='ai'&&data?.action==='enroll'?45000:15000);
+  // A lost renewal must leave time to retry within the 25 s viewer lease.
+  // Camera setup and discovery still need their longer deadline.
+  const renewal=path.endsWith('/webrtc')&&data?.action==='renew';
+  const deadline=setTimeout(()=>abort.abort(),
+    renewal?3000:cameraRequest?100000:path==='ai'&&data?.action==='enroll'?45000:15000);
   let response,result;
   try {
     response = await fetch('/api/'+path,{method,cache:'no-store',signal:abort.signal,mode:'same-origin',
