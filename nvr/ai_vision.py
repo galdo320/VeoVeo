@@ -34,12 +34,11 @@ _SIDE = 416
 _THRESHOLD = 0.40
 
 
-def smeared(gray):
-    """A lost slice can repeat one textured line all the way to the bottom.
+def smeared(gray, *, thumbnail=False):
+    """Look for a lost slice that repeats a textured line down to the bottom.
 
-    Match a sudden change to many nearly identical rows across the image.
-    A smooth sky, dark floor or a single vertical post isn't sufficient.
-    Work at 160 x 90 so the threshold is independent of the source size.
+    The motion and AI paths sample 160 columns by 90 rows. Saved thumbnails
+    retain half the source height so a short band has several samples.
     """
     pixels = gray.astype(np.int16, copy=False)
     vertical = np.abs(np.diff(pixels, axis=0))
@@ -47,13 +46,26 @@ def smeared(gray):
     if not len(varied):
         return False
     start = int(varied[-1]) + 1
-    if start < 3 or len(pixels) - start < 6:
+    row = pixels[-1]
+    contrast = np.abs(np.diff(row))
+    if np.count_nonzero(contrast > 5) < 12:
         return False
-    tail = pixels[start:]
-    contrast = np.abs(np.diff(tail[-1]))
-    return (np.count_nonzero(contrast > 5) >= 12 and
-            np.count_nonzero(np.ptp(tail, axis=0) > 6) <= 8 and
-            np.mean(vertical[max(0, start-10):start] > 4) >= .08)
+    repeated = (start >= 3 and len(pixels) - start >= (3 if thumbnail else 6)
+                and np.count_nonzero(np.ptp(pixels[start:], axis=0) > 6) <= 8
+                and np.mean(vertical[max(0, start-10):start] > 4) >= .08)
+    if not repeated and thumbnail and len(vertical) >= 13:
+        # A JPEG block can span the transition and leave small differences
+        # between repeated rows. Require a sharp drop in vertical detail and
+        # strong horizontal texture, even after allowing for compression.
+        noise = vertical[-3:].mean()
+        above = vertical[-13:-3].mean()
+        repeated = noise <= 3.5 and noise < above * .28 and contrast.mean() > 5 * noise
+    if not repeated:
+        return False
+    # A fence or grille can repeat the same pattern in both directions.
+    # Only check horizontal periodicity for suspected damage.
+    return not any(np.mean(np.abs(row[step:] - row[:-step])) <= 1.5
+                   for step in range(2, min(25, len(row) // 2)))
 
 
 def jpeg_size(data):

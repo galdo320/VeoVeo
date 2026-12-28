@@ -72,15 +72,17 @@ def _intact(data):
     if width > 1024 or height > 1024:
         return False
     # An otherwise complete JPEG may already contain a concealed decoder
-    # error. An end marker or byte count alone cannot establish quality.
+    # error. Preserve four samples of an eight-row band across aspect ratios.
+    rows = max(1, height // 2)
     cmd = [C.FFMPEG, '-nostdin', '-loglevel', 'error', '-filter_threads', '1',
            '-threads', '1', '-err_detect', 'explode', '-protocol_whitelist', 'pipe',
-           '-f', 'mjpeg', '-i', 'pipe:0', '-an', '-vf', 'scale=160:90:flags=area',
+           '-f', 'mjpeg', '-i', 'pipe:0', '-an', '-vf', f'scale=160:{rows}:flags=area',
            '-frames:v', '1', '-pix_fmt', 'gray', '-threads', '1', '-f', 'rawvideo', 'pipe:1']
     result = subprocess.run(cmd, input=data, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, timeout=2)
-    valid = (not result.returncode and len(result.stdout) == 160 * 90 and
-             not ai_vision.smeared(np.frombuffer(result.stdout, np.uint8).reshape(90, 160)))
+    valid = (not result.returncode and len(result.stdout) == 160 * rows and
+             not ai_vision.smeared(np.frombuffer(result.stdout, np.uint8).reshape(rows, 160),
+                                   thumbnail=True))
     with _check_lock:
         _checks[digest] = valid
         while len(_checks) > 512:

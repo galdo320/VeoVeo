@@ -346,21 +346,37 @@ class PlaybackTests(unittest.TestCase):
         scene = rng.integers(15, 235, size=(360, 640), dtype=np.uint8)
 
         def photo(pixels):
+            height, width = pixels.shape
             return subprocess.run([
                 C.FFMPEG, '-nostdin', '-v', 'error', '-filter_threads', '1',
-                '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', '640x360', '-i', 'pipe:0',
+                '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', f'{width}x{height}', '-i', 'pipe:0',
                 '-frames:v', '1', '-c:v', 'mjpeg', '-q:v', '6', '-threads', '1',
                 '-f', 'image2pipe', 'pipe:1'], input=pixels.tobytes(), stdout=subprocess.PIPE,
                 check=True, timeout=10).stdout
 
         original = photo(scene)
         self.assertTrue(event_video._intact(original))
-        for cut in (84, 175, 320):
+        # A 1520p camera produces a 362-row preview. Its final JPEG
+        # block straddles the edge of an eight-row dropout.
+        for height in (270, 362, 480):
+            frame = rng.integers(15, 235, size=(height, 640), dtype=np.uint8)
+            self.assertTrue(event_video._intact(photo(frame)), height)
+            frame[-8:] = frame[-9]
+            self.assertFalse(event_video._intact(photo(frame)), height)
+        # Include damage limited to the final JPEG block. The last case
+        # also exercises the authenticated recovery path below.
+        for cut in (84, 175, 320, 340, 344, 348, 352):
             damaged = scene.copy()
             damaged[cut:] = scene[cut-1]
             broken = photo(damaged)
             self.assertFalse(event_video._intact(broken), cut)
         scene[95:] = 30
+        self.assertTrue(event_video._intact(photo(scene)))
+        scene[95:, 310:325] = 180
+        self.assertTrue(event_video._intact(photo(scene)))
+        # A uniform, regularly spaced fence has repeated verticals too.
+        scene[95:] = 120
+        scene[95:, ::12] = 30
         self.assertTrue(event_video._intact(photo(scene)))
         self.assertFalse(event_video._intact(original[:-120]))
         thumb = self.root/C.THUMB_DIRNAME/'east'/f'{self.start}.jpg'
