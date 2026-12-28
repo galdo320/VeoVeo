@@ -363,6 +363,14 @@ class PlaybackTests(unittest.TestCase):
             self.assertTrue(event_video._intact(photo(frame)), height)
             frame[-8:] = frame[-9]
             self.assertFalse(event_video._intact(photo(frame)), height)
+        # Recovery downsizes a 1520p frame to 318 x 180. A 32-line loss
+        # then spans only four lines and must not be sampled down again.
+        recovery = scene[:180, :318].copy()
+        self.assertTrue(event_video._intact(photo(recovery)))
+        recovery[-4:] = recovery[-5]
+        self.assertFalse(event_video._intact(photo(recovery)))
+        recovery[-40:] = 22
+        self.assertTrue(event_video._intact(photo(recovery)))
         # Include damage limited to the final JPEG block. The last case
         # also exercises the authenticated recovery path below.
         for cut in (84, 175, 320, 340, 344, 348, 352):

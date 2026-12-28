@@ -72,8 +72,9 @@ def _intact(data):
     if width > 1024 or height > 1024:
         return False
     # An otherwise complete JPEG may already contain a concealed decoder
-    # error. Preserve four samples of an eight-row band across aspect ratios.
-    rows = max(1, height // 2)
+    # error. The recovery decoder already scales to at most 180 rows.
+    # Keep those rows intact so even a four-row band remains detectable.
+    rows = height if height <= 180 else height // 2
     cmd = [C.FFMPEG, '-nostdin', '-loglevel', 'error', '-filter_threads', '1',
            '-threads', '1', '-err_detect', 'explode', '-protocol_whitelist', 'pipe',
            '-f', 'mjpeg', '-i', 'pipe:0', '-an', '-vf', f'scale=160:{rows}:flags=area',

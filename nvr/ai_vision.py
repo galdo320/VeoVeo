@@ -37,8 +37,8 @@ _THRESHOLD = 0.40
 def smeared(gray, *, thumbnail=False):
     """Look for a lost slice that repeats a textured line down to the bottom.
 
-    The motion and AI paths sample 160 columns by 90 rows. Saved thumbnails
-    retain half the source height so a short band has several samples.
+    The motion and AI paths sample 160 columns by 90 rows. Thumbnails
+    retain more rows to detect short bands after scaling.
     """
     pixels = gray.astype(np.int16, copy=False)
     vertical = np.abs(np.diff(pixels, axis=0))
