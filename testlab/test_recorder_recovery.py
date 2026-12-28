@@ -730,7 +730,7 @@ class WriterRecovery(unittest.TestCase):
         w.progress('Error during demuxing')
         self.assertEqual(w.input_issue, 'Camera input failed')
 
-    def retry_delays(self, failure, attempts=7, *, previously_recording=True):
+    def retry_delays(self, failure, attempts=7, *, previously_recording=True, handshake=0):
         w = self.writer
         w.cam = lambda: self.camera
         w.build_cmd = Mock(return_value=[])
@@ -749,6 +749,7 @@ class WriterRecovery(unittest.TestCase):
                 w.verified = True
                 w.publish('recording')
             elif failure:
+                self.now += handshake
                 w.progress(failure)
                 w.progress('Error opening input file [redacted]')
             return 'Video connection ended'
@@ -776,9 +777,21 @@ class WriterRecovery(unittest.TestCase):
 
     def test_camera_closing_during_rtsp_handshake_has_a_bounded_retry_window(self):
         # Reported by FFmpeg if the camera closes TCP before replying to OPTIONS.
-        waits = self.retry_delays('Error opening input: Invalid data found when processing input', attempts=20)
-        self.assertEqual(waits, [0, .5] + [1] * 15 + [2, 4, 8])
+        waits = self.retry_delays('Error opening input: Invalid data found when processing input', attempts=22)
+        self.assertEqual(waits, [0, .5] + [1] * 5 + [2, 3] + [4] * 9 + [8, 16, 30, 30])
         self.assertEqual(self.writer.stats['last_error'], 'Camera input failed')
+
+    def test_slow_failures_consume_the_reconnect_window(self):
+        # A refusal after 3.1 seconds is still a failure. Counting attempts
+        # instead of elapsed time would keep this camera retrying too fast.
+        waits = self.retry_delays('[tcp] Connection refused', attempts=13, handshake=3.1)
+        self.assertEqual(waits, [0, .5, 1, 2, 4, 4, 4, 4, 4, 8, 16, 30, 30])
+        self.assertEqual(self.writer.stats['last_error'], 'Camera connection refused')
+
+    def test_storage_loss_does_not_enable_rapid_retries(self):
+        with patch.object(record, 'storage_ready', side_effect=lambda: self.now < 160):
+            waits = self.retry_delays('[tcp] Connection reset by peer')
+        self.assertEqual(waits, [0, .5, 1, 2, 4, 8, 16])
 
     def test_cold_start_failure_keeps_backoff(self):
         self.assertEqual(self.retry_delays('', previously_recording=False), [1, 2, 4, 8, 16, 30, 30])

@@ -522,7 +522,7 @@ class Recorder(threading.Thread):
 
     def supervise(self):
         backoff = 1
-        fast_until = 0
+        lost_at = None
         tap_enabled = True
         tap_start_failures = 0
         last = self.stats['last_write_ms']
@@ -648,7 +648,7 @@ class Recorder(threading.Thread):
                 self.clock_check_at = math.inf
             established = self.verified and self.state in ('recording', 'interrupted') and ended - started >= 5
             if established:
-                fast_until = ended + 15
+                lost_at = ended
             self.stats['reconnects'] += 1
             self.stats.update(last_reconnect_ms=ended_ms, last_recovery_ms=0)
             self.publish('blocked' if recording and not storage_ready() else 'reconnecting', reason)
@@ -662,13 +662,17 @@ class Recorder(threading.Thread):
                 # camera. Don't add up to 30 s before trying again. Keep
                 # exponential backoff for immediate refusals or bad access.
                 backoff = .5
-            elif not blocked and ended < fast_until and reason in (
+            elif not blocked and lost_at is not None and ended - lost_at < 45 and reason in (
                     'Video connection ended', 'Camera connection reset',
                     'Camera connection timed out', 'Camera connection refused', 'Camera input failed'):
-                # After a working session drops, the camera may refuse the
-                # next few handshakes or close before the first RTSP reply.
-                # Keep exponential backoff for access and storage errors.
-                backoff = min(backoff, 1)
+                # Outages are often brief. Use the actual time since the
+                # working session ended, including slow handshakes. Keep
+                # retries quick at first, then space them out while the
+                # camera reboots. After 45 s, resume exponential backoff.
+                # Startup, access and storage errors never opt in.
+                age = ended - lost_at
+                ceiling = 1 if age < 5 else 3 if age < 10 else 4
+                backoff = min(backoff, ceiling)
             # A clean EOF already released the input. Skip just the first
             # sleep, preserving the next retry's nonzero backoff.
             clean_end = established and reason == 'Video connection ended' and self.proc.returncode == 0

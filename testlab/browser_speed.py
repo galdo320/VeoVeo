@@ -117,12 +117,35 @@ def exercise(page, url, password, starts):
         # frame delivery gaps even across replacements of a video element.
         stats = page.evaluate("""async rate=>{
             const reads={}, ctx=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+            // WebKit can finish a file before or after setting paused, ahead
+            // of dispatching ended. Require the prepared replacement to
+            // be playing at speed by the next poll, even at the end of a run.
+            function checkPlayback(r,p,now){
+              const v=p.video, previous=r.boundary;
+              r.boundary=null;
+              if(!ui.playing || p.error || v.error || p.dead ||
+                 v.playbackRate*reviewScale(v)!==rate){
+                r.wrong++;
+              }else if(previous){
+                if(now-previous.at>160 || v!==previous.next || v===previous.video ||
+                   v.paused || v.ended || p.base+reviewSeconds(v)*1000<=previous.end)
+                  r.wrong++;
+              }else if(v.paused || v.ended){
+                if(v.ended && p.prepared && p.next && !p.next.error &&
+                   Math.abs(p.base+reviewSeconds(v)*1000-p.end)<=30)
+                  r.boundary={video:v,next:p.next,at:now,end:p.end};
+                else r.wrong++;
+              }
+            }
             function sample(){
               for(const p of players){
                 const v=p.video;
-                if(!p.ready || v.readyState<2 || v.seeking || p.error)continue;
                 const r=reads[p.c.id]??={at:[],maxDelay:0,wrong:0};
-                if(v.playbackRate*reviewScale(v)!==rate||v.paused)r.wrong++;
+                if(!p.ready || v.readyState<2 || v.seeking || p.error){
+                  if(r.boundary || p.error || v.error)r.wrong++;
+                  continue;
+                }
+                checkPlayback(r,p,performance.now());
                 ctx.drawImage(v,0,0,240,24,0,0,240,24);
                 const row=ctx.getImageData(12,12,217,1).data;
                 let q=0;
@@ -136,7 +159,9 @@ def exercise(page, url, password, starts):
             const start=performance.now();
             do{sample();await new Promise(resolve=>setTimeout(resolve,55));}
             while(performance.now()-start<3200);
+            if(Object.values(reads).some(r=>r.boundary))sample();
             return Object.values(reads).map(r=>{
+              if(r.boundary)r.wrong++;
               const a=r.at[0],b=r.at.at(-1);
               return [Number(((b[1]-a[1])/(b[0]-a[0])).toFixed(2)),r.maxDelay,r.wrong,
                 Math.round(b[0]-a[0]),b[1]-ui.seek];
