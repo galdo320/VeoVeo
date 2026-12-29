@@ -2,9 +2,11 @@
 
 VeoVeo is in preview. [Downloads](https://github.com/galdo320/VeoVeo/releases) lists available installers. [Validation notes](docs/VALIDATION.md) describe what has been tested and where more evidence is needed.
 
-## Current work
+## Current preview
 
-**0.9.21 · iPhone and iPad** — Build the native viewer for both screen sizes. Test private pairing, live audio, recording playback, activity and clip export. Keep cameras on a common timeline through brief transport delays. Repair damaged activity pictures from the matching event when possible. Verify the mobile project in both simulators before physical device testing.
+**0.9.21 · Recording accuracy and mobile viewing**
+
+The recorder keeps a shared timeline through brief transport delays. Activity can recover a damaged picture from the matching event when footage is available. The native iPhone and iPad project has simulator coverage for live audio, synchronized review and clip export. It is a separate test build. Use Safari on your phone or tablet for the public preview.
 
 ## Planned
 

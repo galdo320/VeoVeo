@@ -99,6 +99,9 @@ class ComposeDistribution(unittest.TestCase):
 
     def test_internal_media_listeners(self):
         media = yaml.safe_load((ROOT / 'deploy/mediamtx.yml').read_text(encoding='utf-8'))
+        mac = yaml.safe_load((ROOT / 'macos/Service/relay.yml').read_text(encoding='utf-8'))
+        for relay in (media, mac):
+            self.assertEqual(relay['writeQueueSize'], 1024)
         self.assertEqual(media['rtspAddress'], '127.0.0.1:18554')
         self.assertEqual(media['webrtcAddress'], '127.0.0.1:18889')
         self.assertEqual(media['webrtcLocalUDPAddress'], '127.0.0.1:8189')

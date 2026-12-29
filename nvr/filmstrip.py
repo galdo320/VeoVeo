@@ -709,13 +709,18 @@ def _open(row):
         os.close(fd)
 
 
-def _decode(fd, offset):
+def _decode(fd, offset, window=None):
     # The child gets only the open MP4. No supplied URL, credentials, audio
     # streams, HLS playlist, temporary files or extra camera connections.
+    # Accurate input seeking resets the requested instant to zero. Reject a
+    # subsequent decoded picture at or past the exclusive event/gap boundary.
+    if window is not None and window <= 0:
+        raise ValueError('Empty preview window')
+    trim = 'trim=end=%.3f,' % (window / 1000) if window is not None else ''
     cmd = [C.FFMPEG, '-nostdin', '-loglevel', 'error', '-filter_threads', '1',
            '-ss', '%.3f' % (offset / 1000), '-threads', '1', '-protocol_whitelist', 'file',
            '-f', 'mov', '-i', C.media_fd(fd), '-map', '0:v:0', '-an', '-sn', '-dn',
-           '-vf', 'scale=320:180:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1',
+           '-vf', trim + 'scale=320:180:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1',
            '-frames:v', '1', '-threads', '1', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1']
     result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             pass_fds=(fd,), timeout=4)
@@ -726,11 +731,11 @@ def _decode(fd, offset):
     return data
 
 
-def _frame(row, sample, *, event=False):
+def _frame(row, sample, *, event=False, until=None):
     global _next_start
     with _open(row) as (fd, info):
         key = (row['cam'], row['id'], info.st_dev, info.st_ino, info.st_mtime_ns,
-               info.st_size, sample - row['start_ms'])
+               info.st_size, sample - row['start_ms'], until)
         with _lock:
             now = time.monotonic()
             hit = _cache.get(key)
@@ -749,15 +754,18 @@ def _frame(row, sample, *, event=False):
             fix = timing_fix(fd, row['dur_ms'], playback=True)
             if fix and 0 < offset < fix.duration_ms:
                 offset += fix.shift_ms
+            # A clip using the original clock may have an unshifted first frame.
+            # Limit the window before rescaling so no later event can appear.
+            bounds = () if until is None else (until - sample,)
             if fix and (fix.rebuilt or fix.paced):
                 if (offset >= fix.duration_ms or info.st_size > 96 * 1024**2 or
                         C.disk_usage(C.CACHE_DIR)[1] < info.st_size + 96 * 1024**2):
                     return None
                 with tempfile.TemporaryFile(dir=C.CACHE_DIR) as copy:
                     copy_timed(fd, copy, fix)
-                    data = _decode(copy.fileno(), offset)
+                    data = _decode(copy.fileno(), offset, *bounds)
             else:
-                data = _decode(fd, offset)
+                data = _decode(fd, offset, *bounds)
             with _lock:
                 _cache[key] = (time.monotonic() + 120, data)
                 _cache.move_to_end(key)

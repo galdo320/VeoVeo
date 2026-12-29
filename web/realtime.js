@@ -111,15 +111,17 @@ function sharedBufferRise(p,stamp,group){
   }
   return count>=2&&high-low<=110;
 }
+function waitingForWall(p,stamp,group){
+  if(!sharedBufferRise(p,stamp,group))return false;
+  p.sharedRiseAt??=stamp;
+  return stamp-p.sharedRiseAt<6500;
+}
 function tryFresherRTC(p,stamp,adopt,group){
   if(checkingLatency||p.cancelProbe||p.ice?.source!=='tap'||!p.ready||p.dead||p.error||
       !(p.slowWindows>=3)||stamp-(p.bufferWindow?.stamp||0)>4000||
       stamp<(p.recovery.bufferRetryAt||0)||stamp<(p.probeAfter||0)||
       document.hidden||ui.seek!==null||!wantsRTC(p))return;
-  if(sharedBufferRise(p,stamp,group)){
-    p.sharedRiseAt??=stamp;
-    if(stamp-p.sharedRiseAt<6500)return;
-  }
+  if(waitingForWall(p,stamp,group))return;
   p.recovery.bufferRetryAt=stamp+90000;
   checkingLatency=p;
   probeRTC(p,adopt,true);
@@ -224,6 +226,14 @@ function probeRTC(current,adopt,latency=false,sound=false){
           current.recovery.audioSwitches=(current.recovery.audioSwitches||0)+1;
         }
         if(latency){
+          // Opening a second receiver can take several seconds. Check
+          // the current wall again before moving just one camera ahead.
+          // Release the extra decoder if the original pictures now agree.
+          const stamp=performance.now();
+          if(typeof players!=='undefined'&&waitingForWall(current,stamp,players)){
+            current.recovery.bufferRetryAt=Math.min(current.sharedRiseAt+6500,stamp+2000);
+            return cancel();
+          }
           p.measuringDelay=false;
           current.recovery.bufferSwitches=(current.recovery.bufferSwitches||0)+1;
           current.recovery.bufferRetryAt=performance.now()+45000;
@@ -390,7 +400,38 @@ function recoverPicture(p,path,viewer,recording=null){
   if(!visible())return;
   const frame=()=>recording?p.lastFrame:(p.frameAt??p.previewAt);
   const abort=new AbortController(), initial=frame();
-  let showing,pending,note,timer,last=initial;
+  let showing,pending,note,timer,last=initial,lastPicture;
+  let returning,cleanSince,baseline,polled=-Infinity,catchingUp=false;
+  function sampleKeys(stamp){
+    if(stamp-polled<180)return;
+    polled=stamp;
+    p.sampleRTC?.();
+  }
+  function primaryReady(stamp){
+    // After a missing reference picture, a decoder can present old blocks
+    // with new timestamps. Wait for a clean run after an independent frame.
+    // Some browsers omit the keyframe count. Bound the wait in either case.
+    if(returning==null||stamp-last>215){
+      returning=stamp;
+      cleanSince=null;
+    }
+    const keys=p.ice?.video?.keyFramesDecoded;
+    if(Number.isSafeInteger(baseline)&&keys>baseline)cleanSince??=stamp;
+    else{
+      cleanSince=null;
+      sampleKeys(stamp);
+    }
+    // The tap can be several frames ahead of WebRTC's playout buffer.
+    // Stop replacing the last still while clean video catches up. Keep
+    // the still's original expiry, even if primary frames stop again.
+    const elapsed=stamp-returning;
+    catchingUp=cleanSince!=null||elapsed>=830;
+    if(catchingUp){
+      clear(pending);
+      pending=null;
+    }
+    return elapsed>=1150||(cleanSince!=null&&stamp-cleanSince>=125&&stamp-lastPicture>=310);
+  }
   function clear(img){
     if(!img)return;
     img.onload=img.onerror=null;
@@ -410,13 +451,36 @@ function recoverPicture(p,path,viewer,recording=null){
     clear(showing);
     note?.remove();
   }
+  function expire(){
+    // Ending a still's display must not uncover an older frozen video
+    // frame. Drop the pixels and freshness clock now. Allow one bounded
+    // gap on the same reader while the decoder and audio keep running.
+    if(recording||initial==null||p.dead||document.hidden||p.video.paused||
+       !p.video.isConnected||p.video.parentNode!==p.media||
+       p.video===document.pictureInPictureElement||!visible())return stop();
+    clear(showing);
+    showing=null;
+    p.livePictureAt=null;
+    note.className='picturePending';
+    note.textContent=t('Recovering video…','Recuperando video…');
+    clearTimeout(timer);
+    timer=setTimeout(stop,1650);
+  }
   // A burst of queued pictures can reach the screen immediately before a
   // damaged keyframe. Bound the grace period by time, independent of fps.
   // Never leave the overlay up or extend the original start-up deadline.
   p.primaryDuringRecovery=stamp=>{
-    if(initial==null||(showing&&!recording)||stamp-initial>650||stamp<=last||frame()!==last||
+    if(initial==null||stamp<=last||frame()!==last||
        p.dead||document.hidden||p.video.paused||!p.video.isConnected||
        p.video.parentNode!==p.media||p.video===document.pictureInPictureElement||!visible())return stop();
+    if(lastPicture!=null&&!recording){
+      if((returning==null&&stamp-last<450)||primaryReady(stamp))return stop();
+      // Only fresh, dimension-checked pictures may extend the display
+      // timer. Advancing primary callbacks cannot keep a stale image up.
+      last=stamp;
+      return;
+    }
+    if(stamp-initial>650)return stop();
     clear(pending);
     pending=null;
     if(showing){
@@ -431,7 +495,8 @@ function recoverPicture(p,path,viewer,recording=null){
   };
   function show(bytes,at){
     if(abort.signal.aborted||p.dead||document.hidden||frame()!==last||p.video.paused)return stop();
-    if(last!==initial&&performance.now()-last<Math.max(225,recording?160/recording.speed:0))return;
+    if(catchingUp&&performance.now()-last<=215)return;
+    if(returning==null&&last!==initial&&performance.now()-last<Math.max(225,recording?160/recording.speed:0))return;
     clear(pending);
     const img=pending=new Image();
     img.alt='';
@@ -452,19 +517,25 @@ function recoverPicture(p,path,viewer,recording=null){
       }
       if(!note){
         note=document.createElement('span');
-        note.className='pictureNotice';
-        note.textContent=t('Recovering · Picture may be incomplete','Recuperando · La imagen puede estar incompleta');
         p.media.append(note);
       }
+      note.className='pictureNotice';
+      note.textContent=t('Recovering · Picture may be incomplete','Recuperando · La imagen puede estar incompleta');
       p.media.insertBefore(img,note);
       // Keep this separate from the primary frame clock. The decoder and
       // stall watchdog must still notice when the original feed recovers.
-      if(!recording)p.livePictureAt=performance.now();
+      if(!recording){
+        lastPicture=p.livePictureAt=performance.now();
+        if(returning==null){
+          baseline=p.ice?.video?.keyFramesDecoded;
+          sampleKeys(p.livePictureAt);
+        }
+      }
       clear(showing);
       pending=null;
       showing=img;
       clearTimeout(timer);
-      timer=setTimeout(stop,550);
+      timer=setTimeout(expire,550);
     };
     img.onerror=stop;
     img.src=URL.createObjectURL(new Blob([bytes],{type:'image/jpeg'}));
@@ -511,7 +582,12 @@ function recoverPicture(p,path,viewer,recording=null){
          frame()===initial&&!p.dead&&!document.hidden)p.checkStall?.();
       if(r.ok&&r.body?.getReader&&r.headers.get('Content-Type')==='application/octet-stream')
         return readRecovery(r.body.getReader(),recording?timed:show,!!recording);
-    }).catch(()=>{}).finally(stop);
+    }).catch(()=>{}).finally(()=>{
+      // EOF can arrive between a still and the next keyframe. Keep the
+      // original expiry and decoder checks, without opening another lease.
+      if(recording||lastPicture==null||initial==null||p.dead||document.hidden||
+         p.video.paused||!p.video.isConnected||p.video.parentNode!==p.media)return stop();
+    });
 }
 
 // Give every receiver in a live wall the same small audio and video

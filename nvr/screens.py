@@ -79,7 +79,7 @@ def public_state(state):
     for cam in cams:
         cam.update(motion={'zones': [], 'enabled': False}, streams=[], diagnostics={})
     settings = {k: state['settings'][k] for k in ('timezone', 'utc_offset_seconds', 'time_format',
-                'segment_seconds') if k in state['settings']}
+                'segment_seconds', 'home_name') if k in state['settings']}
     return dict(viewer=True, cameras=cams, settings=settings, version=state['version'],
                 now=state['now'], webrtc=state['webrtc'], alerts=[], storage={},
                 health={k: state['health'][k] for k in ('ok', 'workers_ok', 'workers_total', 'connections_ok')})

@@ -81,7 +81,7 @@ def archive(work, out):
         require(stat.S_IMODE((restored/"Contents/MacOS/VeoVeo").stat().st_mode) & 0o111, "Not executable")
         media_sources(folder / (LABEL + "-media-sources.zip"), work / "downloads")
         guard.check_assets([main, folder / (LABEL + "-media-sources.zip")])
-        shutil.copyfile(HERE.parent / "README.md", folder / "LEEME.md")
+        shutil.copyfile(HERE.parent / "README.md", folder / "README.md")
         for f in folder.iterdir():
             require(not f.is_symlink(), "Unexpected output link")
         manifest = "".join(f"{digest(f)}  {f.name}\n" for f in sorted(folder.iterdir()) if f.is_file())

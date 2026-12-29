@@ -2,6 +2,7 @@
 from datetime import datetime
 import threading
 import time
+import unicodedata
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import common as C
 
@@ -27,13 +28,24 @@ def preferences():
             values.update(timezone=override, utc_offset_seconds=int(datetime.now(tz).utcoffset().total_seconds()))
         except ValueError:
             override = ''
-    values.update(display_zone=override, host_zone=C.clock.NAME,
+    values.update(display_zone=override, host_zone=C.clock.NAME, home_name=C.setting('home_name', ''),
                   time_format=C.setting('time_format', '12'), alert_delay=int(C.setting('alert_delay', '30')))
     values.update({k: C.setting(k, '0' if k == 'allow_fallback' else '1') == '1' for k in SWITCHES})
     return values
 
 
 def apply_settings(data):
+    if 'home_name' in data:
+        value = data['home_name']
+        if (not isinstance(value, str) or len(value) > 48 or
+                any(unicodedata.category(ch) in ('Cc', 'Cs', 'Zl', 'Zp') or
+                    unicodedata.bidirectional(ch) in ('LRE', 'RLE', 'LRO', 'RLO', 'PDF', 'LRI', 'RLI', 'FSI', 'PDI')
+                    for ch in value)):
+            raise ValueError('Use a single line of up to 48 characters for the home name.')
+        name = unicodedata.normalize('NFC', value.strip())
+        if name and not any(unicodedata.category(ch)[0] in 'LNPS' for ch in name):
+            raise ValueError('Enter a visible home name or leave the field empty.')
+        C.set_setting('home_name', name)
     if 'time_format' in data:
         if data['time_format'] not in ('12', '24'):
             raise ValueError('Choose a 12 or 24 hour clock.')

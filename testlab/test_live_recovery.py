@@ -9,6 +9,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -129,6 +130,7 @@ class Recovery(unittest.TestCase):
             viewers={'key':(self.session,time.monotonic()+20,'live-lease')})
         self.enterContext(patch.object(realtime, '_pool', {'gate':self.source}))
         self.enterContext(patch.object(bridge, '_workers', {}))
+        self.enterContext(patch.object(bridge, '_playing', set()))
         self.enterContext(patch.object(bridge, '_next_start', {}))
         self.handler = Mock(wfile=io.BytesIO())
         self.handler.session.return_value = self.session
@@ -216,6 +218,89 @@ class Recovery(unittest.TestCase):
                 two.join(2)
             self.assertFalse(bridge._workers)
             self.assertIsNone(bridge._subscribe('b','too-soon'))
+
+    def test_one_live_wall_can_recover_four_feeds_for_one_short_burst(self):
+        ready = threading.Event()
+        def wait(cid, needed):
+            ready.wait(3)
+            yield from ()
+        for cid in 'abcde':
+            realtime._pool[cid] = SimpleNamespace(cid=cid, origin='tap', done=threading.Event(),
+                viewers={cid:(self.session, time.monotonic()+20, 'local')})
+        workers = []
+        with patch.object(bridge, '_pictures', wait), patch.object(bridge, '_group_headroom') as budget:
+            try:
+                for cid in 'ab':
+                    workers.append(bridge._subscribe(cid, cid, self.session))
+                self.assertIsNone(bridge._subscribe('c', 'c', dict(self.session)))
+                budget.assert_not_called()
+                budget.return_value = False
+                self.assertIsNone(bridge._subscribe('c', 'c', self.session))
+                budget.return_value = True
+                self.assertIsNone(bridge._subscribe('c', 'unknown', self.session))
+                for cid in 'cd':
+                    worker = bridge._subscribe(cid, cid, self.session)
+                    self.assertIsNotNone(worker)
+                    workers.append(worker)
+                    self.assertLessEqual(worker.until-worker.started_at, 3)
+                self.assertIsNone(bridge._subscribe('e', 'e', self.session))
+                self.assertIs(bridge._subscribe('c', 'shared', self.session), workers[2])
+                self.assertEqual(len(bridge._workers), 4)
+                self.assertFalse(bridge._available('playback'))
+            finally:
+                ready.set()
+                for worker in workers:
+                    worker.join(2)
+            self.assertFalse(bridge._workers)
+
+    def test_live_burst_stays_bounded_across_playback_and_revocation(self):
+        workers = [bridge._Decoder(cid, self.session) for cid in 'ab']
+        for item in workers:
+            item.readers.add(item.cid)
+            bridge._workers[item.cid] = item
+        self.assertTrue(bridge._group_burst(self.session))
+        bridge._playing.add('past')
+        self.assertFalse(bridge._group_burst(self.session))
+        bridge._playing.clear()
+        def revoke(_):
+            self.assertFalse(bridge._guard.locked())
+            self.session['revoked'] = True
+            return True
+        with patch.object(bridge, '_group_headroom', revoke):
+            self.assertIsNone(bridge._subscribe('gate', 'key', self.session))
+        self.assertNotIn('gate', bridge._workers)
+        workers[0].started_at -= 2
+        self.assertFalse(bridge._group_burst(self.session))
+
+    def test_extra_live_work_yields_to_the_recorder_and_container_limits(self):
+        from nvr import ai_worker
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bridge, 'Path', return_value=Path(tmp)), \
+             patch.object(os, 'sched_getaffinity', create=True, return_value=set(range(4))) as cores, \
+             patch.object(ai_worker, 'reserve', return_value=1 << 30) as memory, \
+             patch.object(bridge.record_health, 'read') as health, patch.object(bridge.C, 'now_ms', return_value=9_000):
+            health.return_value = dict(active=True, valid=True, last_write_ms=8_000)
+            self.assertTrue(bridge._group_headroom('d'))
+            health.return_value['last_write_ms'] = 1_000
+            self.assertFalse(bridge._group_headroom('d'))
+            health.return_value['last_write_ms'] = 8_000
+            health.return_value['valid'] = False
+            self.assertFalse(bridge._group_headroom('d'))
+            health.return_value['valid'] = True
+            cores.return_value = {0, 1}
+            self.assertFalse(bridge._group_headroom('d'))
+            cores.return_value = set(range(4))
+            memory.return_value -= 1
+            self.assertFalse(bridge._group_headroom('d'))
+            memory.return_value += 1
+            cpu = Path(tmp) / 'cpu'
+            cpu.mkdir()
+            (cpu/'cpu.cfs_period_us').write_text('100000')
+            (cpu/'cpu.cfs_quota_us').write_text('200000')
+            self.assertFalse(bridge._group_headroom('d'))
+            for quota, allowed in [('max 100000', True), ('200000 100000', False),
+                                   ('400000 100000', True), ('unknown', False)]:
+                (Path(tmp)/'cpu.max').write_text(quota)
+                self.assertEqual(bridge._group_headroom('d'), allowed)
 
     def test_session_rechecked_and_no_cache_or_extra_frames_after_logout(self):
         worker = bridge._Decoder('gate')

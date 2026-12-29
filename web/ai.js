@@ -52,7 +52,7 @@ function refreshAIDetail(){
   if(!fresh)return;
   const changed=JSON.stringify(fresh.ai)!==JSON.stringify(openedEvent.ai);
   if(changed)openedEvent.ai=fresh.ai;
-  if(fresh.frame_ms&&fresh.frame_ms!==openedEvent.frame_ms){
+  if(fresh.frame_ms!==openedEvent.frame_ms||fresh.thumb!==openedEvent.thumb){
     Object.assign(openedEvent,{frame_ms:fresh.frame_ms,region:fresh.region,thumb:fresh.thumb});
     updateEventPhoto(openedEvent,$('.eventMovie video',modal));
   }

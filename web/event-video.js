@@ -218,28 +218,84 @@ function compareEvent(video,photo,ev,plan,button,note){
   if(video.requestVideoFrameCallback){
     function tick(_,data){
       if(done||!video.isConnected)return;
-      sample(data.mediaTime*reviewScale(video));
+      if(currentEventFrame(video,data))sample(data.mediaTime*reviewScale(video));
       if(!done)callback=video.requestVideoFrameCallback(tick);
     }
     callback=video.requestVideoFrameCallback(tick);
   }else video.addEventListener('timeupdate',onTime);
 }
 
+// The event may arrive before the recording closes. Retry only a bounded
+// number of times and discard pending work on navigation or a new revision.
+function photoDelay(at,attempt,current){
+  if(attempt<0||!Number.isInteger(attempt))return null;
+  const recent=at<=current&&current-at<105000;
+  return (recent?[1000,3000,7000,15000,30000,30000]:[1000,3000])[attempt]??null;
+}
+function retryEventPhoto(img,at,active){
+  const url=img.getAttribute('src');
+  if(!url?.startsWith('/api/thumb/')||!active())return false;
+  const attempt=Number(img.dataset.attempt||0), ms=photoDelay(at,attempt,now());
+  if(ms===null)return false;
+  img.dataset.attempt=String(attempt+1);
+  setTimeout(()=>{
+    if(img.isConnected&&active()&&img.getAttribute('src')===url&&!img.naturalWidth){
+      img.src=url.split('&retry=')[0]+'&retry='+(attempt+1);
+    }
+  },ms);
+  return true;
+}
+globalThis.document?.addEventListener?.('error',({target:img})=>{
+  if(!img?.matches?.('img[data-event-photo]'))return;
+  if(!retryEventPhoto(img,Number(img.dataset.eventPhoto),()=>img.isConnected)){
+    img.outerHTML=icon('video-off',20);
+  }
+},true);
+
+function compareCurrentPhoto(ev,video){
+  const root=video.closest('dialog'), evidence=$('.eventEvidence',root);
+  if(evidence.hidden||!video.eventPlan||video.error)return;
+  const note=$('small',evidence);
+  note.textContent=ev.region?t('Comparing with the video…','Comparando con el video…'):
+    t('Initial motion photo. It may differ from the detection.',
+      'Foto inicial del movimiento. Puede ser de otro momento.');
+  compareEvent(video,$('img',evidence),ev,video.eventPlan,$('#showMoment',root),note);
+}
+
 function updateEventPhoto(ev,video){
-  // Analysis can finish while the user watches the first motion preview.
-  // Replace both photos and invalidate the old match without seeking the video.
-  if(!video?.isConnected||!ev.thumb)return;
-  const root=video.closest('dialog'), picture=$('.eventEvidence img',root);
-  if(!picture)return;
+  if(!video?.isConnected)return;
+  const root=video.closest('dialog'), evidence=$('.eventEvidence',root);
+  const picture=$('img',evidence), still=$('.eventMovie canvas.still',root), next=thumb(ev);
+  const active=()=>root.open&&video.isConnected&&openedEvent===ev&&thumb(ev)===next;
   video.stopComparison?.();
-  const next=thumb(ev);
+  evidence.hidden=true;
+  picture.onload=picture.onerror=null;
+  picture.removeAttribute('src');
+  delete picture.dataset.attempt;
+  still.width=0;
+  const hide=()=>{
+    video.closest('.preview')?.classList.remove('showPhoto');
+    $('button',evidence).setAttribute('aria-pressed','false');
+  };
+  if(!next){hide();return;}
+  picture.onerror=()=>{
+    if(!active())return;
+    hide();
+    retryEventPhoto(picture,ev.frame_ms||ev.start_ms,active);
+  };
+  picture.onload=()=>{
+    if(!active()||!picture.naturalWidth)return;
+    // Use the exact same decoded image in both views. A second download
+    // could race the classifier or compete for a busy recovery slot.
+    const ctx=still.getContext('2d');
+    if(!ctx){hide();return;}
+    still.width=picture.naturalWidth;
+    still.height=picture.naturalHeight;
+    ctx.drawImage(picture,0,0);
+    evidence.hidden=false;
+    compareCurrentPhoto(ev,video);
+  };
   picture.src=next;
-  $('.eventMovie img.still',root).src=next;
-  $('.eventEvidence',root).hidden=false;
-  if(!video.eventPlan||video.error)return;
-  const note=$('.eventEvidence small',root);
-  note.textContent=t('Comparing the updated photo…','Comparando la nueva foto…');
-  compareEvent(video,picture,ev,video.eventPlan,$('#showMoment',root),note);
 }
 
 async function openEventVideo(ev,video){
@@ -275,8 +331,7 @@ async function openEventVideo(ev,video){
       }else if(resume&&video.src)video.play().catch(()=>{});
       toggle.setAttribute('aria-pressed',String(show));
     };
-    picture.onerror=()=>{evidence.hidden=true;video.closest('.preview')?.classList.remove('showPhoto');};
-    if(picture.complete&&!picture.naturalWidth)picture.onerror();
+    updateEventPhoto(ev,video);
   }
   try{
     let plan;
@@ -315,10 +370,7 @@ async function openEventVideo(ev,video){
     },{once:true});
     if(picture){
       video.eventPlan=plan;
-      $('small',evidence).textContent=ev.region?t('Comparing with the video…','Comparando con el video…'):
-        t('Initial motion photo. It may differ from the detection.',
-          'Foto inicial del movimiento. Puede ser de otro momento.');
-      compareEvent(video,picture,ev,plan,compare,$('small',evidence));
+      compareCurrentPhoto(ev,video);
     }
     if(video.closest('.preview').classList.contains('showPhoto'))video.autoplay=false;
     video.src=href;

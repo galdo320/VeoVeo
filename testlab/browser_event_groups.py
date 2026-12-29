@@ -11,7 +11,8 @@ WEB = Path(__file__).resolve().parents[1] / 'web'
 def main():
     with sync_playwright() as pw:
         engine = pw.webkit if os.getenv('VEOVEO_TEST_WEBKIT') == '1' else pw.chromium
-        browser = engine.launch()
+        channel = 'chrome' if engine.name == 'chromium' and os.getenv('VEO_TEST_SYSTEM_CHROME') == '1' else None
+        browser = engine.launch(channel=channel)
         page = browser.new_page(viewport={'width': 1440, 'height': 900}, timezone_id='Asia/Tokyo')
         page.set_default_timeout(5000)
         errors = []

@@ -17,7 +17,7 @@ from . import protection, storage, onboarding, update_client, monitor, bookmarks
 
 from . import bonjour, screens
 
-VERSION = '0.9.20'
+VERSION = '0.9.21'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
 _account_lock = threading.RLock()
@@ -723,7 +723,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_picture(self, path, event=None):
         from . import event_video
-        data = event_video.preview(path, event)
+        try:
+            data = event_video.preview(path, event)
+        except event_video.PictureBusy:
+            return self.send_error_json(503, 'Picture temporarily busy.')
         if data is None:
             return self.send_error_json(404, 'Picture unavailable.')
         with BytesIO(data) as picture:
@@ -1091,7 +1094,14 @@ class Handler(BaseHTTPRequestHandler):
                 'SELECT e.cam,e.thumb,e.start_ms,e.end_ms,f.seen_ms FROM events e '
                 'JOIN cameras c ON c.id=e.cam LEFT JOIN event_frame f ON f.event_id=e.id '
                 'WHERE e.id=?', (path.split('/')[-1].split('.')[0],)).fetchone()
-            if not ev or not ev['thumb'] or not C.root_ok(ev['thumb']):
+            # Older viewers send only the numeric id and a cache buster.
+            # Bind newer requests to the same event and revision the user saw,
+            # even if an id was reused or analysis selected a different frame.
+            if not ev or (ev['thumb'] is not None and not C.root_ok(ev['thumb'])):
+                return self.send_error_json(404, 'no thumbnail')
+            if ('cam' in q or 'start' in q) and (
+                    q.get('cam') != [ev['cam']] or q.get('start') != [str(ev['start_ms'])] or
+                    q.get('v') != [str(ev['seen_ms'] or ev['start_ms'])]):
                 return self.send_error_json(404, 'no thumbnail')
             return self.send_picture(ev['thumb'], ev)
         if path.startswith('/api/snapshot/'):

@@ -78,6 +78,12 @@ def include_results(rows):
         event = {'id':r['id'], 'cam':r['cam'], 'camera':r['name'], 'start_ms':r['start_ms'],
                  'dur':round(duration / 1000, 1), 'clip_ms':min(900000, duration + protection.POST_ROLL_MS),
                  'thumb':bool(r['thumb']), 'protected_until_ms':r['protected_until_ms']}
+        if not event['thumb'] and duration and 'seen_ms' in r.keys():
+            # A motion snapshot may never have arrived. Advertise recovery
+            # only for a recorded instant with a closed file in the index.
+            from . import filmstrip
+            at = min(r['end_ms'] - 1, max(r['start_ms'], r['seen_ms'] or r['start_ms']))
+            event['thumb'] = filmstrip._segment(r['cam'], at) is not None
         if 'seen_ms' in r.keys():
             event['context'] = True
             if r['seen_ms']:

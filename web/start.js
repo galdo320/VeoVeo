@@ -1,7 +1,46 @@
 'use strict';
+function renameHome(){
+  if(!state||state.viewer)return;
+  const previous=state.settings.home_name||'';
+  popup(t('Home name','Nombre de la casa'),`<form class="form" id="renameHome">
+    <label>${t('Name shown in Live','Nombre que aparece en En vivo')}
+      <input name="home" dir="auto" autocomplete="off" maxlength="48" value="${esc(previous)}"
+        placeholder="${t('My home','Mi casa')}" aria-describedby="nameHelp" autofocus></label>
+    <p id="nameHelp">${t('Linked viewers can see this name. Clear it to use the default.',
+      'Los visores vinculados pueden ver este nombre. Déjalo en blanco para usar el original.')}</p>
+    <div role="alert" class="error" hidden></div>
+    <div class="actions">${pill('close',t('Cancel','Cancelar'))}
+      <button type="submit" class="btn primary">${t('Save','Guardar')}</button></div>
+  </form>`);
+  const form=$('#renameHome'),field=form.elements.home,save=$('[type=submit]',form),error=$('.error',form);
+  field.select();
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(save.disabled||!state||state.viewer)return;
+    const name=field.value.trim().normalize('NFC');
+    error.hidden=true;
+    save.disabled=field.disabled=true;
+    try{
+      const result=demo?{home_name:name}:await api('settings',{home_name:name},'PATCH');
+      if(!state||state.viewer||!form.isConnected)return;
+      if(result?.home_name!==name)throw new Error(t('Update the recorder to rename this home.',
+        'Actualiza el grabador para cambiar el nombre.'));
+      state.settings.home_name=name;
+      refreshHomeTitle();
+      modal.close();
+      toast(saved());
+    }catch(err){
+      error.textContent=err.message;
+      error.hidden=false;
+      save.disabled=field.disabled=false;
+      field.focus();
+    }
+  };
+}
 function settings() {
   appearance.checkContrast();
   popup(t('Settings','Ajustes'),`<div class="form" id="appSettings">
+    ${state?.viewer?'':pill('renameHome',t('Home name','Nombre de la casa'),'pencil')}
     <div class="appearanceSetting"><strong>${themeTitle()}</strong>${appearancePanel(true)}
       <small class="themeNotice">${t('Your browser is changing the page colors. Check its appearance settings or color extensions.',
         'El navegador está cambiando los colores. Revisa sus ajustes de apariencia o las extensiones de color.')}</small>
@@ -17,7 +56,7 @@ function settings() {
     <p>${t('Demo images, detections, times and system data are simulated. Language and appearance stay on this device. Demo data resets on reload.','Las imágenes, detecciones, horas y datos del sistema de la demo son simulados. El idioma y el aspecto se guardan en este dispositivo. Los datos de muestra se reinician al recargar.')}</p>
     ${pill('reset',t('Reset demo','Reiniciar demo'),'refresh-cw')}
     ${location.protocol==='file:'?'':pill('exit',t('Exit demo','Salir de la demo'),'log-out')}`:
-    `<div class="row spread">VeoVeo ${esc(state.version)} · ${cams().filter(c=>c.recording).length}/${cams().length} ${t('recording','grabando')}</div>
+    `<div class="row spread">VeoVeo ${esc(state.version)} <span class="status">${recordingCount()}</span></div>
     <div class="recorderClock row spread"><span>${icon('clock-3',16)}${esc(recorderZone())}</span><time>${timeOf(now(),true)}</time></div>
     ${pill('preferences',t('Clock and alerts','Reloj y alertas'),'clock-3')}
     <span id="accountSlot" hidden></span>
@@ -103,6 +142,7 @@ async function dispatch(el) {
       return navigate('live');
     }
     case 'settings':case 'demo':return settings();
+    case 'renameHome':return renameHome();
     case 'preferences':return openPreferences();
     case 'localAI':return openLocalAI();
     case 'remoteAccess':return openRemoteAccess();

@@ -7,7 +7,7 @@ const {join}=require('node:path');
 const {webcrypto}=require('node:crypto');
 const vm=require('node:vm');
 
-const scripts=['core','views','live','realtime'].map(name=>new vm.Script(
+const scripts=['core','views','live','realtime','monitor'].map(name=>new vm.Script(
   readFileSync(join(__dirname,'../web',name+'.js'),'utf8'),{filename:name+'.js'}));
 function viewer(cameras,prefs=new Map()){
   const ctx=vm.createContext({
@@ -152,7 +152,7 @@ function liveTile(hidden,frameCallbacks=true){
       const [fn,at]=[...pending].sort((a,b)=>a[1]-b[1])[0];
       if(at>until)break;
       pending.delete(fn);
-      now=at;
+      now=Math.max(now,at);
       fn();
     }
     now=until;
@@ -174,13 +174,105 @@ function liveTile(hidden,frameCallbacks=true){
   vm.runInContext("ui.sound='gate';state.webrtc=true;state.settings={allow_fallback:true}",ctx);
   ctx.mountVideo(media,c,'main');
   advance();
-  return {ctx,offers,advance,get player(){return vm.runInContext('players[0]',ctx);},
+  return {ctx,offers,advance,block(ms){now+=ms;},get player(){return vm.runInContext('players[0]',ctx);},
     frame(index){
       const v=this.player.video;
       Object.assign(v,{videoHeight:1520,videoWidth:2688,readyState:4,paused:false,currentTime:0});
       v.show(now,{mediaTime:0,presentedFrames:index});
     }};
 }
+
+test('the first current live picture clears a stall without changing another tile or masking a slow source',()=>{
+  for(const mode of ['caught up','queue','relay','still','other late','single']){
+    const view=liveTile(false),p=view.player,ctx=view.ctx;
+    p.recoverPicture=()=>{};
+    const notices=[];
+    p.showSync=(shown,stopped=false)=>notices.push([shown,stopped]);
+    p.wallDelay=150;
+    const peer={base:null,delivery:'rtc',ready:true,media:{isConnected:true},ice:{source:'tap'},
+      frameAt:1000,wallDelay:150,showSync(){this.rendered=(this.rendered||0)+1;}};
+    if(mode!=='single')vm.runInContext('players',ctx).push(peer);
+    view.frame(1);
+    view.advance(662);
+    if(mode!=='other late')peer.frameAt=1662;
+    const tick=()=>vm.runInContext('alignLiveWall(players,performance.now())',ctx);
+    tick();
+    assert.deepEqual(notices,[[true,true]],mode);
+    // A repeated callback, even with live sound, is not a new picture.
+    view.frame(1);
+    assert.equal(notices.length,1);
+    if(mode==='queue')p.recentBufferMs=555;
+    if(mode==='relay')p.ice.source='recorder';
+    if(mode==='still')p.livePictureAt=1630;
+    view.advance(25);
+    view.frame(2);
+    if(mode==='still'){
+      assert.equal(notices.length,1);
+      p.livePictureAt=null;
+      view.advance(50);
+      view.frame(3);
+    }
+    assert.deepEqual(notices.at(-1),[mode==='queue'||mode==='relay',false],mode);
+    assert.equal(peer.rendered,mode==='single'?undefined:1);
+    assert.equal(view.offers.length,1);
+    view.advance(50);
+    view.frame(4);
+    assert.equal(notices.length,2,'healthy frames must not turn into extra wall polls');
+  }
+});
+
+test('late timers yield to queued video without losing the next real interruption',()=>{
+  for(const order of ['timer','video','frozen','hidden','paused','disposed','resumed','expired']){
+    const view=liveTile(false);
+    const p=view.player,calls=[];
+    p.recoverPicture=()=>calls.push(view.ctx.performance.now());
+    for(let i=1;i<=7;i++){
+      view.advance(50);
+      view.frame(i);
+    }
+    const before=view.ctx.performance.now();
+    // A main-thread task spans the timer. Either the timer or a queued
+    // frame can run first when the browser resumes.
+    view.block(order==='expired'?900:480);
+    if(order==='video')view.frame(8);
+    view.advance();
+    assert.deepEqual(calls,[],order);
+    if(order==='timer')view.frame(8);
+    if(order==='resumed')p.resumedAt=before+450;
+    if(order==='hidden')view.ctx.document.hidden=true;
+    if(order==='paused')p.video.paused=true;
+    if(order==='disposed')p.dead=true;
+    if(order==='video'||order==='timer'){
+      for(let i=9;i<12;i++){
+        view.advance(45);
+        view.frame(i);
+      }
+      const last=view.ctx.performance.now();
+      view.advance(224);
+      assert.deepEqual(calls,[]);
+      view.advance(1);
+      assert.deepEqual(calls,[last+225],order);
+    }else{
+      view.advance(49);
+      assert.deepEqual(calls,[]);
+      view.advance(1);
+      assert.deepEqual(calls,order==='frozen'?[before+530]:[],order);
+    }
+    assert.equal(view.offers.length,1);
+  }
+});
+
+test('a delayed short timer tolerates only one gap in established fast video',()=>{
+  const ctx=viewer([]);
+  for(const delay of [450,500,790,849,850,1000]){
+    const p={frameAt:500,liveIntervals:[50,50,50,50]};
+    assert.equal(ctx.steadyLiveFrames(p,500+delay,true),delay<850);
+    p.frameAt=500+delay;
+    assert.equal(ctx.steadyLiveFrames(p,p.frameAt+450,true),false);
+  }
+  const low={frameAt:500,liveIntervals:[170,170,170,170]};
+  assert.equal(ctx.steadyLiveFrames(low,980,true),false);
+});
 
 // Reproduce a shared 316 ms presentation stall, then a second interruption
 // while the first request's rate limit is still in force.
@@ -353,6 +445,20 @@ async function flushRetry(view){
   view.advance(80);
 }
 
+test('live badges reserve the red dot for active recording and track a writer restart',()=>{
+  const c={...camera('gate'),status:'online',recording_enabled:true,recording:true};
+  const ctx=viewer([c]);
+  assert.match(ctx.liveBadge(c),/^<i class="dot red"><\/i>REC.*1520p/);
+  c.recording=false;
+  assert.match(ctx.liveBadge(c),/^<i class="dot attention"><\/i>.*Recording interrupted/);
+  c.recording=true;
+  assert.match(ctx.liveBadge(c),/^<i class="dot red"><\/i>REC/);
+  c.recording=c.recording_enabled=false;
+  assert.match(ctx.liveBadge(c),/^<i class="dot green"><\/i>LIVE$/);
+  c.enabled=false;
+  assert.equal(ctx.liveBadge(c),'');
+});
+
 test('a new recording session bypasses the WebRTC cooldown once without dropping a working peer',async()=>{
   const view=liveTile(false),ctx=view.ctx;
   const start=ms=>{
@@ -487,6 +593,59 @@ test('a new decoder can take over the shared feed only after presenting frames w
   assert.equal(view.offers.length,2);
 });
 
+
+test('recheck the visible group before a latency probe replaces its original receiver',()=>{
+  for(const reason of ['converged','isolated','persistent','stalled','missing sound']){
+    const view=liveTile(false),p=view.player;
+    view.frame(1);
+    const players=vm.runInContext('players',view.ctx);
+    const update=(tile,ms)=>{
+      const now=view.ctx.performance.now();
+      Object.assign(tile,{ready:true,delivery:'rtc',base:null,wallDelay:ms,
+        slowWindows:ms>=500?3:0,recentBufferMs:ms,bufferWindow:{stamp:now},frameAt:now});
+    };
+    for(const ms of [567,638,487]){
+      const peer={ice:{source:'tap'},media:{isConnected:true}};
+      update(peer,ms);
+      players.push(peer);
+    }
+    update(p,639);
+    if(reason==='persistent')p.sharedRiseAt=view.ctx.performance.now()-4500;
+    let adopted,closed=0;
+    view.ctx.tryFresherRTC(p,view.ctx.performance.now(),next=>{adopted=next;},players);
+    view.advance(100);
+    const offer=view.offers[1];
+    assert.ok(offer.p.tapOnly);
+    Object.assign(offer.p.video,{paused:false,readyState:4,videoWidth:2688,videoHeight:1520,
+        srcObject:{getAudioTracks:()=>[{muted:false,readyState:'live'}]}});
+    offer.p.closePeer=()=>closed++;
+    offer.play();
+    for(let i=0;i<2;i++){
+      view.advance(2000);
+      view.frame(2+i);
+      const now=view.ctx.performance.now();
+      Object.assign(offer.p,{audioAdvancedAt:now,recentBufferMs:144});
+      [595,540,615,520].forEach((ms,j)=>update(players[j],ms));
+      if(reason==='isolated')update(players[3],184);
+      if(reason==='stalled')players[3].frameAt=now-800;
+      if(reason==='missing sound')players[3].audioProblem=true;
+      offer.p.video.show(now,{mediaTime:0,presentedFrames:i+1});
+    }
+    if(reason==='converged'){
+      assert.equal(closed,1);
+      assert.equal(adopted,undefined);
+      assert.equal(p.cancelProbe,null);
+      assert.equal(p.recovery.bufferSwitches,undefined);
+      assert.equal(p.video.muted,false);
+      assert.equal(p.recovery.bufferRetryAt,view.ctx.performance.now()+2000);
+      assert.equal(vm.runInContext('checkingLatency',view.ctx),null);
+    }else{
+      assert.equal(closed,0,reason);
+      assert.equal(adopted,offer.p,reason);
+      assert.equal(p.recovery.bufferSwitches,1);
+    }
+  }
+});
 
 function audioProbe(){
   const view=liveTile(false),p=view.player;

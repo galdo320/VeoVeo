@@ -324,6 +324,187 @@ class FrameTime(unittest.TestCase):
         confirm(clock,3)
         self.assertIsNone(one(clock,5,extra=both))
 
+    def test_delayed_leading_idr_followed_by_a_repeated_slice(self):
+        # In a four-second file the opening picture was delayed by a
+        # scheduler pause. The next IDR, also seen in two previous files,
+        # was on time. Falling back to the label opened a false 318 ms gap.
+        base=1798457000000
+        frames=[(b'a',0),(b'b',2000)]
+        def probe(late=124, second=-3, close=41, *, omit=False, repeat=False,
+                  history=2, extra=False, renumber=False, shift=0, prev_close=40):
+            clock=frame_time.SourceClock()
+            for n in range(history):
+                label=base+n*4000
+                phase=clock.follow(n,label,4000)
+                t=label-318
+                stamp=frame_time.estimate([(k,t+p) for k,p in frames],frames,label,4000,t+4000+prev_close,
+                                          ingress=True,phase=phase)
+                self.assertEqual(stamp,t)
+                clock.committed(phase,label,phase.place(label,stamp))
+            label=base+history*4000+shift
+            t=label-318
+            samples=[(b'b',t-5993),(b'b',t-1985),(b'a',t+late)]
+            if repeat:samples.insert(0,(b'a',t-4000))
+            if not omit:samples.append((b'b',t+2000+second))
+            if extra:samples.append((b'b',t+2010))
+            phase=clock.follow(history+int(renumber),label,4000)
+            stamp=frame_time.estimate(samples,frames,label,4000,t+4000+close,
+                                      ingress=True,phase=phase)
+            self.assertIsNone(phase.measured)
+            if stamp is not None:
+                self.assertEqual(phase.place(label,stamp),t)
+                clock.committed(phase,label,stamp)
+                self.assertIsNone(clock.follow(history+1,label+4000,4000).last)
+            return stamp
+        for delay in (86,107,113,124,150):
+            with self.subTest(delay=delay):
+                self.assertEqual(probe(late=delay),base+8000-318)
+        self.assertEqual(probe(late=496,prev_close=531),base+8000-318)
+        self.assertIsNone(probe(late=496,prev_close=300))
+        self.assertIsNone(probe(late=496,prev_close=531,extra=True))
+        for opts in (dict(omit=True),dict(repeat=True),dict(extra=True),dict(history=1),
+                     dict(close=220),dict(late=151),dict(late=-125),dict(second=-104),
+                     dict(renumber=True),dict(shift=7)):
+            with self.subTest(**opts):
+                self.assertIsNone(probe(**opts))
+
+    def test_one_late_idr_straddling_two_short_files(self):
+        # A delayed keyframe can hold the previous file open and arrive
+        # late in the next. Neither event is a new source clock.
+        base=1798457000000
+        frames=[(b'a',0),(b'b',2000)]
+        def probe(*, lead=194, close=207, second=13, tail=64, skip=0, drift=0,
+                  extra=(), old_extra=(), drop=False, reset=False, late_end=0):
+            clock=frame_time.SourceClock()
+            for n in range(2):
+                t=base+n*4000
+                phase=clock.follow(n,t+385,4000)
+                stamp=frame_time.estimate([(k,t+p) for k,p in frames],frames,t+385,4000,
+                                          t+4040,ingress=True,phase=phase)
+                clock.committed(phase,t+385,stamp)
+            t=base+8000
+            prior=[(b'b',t-2000),(b'a',t+2)]
+            if not drop:
+                prior.append((b'b',t+2008+late_end))
+            prior.extend((k,t+p) for k,p in old_extra)
+            phase=clock.follow(2,t+385,4000)
+            stamp=frame_time.estimate(prior,frames,t+385,4000,t+4000+close,
+                                      ingress=True,phase=phase)
+            self.assertIsNone(phase.measured)
+            clock.committed(phase,t+385,stamp or t+385)
+            if reset:
+                clock=frame_time.SourceClock()
+            t+=4000+drift
+            next_file=[(b'b',t-5992),(b'b',t-1992),(b'a',t+lead),(b'b',t+2000+second)]
+            next_file.extend((k,t+p) for k,p in extra)
+            phase=clock.follow(3+skip,t+385,4000)
+            stamp=frame_time.estimate(next_file,frames,t+385,4000,t+4000+tail,
+                                      ingress=True,phase=phase)
+            self.assertIsNone(phase.measured)
+            if stamp is not None:
+                self.assertEqual(phase.place(t+385,stamp),t)
+                clock.committed(phase,t+385,stamp)
+                phase=clock.follow(4,t+4385,4000)
+                third=[(k,v+4000) for k,v in next_file]
+                self.assertIsNone(frame_time.estimate(third,frames,t+4385,4000,t+8040,
+                                                      ingress=True,phase=phase))
+            return stamp
+        for lead,close in ((194,207),(140,213),(172,196),(498,541)):
+            self.assertEqual(probe(lead=lead,close=close),base+12000)
+        for opts in (dict(skip=1),dict(drift=4),dict(reset=True),dict(drop=True),
+                     dict(old_extra=[(b'a',-4000)]),dict(old_extra=[(b'b',2100)]),
+                     dict(extra=[(b'a',-4000)]),dict(extra=[(b'b',2040)]),
+                     dict(close=300),dict(lead=223,close=190),dict(second=-95),
+                     dict(late_end=120),dict(tail=240),dict(lead=510,close=620)):
+            with self.subTest(**opts):
+                self.assertIsNone(probe(**opts))
+
+    def test_adjacent_short_files_require_observed_packet_and_close_evidence(self):
+        base=1798457000000
+        def run(clock,n,lead,lag,tail,*,history=(),duplicate=False,key=b'b',skip=False):
+            t=base+4000*n
+            frames=[(b'a',0),(key,2000)]
+            live=[(k,t+delta) for k,delta in history]
+            live.append((b'a',t+lead))
+            live.append((key,t+2000+lag))
+            if duplicate:
+                live.append((key,t+2000+lag+10))
+            phase=clock.follow(n+int(skip),t+328,4000)
+            stamp=frame_time.estimate(live,frames,t+328,4000,t+4000+tail,
+                                      ingress=True,phase=phase)
+            start=phase.place(t+328,stamp) if stamp is not None else t+328
+            clock.committed(phase,t+328,start)
+            return stamp,phase.measured
+
+        # The same interior slice is late twice. Keep the offset only
+        # if its exact previous arrival is in the writer's input history.
+        def repeated(delta=-1911,*,first_close=39,**kwargs):
+            clock=frame_time.SourceClock()
+            for n in range(2):
+                self.assertEqual(run(clock,n,0,0,40),(base+4000*n,-328))
+            self.assertEqual(run(clock,2,3,89,first_close,history=[(b'b',-2000)]),
+                             (base+8000,None))
+            result=run(clock,3,-4,134,48,history=[(b'b',delta)],**kwargs)
+            if result[0] is not None:
+                self.assertEqual(run(clock,4,2,130,45,history=[(b'b',-1866)]),(None,None))
+            return result
+        self.assertEqual(repeated(),(base+12000,None))
+        for args in (dict(delta=-1910),dict(delta=-5900),dict(duplicate=True),dict(key=b'c'),
+                     dict(first_close=130),dict(skip=True)):
+            with self.subTest(**args):
+                self.assertEqual(repeated(**args),(None,None))
+
+        # The last write must agree with the new opener. No clock may
+        # be inferred from the close time alone, even under heavy load.
+        def slow(prior,lag=5,tail=182,**kwargs):
+            clock=frame_time.SourceClock()
+            self.assertEqual(run(clock,0,0,0,prior),(base,-328))
+            return run(clock,1,0,lag,tail,history=[(b'b',-2000)],**kwargs)
+        self.assertEqual(slow(40),(base+4000,None))
+        self.assertEqual(slow(102),(None,None))
+        self.assertEqual(slow(35,lag=96),(None,None))
+        self.assertEqual(slow(35,tail=340),(None,None))
+        self.assertEqual(slow(35,duplicate=True),(None,None))
+        self.assertEqual(slow(35,skip=True),(None,None))
+
+    def test_isolated_late_second_idr_does_not_reset_a_running_phase(self):
+        # Both the unique first picture and file close stayed on time.
+        # A single delayed picture inside the file must not undo the
+        # correction, nor supply a new clock for the next file.
+        base=1798457000000
+        frames=[(b'a',0),(b'b',2000)]
+        def probe(delay, *, lead=11, end=48, extra=(), offset=0, startup=False):
+            clock=frame_time.SourceClock()
+            if not startup:
+                phase=clock.follow(1,base+307,4000)
+                initial=frame_time.estimate([(k,base+p) for k,p in frames],frames,base+307,
+                                             4000,base+4040,ingress=True,phase=phase)
+                self.assertEqual(initial,base)
+                # The index has repaid only part of its initial correction.
+                clock.committed(phase,base+307,base+27)
+            t=base+4000
+            label=t+307+offset
+            phase=clock.follow(2,label,4000)
+            arrivals=[(b'b',t-5922),(b'a',t+lead),(b'b',t+2000+delay)]
+            arrivals.extend((key,t+p) for key,p in extra)
+            stamp=frame_time.estimate(arrivals,frames,label,4000,t+4000+end,
+                                      ingress=True,phase=phase)
+            self.assertIsNone(phase.measured)
+            if stamp is not None:
+                clock.committed(phase,label,phase.place(label,stamp))
+                self.assertIsNone(clock.follow(3,label+4000,4000).last)
+            return stamp
+        for delay in (108,273,357,529,701,1000):
+            with self.subTest(delay=delay):
+                self.assertEqual(probe(delay),base+4027)
+        for changes in (dict(end=340),dict(lead=-80,end=130),dict(lead=110),dict(offset=10),dict(startup=True),
+                        dict(extra=[(b'a',-4000)]),dict(extra=[(b'b',2410)]),
+                        dict(extra=[(b'b',5000)])):
+            with self.subTest(**changes):
+                self.assertIsNone(probe(701,**changes))
+        self.assertIsNone(probe(-700))
+        self.assertIsNone(probe(1400))
+
     def test_queue_midway_through_a_short_file_and_final_half_second(self):
         clock=frame_time.SourceClock()
         base=1798457000000
@@ -354,6 +535,137 @@ class FrameTime(unittest.TestCase):
             self.assertIsNone(frame_time.estimate(live,frames,start,4000,start+4000+changes[-1],
                                                    ingress=True,phase=link),changes)
             self.assertIsNone(link.measured)
+
+    def test_large_queue_needs_a_witnessed_transition(self):
+        # Keep the source clock only for a measured change *inside* a
+        # continuous long file, after two independent locks.
+        for delay in (1400, 1700, 2000, 2120):
+            for initial in (-530, -926, -80, -350):
+                for split in (3, 10, 15, 24, 27):
+                    clock = frame_time.SourceClock()
+                    advanced = initial + delay
+                    for number in range(10):
+                        offsets = [initial] * 30
+                        if number == 2:
+                            offsets[split:] = [advanced] * (30 - split)
+                        if 3 <= number <= 7:
+                            offsets = [advanced] * 30
+                        if number == 8 and delay > 2000:
+                            # A full 2.12 s drain between two 2 s keyframes
+                            # would invert their arrival order.
+                            offsets[:2] = [advanced, initial + delay // 2]
+                        with self.subTest(delay=delay, initial=initial, split=split, number=number):
+                            self.assertEqual(self._minute(clock, number, offsets), initial)
+
+    def test_queue_seen_through_scheduler_jitter_stays_on_source_time(self):
+        for middle in ([], [365], [980], [1480]):
+            clock = frame_time.SourceClock()
+            initial = -725
+            self._minute(clock, 0, [initial] * 30)
+            self._minute(clock, 1, [initial] * 30)
+            # One 1.85 s change near the end of the file. A few late
+            # arrivals precede it, with a single in-flight transition.
+            before = [0]*15 + [119, 24, 2, 135, 63, 66, 161, 53, 85, 1]
+            jitter = before + middle + [1850]*(5-len(middle))
+            self.assertEqual(self._minute(clock, 2, [initial+x for x in jitter]), initial)
+            self.assertEqual(self._minute(clock, 3, [initial+1850]*30), initial)
+            self.assertEqual(self._minute(clock, 4, [initial]*30), initial)
+
+    def test_no_queue_proof_from_bad_or_repeated_transitions(self):
+        for wrong in ([0]*13 + [530, 1020] + [1800]*15,
+                      [0]*12 + [130]*4 + [1800]*14,
+                      [0]*14 + [-400] + [1800]*15,
+                      [0]*14 + [2450] + [1800]*15,
+                      [0]*14 + [1220, 1800, 1220] + [1800]*13,
+                      [0]*27 + [700, 1800, 1800]):
+            points = [(i*2000, v) for i, v in enumerate(wrong)]
+            self.assertIsNone(frame_time._step_anchor(points, 60000, 0, confirmed=True), wrong)
+
+    def test_short_step_and_ordered_repayment_stay_on_the_same_timeline(self):
+        base = 1798457000000
+        for queue in (1400, 1800, 2120):
+            clocks = [frame_time.SourceClock() for _ in range(2)]
+            for number, offsets in enumerate(([0]*4, [0]*4, [0,0,queue,queue], [queue]*4,
+                                              [queue, queue*2//3, queue//3, 0], [0]*4)):
+                label = base + 4000*number
+                starts = []
+                for clock, changes in zip(clocks, (offsets, [0]*4)):
+                    frames = [(i,i*1000) for i in range(4)]
+                    live = [(i,label+t+changes[i]) for i,t in frames]
+                    phase = clock.follow(number,label,4000)
+                    at = frame_time.estimate(live,frames,label,4000,label+4040+changes[-1],
+                                             ingress=True,phase=phase)
+                    self.assertIsNotNone(at)
+                    start = phase.place(label,at)
+                    clock.committed(phase,label,start)
+                    starts.append(start)
+                self.assertEqual(starts,[label,label])
+
+    def test_out_of_order_arrivals_do_not_inherit_or_advance_an_input_clock(self):
+        clock = frame_time.SourceClock()
+        self._minute(clock,0,[0]*30)
+        self._minute(clock,1,[0]*30)
+        self._minute(clock,2,[0]*15+[1800]*15)
+        self.assertEqual(clock.last.queue,1800)
+        label = 1798457180000
+        frames = [(i,1000*i) for i in range(4)]
+        valid = [(i,label+pts+1800) for i,pts in frames]
+        for samples in ([(i,label+pts+(1800 if i==0 else 0)) for i,pts in frames],
+                        valid[::-1], [(i,t-2500) for i,t in valid]):
+            phase = clock.follow(3,label,4000)
+            self.assertIsNone(frame_time.estimate(samples,frames,label,4000,samples[-1][1]+1040,
+                                                   ingress=True,phase=phase))
+            self.assertIsNone(phase.measured)
+
+    def test_short_final_gop_retains_the_actual_indexed_position(self):
+        clock = frame_time.SourceClock()
+        label = 1798457000000
+        first = clock.follow(0,label,4000)
+        clock.committed(first,label,label)
+        for i,count in ((1,4),(2,4),(3,1)):
+            original = label+i*4000
+            phase = clock.follow(i,original,count*1000)
+            frames = [(j,j*1000) for j in range(count)]
+            samples = [(j,original+pts-340) for j,pts in frames]
+            at = frame_time.estimate(samples,frames,original,count*1000,original+count*1000-300,
+                                     ingress=True,phase=phase)
+            start = phase.place(original,at)
+            clock.committed(phase,original,start)
+            self.assertEqual(start-original,(-40,-80,-80)[i-1])
+
+    def test_unproven_long_queue_cannot_inherit_a_clock(self):
+        for delay in (1300, 1490, 1710, 2060, 2240):
+            initial = -150
+            advanced = delay + initial
+            for change in ('boundary', 'host', 'loss', 'unconfirmed', 'short', 'multiple', 'late', 'weak'):
+                clock = frame_time.SourceClock()
+                self._minute(clock, 0, [initial] * 30)
+                if change != 'unconfirmed':
+                    self._minute(clock, 1, [initial] * 30)
+                n, span = 2, 60000
+                offsets = [initial] * 15 + [advanced] * 15
+                if change == 'boundary':
+                    offsets = [advanced] * 30
+                if change == 'host':
+                    clock.last.wall -= 290
+                if change == 'loss':
+                    n = 3
+                if change == 'unconfirmed':
+                    n = 1
+                if change == 'short':
+                    span = 16000
+                if change == 'multiple':
+                    offsets = [initial] * 10 + [advanced] * 10 + [initial] * 10
+                if change == 'weak':
+                    offsets = [initial] * 2 + [advanced] * 28
+                original = 1798457000000 + n * 60000
+                phase = clock.follow(n, original, span)
+                frames = [(i, i * span // 30) for i in range(30)]
+                live = [(i, original + pts + offsets[i]) for i, pts in frames]
+                close = original + span + offsets[-1] + (800 if change == 'late' else 40)
+                frame_time.estimate(live, frames, original, span, close, ingress=True, phase=phase)
+                with self.subTest(delay=delay, change=change):
+                    self.assertEqual(phase.queue, 0)
 
     def test_sustained_queue_does_not_shift_adjacent_pictures(self):
         clock=frame_time.SourceClock()
@@ -421,8 +733,10 @@ class FrameTime(unittest.TestCase):
         history=writer.input_times=frame_time.InputTimes()
         for line in ['VeoVeo resync V','VeoVeo clock change V','RTP: missed 3 packets']:
             clock=history.clock
+            history.append((b'x'*32,1798456900000))
             writer.progress(line)
             self.assertIsNot(history.clock,clock)
+            self.assertFalse(history)
         key=('east','1'*16,'input')
         history.append((b'z'*32,1798457000000))
         with patch.object(record,'_arrivals',{key:history}),patch.object(record,'_recent_arrivals',{}):

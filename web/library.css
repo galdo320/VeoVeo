@@ -43,8 +43,8 @@ main .archive{padding:0}
 .archive[data-view=list] .eventLock{position:static}
 
 .eventMovie video{aspect-ratio:16/9;background:#050608;object-fit:contain}
-.eventMovie img.still{display:none;position:absolute;inset:0;height:100%;object-fit:contain;background:#050608}
-.eventMovie.showPhoto img.still{display:block}
+.eventMovie canvas.still{display:none;width:100%;position:absolute;inset:0;height:100%;object-fit:contain;background:#050608}
+.eventMovie.showPhoto canvas.still{display:block}
 .eventPlayback{display:flex;align-items:center;gap:9px 20px;flex-wrap:wrap;margin-top:12px}
 .eventPlayback .hint{flex:1 1 230px;margin:0}
 .eventSpeed{font-size:14px;display:flex;align-items:center;gap:10px;color:var(--low);font-weight:550}
@@ -84,7 +84,10 @@ main .cameraList{
 .camInfo .camHeading{justify-content:space-between;gap:7px 12px;flex-wrap:wrap}
 .camInfo .camHeading h2{font-size:18px;letter-spacing:-.025em}
 .camState{color:var(--low);gap:6px;font-size:12px;font-weight:540}
-.camState:has(.red){color:var(--danger)}
+.camState:has(.red),.diagHeader:has(.red){color:var(--danger)}
+.dot.attention{background:var(--amber)}
+.camState:has(.attention),.diagHeader:has(.attention){color:var(--amber)}
+.feed .rec .dot.attention{background:#ffc264}
 .camInfo .camState .dot{margin:0}
 .camInfo .camHost{margin-top:-3px}
 .camInfo .camFeatures{gap:6px 16px;margin:5px 0 4px;flex-wrap:wrap;font-size:12.5px;font-weight:510}

@@ -10,12 +10,12 @@
 
 ## Synology NAS
 
-**[Download VeoVeo for Synology](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20-downloads/VeoVeo-0.9.20-Synology.spk)** · One SPK for a new recorder
+**[Download VeoVeo for Synology](https://github.com/galdo320/VeoVeo/releases/download/v0.9.21-downloads/VeoVeo-0.9.21-Synology.spk)** · One SPK for a new recorder
 
 You need DSM **7.2.1-69057** or later, **Container Manager 20.10.23-1432** or later, space for recordings and a trusted private LAN. Reserve TCP 8099 and UDP 8189 on the NAS. This SPK supports x86-64 only.
 
-1. **Get ready.** Sign in to DSM as a local administrator. In **Package Center**, install or start **Container Manager**. To check the downloaded package, open the [offline verifier](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/Verify-VeoVeo.html) on your computer and select the SPK. Look for **Signature verified**.
-2. **Install one file.** In **Package Center → Manual Install**, select `VeoVeo-0.9.20-Synology.spk`. Review the third-party notice and choose a volume with space for your video.
+1. **Get ready.** Sign in to DSM as a local administrator. In **Package Center**, install or start **Container Manager**. To check the downloaded package, open the [offline verifier](https://github.com/galdo320/VeoVeo/releases/download/v0.9.21/Verify-VeoVeo.html) on your computer and select the SPK. Look for **Signature verified**.
+2. **Install one file.** In **Package Center → Manual Install**, select `VeoVeo-0.9.21-Synology.spk`. Review the third-party notice and choose a volume with space for your video.
 3. **Create your VeoVeo account.** Enter a username and a separate password of at least 12 characters. Confirm it. Leave **NAS IPv4 address** blank on a single private LAN. Keep **Run after installation** enabled and finish.
 4. **Open VeoVeo** from Package Center and sign in. Save your recovery file in **Settings**, then [add your first camera](#add-a-camera-and-verify-recording). Other devices on the same subnet can use the NAS address with port 8099.
 
@@ -23,24 +23,24 @@ The package includes the dashboard, recording and motion services, discovery, st
 
 ## Mac
 
-**[Download VeoVeo for Mac](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20-downloads/VeoVeo-0.9.20-macOS.zip)** · One ZIP for Intel and Apple silicon
+**[Download VeoVeo for Mac](https://github.com/galdo320/VeoVeo/releases/download/v0.9.21-downloads/VeoVeo-0.9.21-macOS.zip)** · One ZIP for Intel and Apple silicon
 
 This preview targets **macOS 12 Monterey or later** on Intel and Apple silicon. The app is signed locally for testing. Apple distribution signing, notarization and a performance check on a 2015 Intel Mac are pending. If macOS blocks the download, keep your security settings in place. You can also use the [Mac Docker kit](DESKTOP.md).
 
-1. Unzip `VeoVeo-0.9.20-macOS.zip` and open **VeoVeo.app**. It includes the recorder, viewer, media tools and local AI engine. You can skip Docker, Terminal and the developer source archive.
+1. Unzip `VeoVeo-0.9.21-macOS.zip` and open **VeoVeo.app**. It includes the recorder, viewer, media tools and local AI engine. You can skip Docker, Terminal and the developer source archive.
 2. Choose **This Mac → Test this Mac with 4 cameras** to check performance with built-in test signals. Keep the window visible. The test uses a temporary account and deletes its own recordings afterward.
 3. Choose **This Mac → Open recorder** to create a local account and add your cameras. Keep the app running to record. The local recorder is accessible only on this Mac. To watch an existing VeoVeo installation, choose **Other recorder** and enter the address you use in Safari. That recorder keeps its own version, videos and models.
 
-[Installation, testing and model guide](../macos/README.md) · [Developer build instructions](../macos/BUILD.md) · [Media sources](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-0.9.20-macOS-media-sources.zip)
+[Installation, testing and model guide](../macos/README.md) · [Developer build instructions](../macos/BUILD.md) · [Media sources](https://github.com/galdo320/VeoVeo/releases/download/v0.9.21/VeoVeo-0.9.21-macOS-media-sources.zip)
 
 ## Windows
 
-**[Download VeoVeo for Windows](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20-downloads/VeoVeo-0.9.20-Windows-Docker.zip)** · Requires [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/)
+**[Download VeoVeo for Windows](https://github.com/galdo320/VeoVeo/releases/download/v0.9.21-downloads/VeoVeo-0.9.21-Windows-Docker.zip)** · Requires [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/)
 
 The first build needs internet access and can take several minutes. Only the computer that records your cameras needs the ZIP.
 
 1. Install and open **Docker Desktop**. Wait for the engine to start. On Windows, use Linux containers.
-2. Extract `VeoVeo-0.9.20-Windows-Docker.zip` to a private folder with enough disk space. Open the extracted `VeoVeo` folder. Keep it in place.
+2. Extract `VeoVeo-0.9.21-Windows-Docker.zip` to a private folder with enough disk space. Open the extracted `VeoVeo` folder. Keep it in place.
 3. Double-click **Start VeoVeo.cmd**. Leave the window open while the project builds. The launcher opens the browser and selects the setup file.
 4. Continue with [first sign-in for ZIP installations](#first-sign-in-for-zip-installations). Reopen the dashboard on the same computer at [127.0.0.1:8099](http://127.0.0.1:8099/). Keep the computer awake and Docker Desktop running to record. [Desktop troubleshooting](DESKTOP.md#if-startup-stops)
 
@@ -93,17 +93,17 @@ Once connected, leave **Automatic updates** on under **Settings → Remote acces
 2. Go to **Settings → Local AI → Download detection tools**. Wait for **Ready**, then turn on **Object detection**. This uses up to 103 MB of downloads. Changing AI settings requires no recorder restart.
 3. After new motion ends, open **Activity** and choose **People**, **Vehicles** or **Animals**. Open a clip to check the result. Existing recordings stay as they are.
 
-For optional descriptions, choose **Gemma 4 E2B** (about 3.91 GB) or **E4B** (about 6.15 GB) on a compatible Linux x86-64 recorder or in the native Mac preview. Pick English or Spanish, choose your region and save. Downloading another model keeps both. In 0.9.20, **Settings → Local AI** shows how much space each uses and lets you delete an inactive model. **Face matching** is separate and requires consent from each person you register. [Setup, privacy, hardware requirements and limits](LOCAL-AI.md)
+For optional descriptions, choose **Gemma 4 E2B** (about 3.91 GB) or **E4B** (about 6.15 GB) on a compatible Linux x86-64 recorder or in the native Mac preview. Pick English or Spanish, choose your region and save. Downloading another model keeps both. In 0.9.21, **Settings → Local AI** shows how much space each uses and lets you delete an inactive model. **Face matching** is separate and requires consent from each person you register. [Setup, privacy, hardware requirements and limits](LOCAL-AI.md)
 
 <details>
 <summary>What are the technical release files for?</summary>
 
-New installations only need one of the three [installer downloads](https://github.com/galdo320/VeoVeo/releases/tag/v0.9.20-downloads). The [technical release](https://github.com/galdo320/VeoVeo/releases/tag/v0.9.20) contains the files used by existing recorders and developers.
+New installations only need one of the three [installer downloads](https://github.com/galdo320/VeoVeo/releases/tag/v0.9.21-downloads). The [technical release](https://github.com/galdo320/VeoVeo/releases/tag/v0.9.21) contains the files used by existing recorders and developers.
 
 - **VeoVeo-App** files are for the built-in updater. **SHA256SUMS.txt** lists checksums. The SPK signature and public key are also available for independent checks.
-- **VeoVeo-GemmaRuntime** is the optional program that generates descriptions. The dashboard handles downloads. The [runtime notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-GemmaRuntime-Notices.txt) list its dependencies.
-- **VeoVeo-Tailscale** and **VeoVeo-TSVerify** files include the optional remote component, its update verifier and their dependency notices. VeoVeo downloads what it needs automatically. The separate `tsnet-stable-1` prerelease supplies updates to the recorder. For a first installation, download the SPK above. [Component notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-Tailscale-Notices.txt) · [Verifier notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-TSVerify-Notices.txt)
-- **VeoVeo-Synology-Setup.html** belongs to the optional manual [Synology ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-Synology-0.9.20.zip).
-- The [Synology Sources archive](https://github.com/galdo320/VeoVeo/releases/download/v0.9.20/VeoVeo-Synology-Sources-0.9.20.tar) contains third-party sources and notices. GitHub's **Source code** links contain the VeoVeo project. These are optional developer downloads.
+- **VeoVeo-GemmaRuntime** is the optional program that generates descriptions. The dashboard handles downloads. The [runtime notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.21/VeoVeo-GemmaRuntime-Notices.txt) list its dependencies.
+- **VeoVeo-Tailscale** and **VeoVeo-TSVerify** files include the optional remote component, its update verifier and their dependency notices. VeoVeo downloads what it needs automatically. The separate `tsnet-stable-1` prerelease supplies updates to the recorder. For a first installation, download the SPK above. [Component notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.21/VeoVeo-Tailscale-Notices.txt) · [Verifier notices](https://github.com/galdo320/VeoVeo/releases/download/v0.9.21/VeoVeo-TSVerify-Notices.txt)
+- **VeoVeo-Synology-Setup.html** belongs to the optional manual [Synology ZIP](https://github.com/galdo320/VeoVeo/releases/download/v0.9.21/VeoVeo-Synology-0.9.21.zip).
+- The [Synology Sources archive](https://github.com/galdo320/VeoVeo/releases/download/v0.9.21/VeoVeo-Synology-Sources-0.9.21.tar) contains third-party sources and notices. GitHub's **Source code** links contain the VeoVeo project. These are optional developer downloads.
 
 </details>

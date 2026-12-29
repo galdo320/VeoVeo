@@ -165,12 +165,15 @@ def check_tone(page, label, rtc=True):
         raise
     print('TONE',label,page.evaluate('meter.latest'),flush=True)
     if rtc:
-        codec = page.evaluate("""async ()=>{
-            const stats=await tonePeer.getStats();
+        codec, latest = page.evaluate("""async ()=>{
+            const peer=tonePeer;
+            const stats=await peer.getStats();
             const inbound=[...stats.values()].find(item=>item.type==='inbound-rtp'&&item.kind==='audio');
-            return stats.get(inbound.codecId).mimeType.toLowerCase();
+            if(!inbound || peer!==tonePeer || meter.video!==players[0].video)
+                throw Error('Missing or changed audio receiver during tone check');
+            return [stats.get(inbound.codecId).mimeType.toLowerCase(), peer===latestPeer];
         }""")
-        print('Received',codec,flush=True)
+        print('Received',codec,'on newest peer' if latest else 'on retained peer',flush=True)
         assert codec=='audio/opus'
 
 
@@ -320,9 +323,21 @@ def main():
                     }
                     return buffer;
                 };""")
-        page.add_init_script("""window.RTCPeerConnection = class extends RTCPeerConnection {
-            constructor(...args){ super(...args); window.tonePeer=this; }
-        }""")
+        # A reconnect probe can fail while the original player keeps its audio.
+        # Check the receiver that owns the audible track, even during a probe.
+        page.add_init_script("""(() => {
+            const owners=new WeakMap();
+            window.RTCPeerConnection = class extends RTCPeerConnection {
+                constructor(...args){
+                    super(...args);
+                    window.latestPeer=this;
+                    this.addEventListener('track',({track})=>owners.set(track,this));
+                }
+            };
+            Object.defineProperty(window,'tonePeer',{get(){
+                return owners.get(players[0]?.video.srcObject?.getAudioTracks()[0]);
+            }});
+        })();""")
         errors=[]
         page.on('pageerror',lambda e:errors.append(str(e)))
         page.on('response',lambda r:print('signaling',r.status,flush=True) if '/webrtc' in r.url else None)

@@ -1,7 +1,7 @@
 # Moving a 0.7.x recorder to VeoVeo on Synology
 
 > [!WARNING]
-> **The 0.9.20 preview can reject the original 0.7 database during manual import.** Keep the existing project and its backups intact. Wait for a compatible importer to migrate an existing library. For an independent test, start a new installation with empty folders. The in-app update of a 0.9.18 recorder uses a separate path.
+> **The 0.9.21 preview can reject the original 0.7 database during manual import.** Keep the existing project and its backups intact. Wait for a compatible importer to migrate an existing library. For an independent test, start a new installation with empty folders. The in-app update of a 0.9.18 recorder uses a separate path.
 
 <details>
 <summary>Historical procedure for compatible versions</summary>

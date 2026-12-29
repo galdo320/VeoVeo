@@ -411,12 +411,99 @@ class PlaybackTests(unittest.TestCase):
             self.assertEqual(read.call_args.args[1], self.start+1510)
             self.assertEqual(headers['Cache-Control'], 'private, no-store')
         self.assertEqual(thumb.read_bytes(), broken)
+        bound = url + f'?v={self.start+1510}&cam=east&start={self.start}'
+        self.assertEqual(self.request(resource=bound)[:2], (200, data))
+        for stale in [bound.replace('east', 'west'), bound + '&cam=east',
+                      bound.replace(str(self.start+1510), str(self.start)),
+                      bound + '1', url + '?cam=east']:
+            self.assertEqual(self.request(resource=stale)[0], 404)
+        self.assertEqual(self.request(resource=url + '?v=older-client')[:2], (200, data))
         self.assertEqual(self.request(resource=url, rng='bytes=0-9')[:2], (206, data[:10]))
         self.db.execute("INSERT INTO gaps(cam,start_ms,end_ms) VALUES('east',?,?)",
                         (self.start+1500, self.start+1600))
         self.assertEqual(self.request(resource=url)[0], 404)
         thumb.write_bytes(original)
         self.assertEqual(self.request(resource=url)[:2], (200, original))
+
+    @unittest.skipUnless(shutil.which(C.FFMPEG), 'requires FFmpeg')
+    def test_activity_never_decodes_past_event_or_gap_even_after_scrubbing(self):
+        from nvr import event_video
+        movie = self.root/'boundary.mp4'
+        subprocess.run([C.FFMPEG, '-nostdin', '-v', 'error', '-f', 'lavfi',
+                        '-i', 'color=red:s=128x72:r=10:d=0.5', '-f', 'lavfi',
+                        '-i', 'color=blue:s=128x72:r=10:d=0.5', '-filter_complex',
+                        '[0:v][1:v]concat=n=2:v=1:a=0', '-threads', '1', '-bf', '0',
+                        '-g', '5', '-c:v', 'libx264', str(movie)], check=True, timeout=10)
+        self.index(duration=1000, data=movie.read_bytes())
+        self.db.execute("INSERT INTO events(id,cam,start_ms,end_ms) VALUES(100,'east',?,?)",
+                        (self.start, self.start+500))
+        self.db.execute("INSERT INTO event_frame(event_id,seen_ms,region) VALUES(100,?,?)",
+                        (self.start+499, '[]'))
+        url = '/api/thumb/100.jpg'
+        self.assertEqual(self.request(resource=url, auth=False)[0], 401)
+
+        def color(jpeg):
+            return subprocess.run([C.FFMPEG, '-nostdin', '-v', 'error', '-filter_threads', '1',
+                                   '-f', 'mjpeg', '-i', 'pipe:0', '-vf', 'scale=1:1',
+                                   '-frames:v', '1', '-pix_fmt', 'rgb24', '-threads', '1',
+                                   '-f', 'rawvideo', 'pipe:1'], input=jpeg, stdout=subprocess.PIPE,
+                                  check=True, timeout=5).stdout
+
+        # A regular filmstrip sample at 499 ms lands on blue at 500 ms.
+        row = api.filmstrip._segment('east', self.start+499)[0]
+        with patch.object(api.filmstrip, '_next_start', 0):
+            later = api.filmstrip._frame(row, self.start+499)
+        self.assertGreater(color(later)[2], 220)
+        code, before, _ = self.request(resource=url)
+        self.assertEqual(code, 200)
+        self.assertGreater(color(before)[0], 220)
+        self.db.execute("UPDATE events SET end_ms=? WHERE id=100", (self.start+980,))
+        self.assertGreater(color(self.request(resource=url)[1])[2], 220)
+        self.db.execute("INSERT INTO gaps(cam,start_ms,end_ms) VALUES('east',?,?)",
+                        (self.start+500, self.start+610))
+        self.assertGreater(color(self.request(resource=url)[1])[0], 220)
+        self.db.execute('UPDATE events SET start_ms=? WHERE id=100', (self.start+491,))
+        self.assertEqual(self.request(resource=url)[0], 404)
+        self.db.execute('UPDATE event_frame SET seen_ms=? WHERE event_id=100', (self.start+505,))
+        self.assertEqual(self.request(resource=url)[0], 404)
+        self.assertFalse((self.root/C.THUMB_DIRNAME).exists())
+
+    @unittest.skipUnless(shutil.which(C.FFMPEG), 'requires FFmpeg')
+    def test_motion_snapshot_age_and_cached_read_during_repair(self):
+        from nvr import event_video, motion
+        feed = Path(C.LIVE_DIR)/'live'/'east'
+        feed.mkdir(parents=True, exist_ok=True)
+        source = feed/'snapshot.jpg'
+        good = subprocess.check_output([C.FFMPEG, '-nostdin', '-v', 'error', '-filter_threads', '1',
+            '-f', 'lavfi', '-i', 'testsrc2=size=320x180', '-frames:v', '1',
+            '-threads', '1', '-c:v', 'mjpeg', '-f', 'image2pipe', 'pipe:1'], timeout=5)
+        worker = motion.MotionWorker({'id':'east'})
+        now = int(time.time()*1000)
+        source.write_bytes(good)
+        os.utime(source, ((now-3100)/1000,)*2)
+        worker.save_thumb(now-1000)
+        self.assertIsNone(worker.pending_thumb)
+        os.utime(source, ((now-150)/1000,)*2)
+        worker.save_thumb(now-1000)
+        target = Path(worker.pending_thumb)
+        self.assertEqual(target.read_bytes(), good)
+        self.assertTrue(event_video._intact(good))
+        with event_video._repair_slot, event_video._preview_slots, event_video._preview_slots:
+            self.assertEqual(event_video.preview(target), good)
+        source.write_bytes(good[:-2])
+        worker.save_thumb(now-500)
+        self.assertIsNone(worker.pending_thumb)
+        self.assertEqual(target.read_bytes(), good)
+
+    def test_motion_retains_short_bands_and_respects_repeating_structures(self):
+        import numpy as np
+        from nvr import ai_vision
+        pixels = np.random.default_rng(61).integers(20, 232, size=(180,320), dtype=np.uint8)
+        self.assertFalse(ai_vision.smeared(pixels[:, ::2], thumbnail=True))
+        pixels[-8:] = pixels[-9]
+        self.assertTrue(ai_vision.smeared(pixels[:, ::2], thumbnail=True))
+        pixels[-8:] = np.arange(320) % 12 * 20
+        self.assertFalse(ai_vision.smeared(pixels[:, ::2], thumbnail=True))
 
     def test_flat_window_limits_and_cleanup(self):
         path = self.index()

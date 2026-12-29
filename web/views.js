@@ -10,16 +10,21 @@ function welcome() {
     <p>${t('Discover cameras on your local network or connect a stream with its RTSP URL.','Busca cámaras en la red local o conecta un flujo con su enlace RTSP.')}</p>
     ${addCam()}${demo?'':'<a href="?demo" class="link">'+t('Explore the demo','Explorar la demo')+'</a>'}</div>`;
 }
+function eventImage(ev,size) {
+  const src=ev&&thumb(ev);
+  return src?`<img loading="lazy" decoding="async" data-event-photo="${ev.frame_ms||ev.start_ms}" src="${esc(src)}" alt="">`:
+    icon('video-off',size);
+}
 function eventRow(ev,archive=false) {
   const [kind,sym]=aiEventTitle(ev),locked=isLocked(ev);
-  const img=thumb(ev), date=recorderLabel(ev.start_ms,{dateStyle:'medium',timeStyle:'medium'});
+  const date=recorderLabel(ev.start_ms,{dateStyle:'medium',timeStyle:'medium'});
   if(archive){
     const duration=Math.max(0,Math.round(ev.dur));
     const name=camName(cam(ev.cam));
     const action=locked?t('Remove protection','Quitar protección'):t('Protect for 60 days','Proteger 60 días');
     return `<div class="event ${ev.kind}">
       <button type="button" class="eventBody" data-do="event:${ev.id}" title="${name} · ${esc(date)}">
-        <span class="thumb">${img?`<img loading="lazy" decoding="async" src="${img}" alt="">`:icon('video-off',24)}
+        <span class="thumb">${eventImage(ev,24)}
           <span class="dur">${Math.floor(duration/60)}:${pad(duration%60)}</span>
         </span>
         <span class="eventKind">${icon(sym,15)}${kind}</span>
@@ -34,7 +39,7 @@ function eventRow(ev,archive=false) {
   }
   return `<div class="event ${ev.kind}">
     <button class="eventBody" data-do="event:${ev.id}" title="${esc(date)}">
-      <span class="thumb">${img?`<img loading="lazy" decoding="async" src="${img}" alt="">`:icon('video-off')}
+      <span class="thumb">${eventImage(ev)}
         <span class="activityPlay">${icon('play',13)}</span>
         ${locked?`<span class="activityLock">${icon('lock',12)}</span>`:''}
       </span>
@@ -177,7 +182,7 @@ function archiveGroup(key,clips,open) {
   const range=count===1?timeOf(first.start_ms,true):timeOf(first.start_ms,seconds)+' – '+timeOf(latest.start_ms,seconds);
   return `<details class="archiveGroup" data-group="${esc(key)}" ${open?'open':''}>
     <summary>
-      <span class="groupPreview">${preview?`<img loading="lazy" decoding="async" src="${thumb(preview)}" alt="">`:icon('video-off',20)}</span>
+      <span class="groupPreview">${eventImage(preview,20)}</span>
       <span class="groupCaption"><strong>${camName(cam(latest.cam))}</strong><small>${range}</small></span>
       ${activityMinutes(clips)}
       ${locked?`<span class="groupLocked" title="${t('Protected','Protegidos')}">${icon('lock',14)}${locked}</span>`:''}
@@ -235,9 +240,9 @@ function eventDetail(ev) {
   const locked=isLocked(ev), c=cam(ev.cam);
   const [kind,sym]=aiEventTitle(ev);
   const photo=thumb(ev);
-  const evidence=`<div class="eventEvidence" ${photo?'':'hidden'}>
+  const evidence=`<div class="eventEvidence" hidden>
     <button type="button" aria-pressed="false">
-      ${photo?`<img src="${photo}" alt="">`:''}
+      <img alt="">
       <span>${t('Alert photo','Foto del aviso')}</span><span>${t('Back to video','Volver al video')}</span>
     </button>
     <small>${t('Comparing with the video…','Comparando con el video…')}</small>
@@ -250,7 +255,7 @@ function eventDetail(ev) {
   popup(camName(c),`<div class="row spread detailLine ${ev.kind}"><strong>${icon(sym)}${kind}</strong>
     <span>${dayLabel(ev.start_ms)} · ${timeOf(ev.start_ms,true)} · ${Math.round(ev.dur)} s</span></div>
     <div class="preview eventMovie">${demo?`<img src="${photo}" alt="">`:
-      `<video controls autoplay muted playsinline></video>${photo?`<img class="still" src="${photo}" alt="${t('Alert photo','Foto del aviso')}">`:''}`}</div>
+      `<video controls autoplay muted playsinline></video><canvas class="still" role="img" aria-label="${t('Alert photo','Foto del aviso')}"></canvas>`}</div>
     <div class="eventPlayback">
       ${demo?'':`<div class="eventTransport">${jumpButton(true,true)}<label class="eventSpeed">${t('Speed','Velocidad')}
         <select id="eventSpeed" disabled aria-label="${t('Clip playback speed','Velocidad del video')}">${reviewOptions()}</select>
@@ -305,7 +310,6 @@ const saved=()=>demo?t('Updated for this demo','Actualizado para esta demo'):t('
 function camerasView() {
   const cameraCard=c=>{
     const name=camName(c);
-    const ok=c.recording||c.status==='online'&&!c.recording_enabled;
     const previous=!c.live.snapshot&&events.find(ev=>ev.cam===c.id&&ev.thumb);
     const image=c.live.snapshot?snap(c):previous&&thumb(previous);
     const streamCount=c.streams?.profiles?.length>1?liveProfiles(c).length+t(' streams',' flujos'):
@@ -320,7 +324,7 @@ function camerasView() {
       </button>
       <div class="camInfo">
         <div class="camHeading"><h2>${name}</h2>
-          <span class="camState">${dot(ok?'green':'red')}${cameraStatus(c)}</span></div>
+          <span class="camState">${cameraStatusDot(c)}${cameraStatus(c)}</span></div>
         ${!demo?`<small class="camHost">${esc(c.host)}${c.streams?.source?' · '+esc(c.streams.source.toUpperCase()):''}</small>`:''}
         <div class="camFeatures"><span>${icon('video',15)}${streamCount}</span>
           <span>${icon('activity',15)}${c.motion.enabled?t('Motion on','Movimiento activo'):t('Motion off','Movimiento apagado')}</span>

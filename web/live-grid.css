@@ -76,6 +76,11 @@ select.liveQuality{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%
 .playerAlternative{border-radius:9px;background:#205dc5;color:#fff;flex:none}
 .playerAlternative:hover{background:#2772e8}
 .media>img{object-fit:contain}
+.media>.picturePending{
+ position:absolute;inset:0;z-index:1;display:grid;place-items:center;pointer-events:none;
+ background:#050607;color:#fff;font-size:clamp(11px,2.5cqw,14px);text-align:center
+}
+.media:has(>.syncNotice.pictureStalled)>.picturePending{color:transparent}
 .pictureNotice{
  position:absolute;left:50%;bottom:18%;transform:translateX(-50%);background:#0a101ee8;
  color:#fff;border:1px solid #ffffff40;border-radius:16px;padding:5px 11px;

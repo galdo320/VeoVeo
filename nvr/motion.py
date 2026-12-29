@@ -11,7 +11,7 @@ instead of competing for another full-resolution connection.
 This process is deliberately separate from the recorder: if it crashes,
 recording is untouched.
 """
-import os, select, shutil, subprocess, threading, time
+import os, select, stat, subprocess, threading, time
 import numpy as np
 from . import common as C, event_video, record_health, ai_vision
 from .record import clear_playlist, end_process, fresh_playlist, hls_output
@@ -225,7 +225,7 @@ class MotionWorker(threading.Thread):
                 C.log(cam['name'], 'Preview unchanged for two minutes' if same else
                       'Preview frames changing again', '', 'warn' if same else 'info')
             frame = np.frombuffer(buf, dtype=np.uint8).reshape(H, W).astype(np.float32)
-            if ai_vision.smeared(frame[::2, ::2]):
+            if ai_vision.smeared(frame[:, ::2], thumbnail=True):
                 # Never seed the background or start a new event from a
                 # repeated slice. Let an existing event close normally.
                 if in_event and now - last_motion > END_GAP:
@@ -284,9 +284,25 @@ class MotionWorker(threading.Thread):
             if not os.path.isdir(C.recording_root()):
                 return
             os.makedirs(dst_dir, exist_ok=True)
-            shutil.copyfile(src, dst)
+            # Read timestamp and bytes from the same atomic snapshot. A
+            # stale JPEG left by the previous connection cannot identify
+            # this event. The web reader can fall back to its recording.
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(src, flags), 'rb') as f:
+                info = os.fstat(f.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                        info.st_mtime_ns < start_ms * 1_000_000 or
+                        not 0 <= time.time() - info.st_mtime < 5 or
+                        not 0 < info.st_size <= event_video._MAX_FRAME):
+                    return
+                data = f.read(event_video._MAX_FRAME + 1)
+                if len(data) != info.st_size:
+                    return
+                ai_vision.jpeg_size(data)
+            with open(dst, 'xb') as out:
+                out.write(data)
             self.pending_thumb = dst
-        except OSError:
+        except (ValueError, OSError):
             self.pending_thumb = None
 
     def analysis_marker(self, start_ms=None):

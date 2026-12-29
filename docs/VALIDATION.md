@@ -1,5 +1,19 @@
 # VeoVeo preview validation
 
+## 0.9.21 Camera timing, activity pictures and mobile viewing
+
+Use generated sources with visible frame numbers and a different test tone per camera. A small gap between files does not prove that the cameras captured the same instant.
+
+1. Run `python3 -m unittest testlab.test_frame_time testlab.test_arrival_clock testlab.test_playback testlab.test_workers testlab.test_protection` and `node --test testlab/event_video.test.js`. Use FFmpeg with H.264 and AAC support.
+2. Compare four independent 2688 × 1520 streams at 12, 15, 20 and 25 fps. Build up about two seconds of transport delay, hold the backlog across minute boundaries and then drain it. Check the start of the first displayed frame against the sender reference, continuity across files and audible tones separately. Repeat with a real gap, a clock reset and a reconnect. Run continuously through a 90 kHz video timestamp rollover.
+3. Exercise thin and broad smears, low light, fences, missing pictures and busy decoders. Compare the recovered frame against the correct camera and event. A seek must stop before a gap even when a later filmstrip frame is cached. Check the original file after recovery. Run `python3 -m testlab.browser_ai` in Chromium and with `VEOVEO_TEST_WEBKIT=1` in WebKit. Confirm that a late photo can appear without reloading the video.
+4. In the separate native mobile preview, check pairing, revocation, rotation, the four-camera grid, sound selection, review speeds, pause and MP4 export in iPhone and iPad simulators. Read visible counters rather than trusting the player rate. Physical-device playback, hardware audio and cross-brand capture timing require separate checks.
+5. Interrupt video after the recording tap twice for all four live cameras in one group. Keep audio running. Read the visible frame numbers in WebKit, Chromium and the Apple viewers. Measure gaps and backward jumps when the primary stream returns. Run `node --test testlab/rtc_picture.test.js` to check recovery with and without a decoded keyframe count. Verify that simultaneous recovery uses only the existing camera connections. Repeat with a constrained CPU or memory budget and with a recording that has stopped writing. The extra decoders should stay off under pressure.
+6. Rename **My home** on the recorder, reload, then clear the name. Check the name on a linked screen, active recording in red, live sound during the change and the read-only access of linked viewers.
+7. Send four detailed 1520p scenes with keyframes that span more than 700 RTP packets. Check packet loss at the recorder input, reader drops at the WebRTC relay, displayed frame intervals and decoded tones separately. Test the bundled relay and the previous relay configuration retained by an in-app update.
+
+The recorder cannot reconstruct missing pictures or infer the absolute capture time of a camera that supplies no reliable timing reference. These checks cover the recorder and its viewers. They do not certify the clocks inside individual cameras.
+
 ## 0.9.20 Activity pictures and playback boundaries
 
 Run `python3 -m unittest testlab.test_playback testlab.test_arrival_clock testlab.test_motion_fallback` with FFmpeg and ffprobe. Exercise a repeated bottom row at three heights, a dark flat surface and a truncated JPEG. Check original bytes, authenticated byte ranges, the chosen event millisecond, a missing recording and a recorded gap. Compare audio and video lengths on exports starting before, inside and after a nested segment. Test default sample durations independently on both tracks. Use generated media only.

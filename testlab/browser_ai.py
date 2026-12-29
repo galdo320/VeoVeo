@@ -17,7 +17,8 @@ ORIGIN = 'http://ai.invalid'
 def main():
     touch = os.getenv('VEOVEO_TEST_WEBKIT') == '1'
     with sync_playwright() as pw:
-        browser = pw.webkit.launch() if touch else pw.chromium.launch()
+        chrome = 'chrome' if os.getenv('VEO_TEST_SYSTEM_CHROME') == '1' else None
+        browser = pw.webkit.launch() if touch else pw.chromium.launch(channel=chrome)
         page = browser.new_page(is_mobile=touch, has_touch=touch, viewport=dict(width=390, height=844))
         page.set_default_timeout(8000)
         if os.getenv('VEO_TEST_OLDER_WEBKIT') == '1':
@@ -28,11 +29,12 @@ def main():
         now = int(time()*1000)
         me = dict(user='fixture', admin=True)
         cam = dict(id='cam', name='Camera', status='offline', recording=False, live={}, motion=dict(zones=[]))
-        state = dict(now=now, version='0.9.20', cameras=[cam], health=dict(ok=True, system={}),
+        state = dict(now=now, version='0.9.21', cameras=[cam], health=dict(ok=True, system={}),
                      storage=dict(available=False), settings=dict(timezone='UTC'))
         data = dict(caption_regions=list(REGIONS),caption_locale="",caption_effective="es-PR",enabled=False, faces=False, gemma=False, local=True, status='off', people=[],
                     analyzed=0, last_ms=0, vision_status='missing', gemma_status='missing')
         events = [dict(id=1, cam='cam', start_ms=now-45_000, dur=12, clip_ms=32000, thumb=True)]
+        pictures = []
         alias = 'Fixture <i>person</i>'
 
         def route(r):
@@ -88,6 +90,11 @@ def main():
             if url.path == '/api/clip.mp4':
                 return r.fulfill(status=404)
             if url.path == '/api/thumb/1.jpg':
+                query = parse_qs(url.query)
+                assert query['cam'] == ['cam'] and query['start'] == [str(events[0]['start_ms'])]
+                pictures.append(query)
+                if len(pictures) == 1:
+                    return r.fulfill(status=503)
                 return r.fulfill(path=WEB/'demo/drive.jpg')
             if url.path == '/api/me':
                 return r.fulfill(json=me)
@@ -194,6 +201,10 @@ def main():
         page.evaluate('refresh()')
         expect(page.locator('#aiAlert')).to_contain_text('Possible match')
         expect(page.locator('#activity')).to_contain_text(alias)
+        card = page.locator('#activity [data-do="event:1"] img')
+        expect(card).to_have_js_property('complete', True)
+        page.wait_for_function("document.querySelector('#activity img')?.naturalWidth > 0")
+        assert len(pictures) > 1
         tap('#activity [data-do="event:1"]')
         expect(page.locator('#aiDetail')).to_contain_text('Truck')
         assert 'invalid' not in page.locator('#aiDetail').inner_text()
@@ -210,8 +221,27 @@ def main():
         page.evaluate('refresh()')
         expect(page.locator('#aiDetail')).to_contain_text('<b>example</b>')
         assert video.evaluate('el=>el.isConnected')
-        for selector in ['.eventEvidence img', '.eventMovie img.still','#activity [data-do="event:1"] img']:
-            expect(page.locator(selector)).to_have_attribute('src','/api/thumb/1.jpg?v='+str(events[0]['frame_ms']))
+        for selector in ['.eventEvidence img','#activity [data-do="event:1"] img']:
+            expect(page.locator(selector)).to_have_attribute('src','/api/thumb/1.jpg?v='+str(events[0]['frame_ms'])+
+                                                             '&cam=cam&start='+str(events[0]['start_ms']))
+        evidence = page.locator('.eventEvidence')
+        expect(evidence).to_be_visible()
+        tap('.eventEvidence button:first-child')
+        still = page.locator('.eventMovie canvas.still')
+        expect(still).to_be_visible()
+        assert still.evaluate("""canvas => {
+            const img = document.querySelector('.eventEvidence img');
+            return canvas.width > 0 && canvas.width === img.naturalWidth && canvas.height === img.naturalHeight
+                && canvas.getContext('2d').getImageData(0, 0, 1, 1).data[3] === 255;
+        }""")
+        events[0]['thumb'] = False
+        page.evaluate('refresh()')
+        expect(evidence).to_be_hidden()
+        expect(still).to_be_hidden()
+        events[0]['thumb'] = True
+        page.evaluate('refresh()')
+        expect(evidence).to_be_visible()
+        assert video.evaluate('el=>el.isConnected')
         expect(page.locator('#clipHint button')).to_contain_text('Retry video')
         tap('#clipHint button')
         expect(page.locator('#modal')).to_be_visible()

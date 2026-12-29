@@ -9,6 +9,15 @@ function cameraStatus(c) {
   if(c.recording_enabled)return t('Recording interrupted','Grabación interrumpida');
   return t('Online','En línea');
 }
+// Recording and network availability are different states. Use the same
+// indicator in Quick view, Cameras, the live tile and diagnostics.
+function cameraStatusDot(c) {
+  if(c.enabled===false)return dot('off');
+  if(c.recording)return dot('red');
+  if(c.recording_enabled||c.status!=='online'||['starting','reconnecting','blocked'].includes(c.worker_state))
+    return dot('attention');
+  return dot('green');
+}
 function alarmLabel(kind) {
   return ({
     offline:t('Camera offline','Cámara sin conexión'),
@@ -412,7 +421,7 @@ function drawDiagnostics(panel) {
     [media.muted?t('Muted','Silenciado'):t('Enabled','Activado'),
       /^mp4a[.]40[.]2$/i.test(active.audioCodec)?'AAC-LC':active.audioCodec].filter(Boolean).join(' · ');
   const audioAhead=active?.audioEnd!=null&&!active.error?Math.max(0,active.audioEnd-media.currentTime):null;
-  panel.innerHTML=`<div class="diagHeader">${dot(c.recording?'green':'red')}${cameraStatus(c)}</div>
+  panel.innerHTML=`<div class="diagHeader">${cameraStatusDot(c)}${cameraStatus(c)}</div>
     ${adviceMarkup(cameraAdvice(c,active,failure,audioTrack))}
     <div class="diagCols"><section><h3>${t('Recorder','Grabador')}</h3>
     ${row(t('Configured stream','Flujo configurado'),describeStream(c.streams?.main||c))}

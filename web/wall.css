@@ -1,6 +1,6 @@
 /* Keep both actions named, including on a phone where there is no hover. */
 .toolbar .reorderCameras,.liveToolbar .fullScreen{border-radius:999px}
-#app .liveToolbar .tools .fullScreen{background:var(--accent);color:white;border-color:transparent}
+#app .liveToolbar .tools .fullScreen{background:var(--panel);color:var(--text);border-color:var(--line)}
 #app .liveToolbar .tools .add{background:var(--field);color:var(--text);border:1px solid var(--line);box-shadow:none}
 #app .liveToolbar .tools :is(.fullScreen,.reorderCameras){width:auto;white-space:nowrap;flex:none}
 #app .liveToolbar .tools .fullScreen:hover{filter:brightness(1.12)}
@@ -117,3 +117,19 @@ html:has(#app.videoWall),body:has(#app.videoWall){overflow:hidden;overscroll-beh
 #app.videoWall.wallIdle .wallControls{opacity:0;pointer-events:none}
 #app.videoWall .wallControls:has(:focus-visible){opacity:1;pointer-events:auto}
 @media(prefers-reduced-motion:reduce){#app.videoWall .wallControls{transition:none}}
+
+/* An active recording is red. Connection health and playback have separate colors. */
+.liveToolbar .homeTitle{min-width:0;max-width:min(28vw,24rem)}
+.homeTitle .editHome{display:flex;align-items:center;gap:8px;max-width:100%;min-height:30px;
+ padding:0;background:none;border:0;border-radius:5px;font:inherit;color:inherit;letter-spacing:inherit}
+.homeTitle .editHome svg{color:var(--muted)}
+.homeTitle .editHome:is(:focus-visible,:hover) svg{color:var(--blue)}
+.homeTitle span{display:block;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:start}
+.liveToolbar .status:has(.off),#appSettings .status:has(.off){
+ color:var(--amber);background:color-mix(in srgb,var(--amber) 9%,transparent)}
+.liveToolbar .status:has(.red),#appSettings .status:has(.red){color:var(--danger)}
+#grid .feed .rec:has(.dot.red):not(:has(span:not(.recSize))){color:#ff878e}
+@media(max-width:900px){
+ .liveToolbar .homeTitle{max-width:clamp(105px,35vw,19rem)}
+ .homeTitle .editHome{gap:5px}
+}

@@ -56,18 +56,34 @@ def review_alert(page, start, *, scan=False):
             shown = movie.evaluate("""async v=>{
                 const begin=performance.now();
                 const frame=new Promise(resolve=>{
-                    v.requestVideoFrameCallback((_,m)=>resolve(m.mediaTime*reviewScale(v)));
+                    // Measure the first picture *presented after play*.
+                    // WebKit can deliver a pre-seek callback after play
+                    // when seeking between two rates on the same movie.
+                    function check(_,m){
+                      if(m.expectedDisplayTime<begin){
+                        v.requestVideoFrameCallback(check);
+                        return;
+                      }
+                      const ctx=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+                      ctx.drawImage(v,0,0,240,24,0,0,240,24);
+                      const row=ctx.getImageData(12,12,217,1).data;
+                      let q=0;
+                      for(let i=0;i<8;i++)if(row[(i+2)*24*4]>128)q|=1<<i;
+                      resolve([m.mediaTime*reviewScale(v),row[0]<120?-1:q/4-1,reviewSeconds(v)]);
+                    }
+                    v.requestVideoFrameCallback(check);
                 });
                 await v.play();
-                const media=await Promise.race([frame,new Promise(done=>setTimeout(()=>done(-1),1500))]);
-                return [media,Math.round(performance.now()-begin)];
+                const times=await Promise.race([frame,new Promise(done=>setTimeout(()=>done([-1,-1,-1]),1500))]);
+                return [times,Math.round(performance.now()-begin)];
             }""")
-            print(f'Alert {rate}× first frame [source seconds, wait ms]',shown,flush=True)
-            assert 0<=shown[1]<900 and 2.8<=shown[0]<3.25+rate*(shown[1]+90)/1000,shown
+            print(f'Alert {rate}× first frame [[source, picture, clock] seconds, wait ms]',shown,flush=True)
+            assert 0<=shown[1]<900 and all(2.8<=v<3.25+rate*(shown[1]+90)/1000 for v in shown[0]),shown
         # Check actual pictures and source time independently of the player's rate.
         visible, maximum, offset, first, last = movie.evaluate("""async v=>{
             const ctx=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
             const markers=[];
+            const label=document.querySelector('#eventClock'),start=Number(v.dataset.begin);
             const begin=performance.now();
             do{
               ctx.drawImage(v,0,0,240,24,0,0,240,24);
@@ -75,7 +91,16 @@ def review_alert(page, start, *, scan=False):
               if(row[0]<120 || row[1]>110 || row[2]>110)throw Error('Wrong or missing frame in alert');
               let q=0;
               for(let i=0;i<8;i++)if(row[(i+2)*24*4]>128)q|=1<<i;
-              if(q!==markers.at(-1)?.[1])markers.push([performance.now(),q,reviewSeconds(v)]);
+              const at=reviewSeconds(v);
+              if(eventFrames.has(v)){
+                if(label.hidden||label.textContent!==timeOf(start+Math.round(at*1000),true))
+                  throw Error('Activity timestamp does not match the presented frame');
+                // Check the decode pipeline independently of the visible
+                // clock. A stalled notification cannot pass on old pixels.
+                const lag=Math.abs(v.currentTime-at/reviewScale(v))/v.playbackRate;
+                if(!Number.isFinite(lag)||lag>.55)throw Error('Stale Activity frame');
+              }
+              if(q!==markers.at(-1)?.[1])markers.push([performance.now(),q,at]);
               await new Promise(resolve=>setTimeout(resolve,50));
             }while(performance.now()-begin<1950);
             const a=markers[0],b=markers.at(-1);
@@ -245,8 +270,22 @@ def exercise(page, url, password, starts, *, scan=False):
                    p.scannedAt!==ui.seek)mismatch('missing-batch');
                 return;
               }
-              if(!ui.playing || p.error || v.error || p.dead ||
-                 v.playbackRate*reviewScale(v)!==rate){
+              // Silent tiles may briefly adjust their decoder to converge
+              // on the shared clock. Check the actual correction steps and
+              // their duration separately from the visible counter below.
+              const actual=v.playbackRate*reviewScale(v);
+              const amount=Math.abs(actual/rate-1);
+              const aligning=p.trimming&&v.muted&&!v.paused&&!v.ended&&p.c.id!==ui.sound&&p.joinedWall&&
+                  !p.smoothWindow&&!p.nativeWebKit&&rate>1&&rate<=4&&
+                  [.025,.055,.10].some(step=>Math.abs(step-amount)<1e-6);
+              if(actual===rate)r.correction=null;
+              else if(aligning){
+                r.correction??=now;
+                r.adjustments++;
+                r.longest=Math.max(r.longest,now-r.correction);
+              }
+              if(!ui.playing || ui.speed!==rate || p.error || v.error || p.dead ||
+                 (actual!==rate&&(!aligning||r.longest>1600))){
                 mismatch('wrong-rate');
               }else if(previous){
                 if(now-previous.at>160 || v!==previous.next || v===previous.video ||
@@ -262,7 +301,7 @@ def exercise(page, url, password, starts, *, scan=False):
             function sample(){
               for(const p of players){
                 const v=p.video;
-                const r=reads[p.c.id]??={at:[],maxDelay:0,wrong:0};
+                const r=reads[p.c.id]??={at:[],maxDelay:0,wrong:0,adjustments:0,longest:0};
                 if(!p.ready || (!p.scanCanvas&&(v.readyState<2||v.seeking)) || p.error){
                   if(r.boundary || p.error || v.error){
                     r.wrong++;
@@ -290,8 +329,19 @@ def exercise(page, url, password, starts, *, scan=False):
             do{sample();await new Promise(resolve=>setTimeout(resolve,55));}
             while(performance.now()-start<3200);
             if(Object.values(reads).some(r=>r.boundary))sample();
+            const unsettled=new Map(Object.entries(reads).filter(([,r])=>r.correction!=null));
+            while(unsettled.size){
+              for(const [id,r] of unsettled){
+                const p=players.find(q=>q.c.id===id), now=performance.now();
+                if(!p||!p.ready||now-r.correction>1600)r.wrong++;
+                else checkPlayback(r,p,now);
+                if(r.wrong||r.correction===null)unsettled.delete(id);
+              }
+              if(unsettled.size)await new Promise(resolve=>setTimeout(resolve,40));
+            }
             return Object.values(reads).map(r=>{
               if(r.boundary)r.wrong++;
+              if(r.adjustments)console.log('rate-check','silent alignment',rate,r.adjustments,Math.round(r.longest));
               const a=r.at[0],b=r.at.at(-1);
               return [Number(((b[1]-a[1])/(b[0]-a[0])).toFixed(2)),r.maxDelay,r.wrong,
                 Math.round(b[0]-a[0]),b[2],

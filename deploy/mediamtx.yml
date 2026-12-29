@@ -1,6 +1,8 @@
 # Shared network namespace. Only the separate LAN relay receives published UDP.
 # Compose sets MTX_WEBRTCADDITIONALHOSTS to the published IPv4 address.
 logLevel: warn
+# A detailed 1520p keyframe can arrive in over 700 RTP packets at once.
+writeQueueSize: 1024
 rtspAddress: 127.0.0.1:18554
 rtspTransports: [tcp]
 webrtcAddress: 127.0.0.1:18889

@@ -236,29 +236,46 @@ def exercise(page, url, password, target, starts, attempts, exports):
           }
           return Math.max(...times)-Math.min(...times)<700;
         }""", arg=[starts[n], when, playing, WIDTH, HEIGHT, os.getenv('VEOVEO_TEST_WEBKIT') == '1'])
-        # seeked/canplay can run just before WebKit presents the new picture.
-        # Never let a no-op draw inherit the previous camera's marker.
-        cursor, pixels = page.evaluate("""async ()=>{
+        # WebKit can report HAVE_ENOUGH_DATA before a video has a drawable
+        # surface. A no-op draw on a fresh canvas leaves *every* byte zero.
+        # Black pixels are opaque. Check each actual picture immediately,
+        # including those in incomplete samples, and require a full mosaic.
+        samples = page.evaluate("""async ()=>{
           await new Promise(requestAnimationFrame);
           await new Promise(requestAnimationFrame);
-          const markers={};
-          for(const p of players){
-            const ctx=document.createElement('canvas').getContext('2d');
-            ctx.drawImage(p.video,0,0,240,24,0,0,240,24);
-            const row=ctx.getImageData(12,12,217,1).data;
-            const [r,g,b]=row, white=i=>row[i*24*4]>128;
-            let quarters=0;
-            for(let i=0;i<8;i++)if(white(i+2))quarters|=1<<i;
-            markers[p.c.id]=[(r>128)*4+(g>128)*2+(b>128),white(1),quarters];
+          const begin=performance.now(),samples=[];
+          for(;;){
+            const markers={};
+            for(const p of players){
+              const ctx=document.createElement('canvas').getContext('2d');
+              ctx.drawImage(p.video,0,0,240,24,0,0,240,24);
+              const row=ctx.getImageData(12,12,217,1).data;
+              if(row.every(byte=>byte===0))continue;
+              const [r,g,b,alpha]=row, white=i=>row[i*24*4]>128;
+              let quarters=0;
+              for(let i=0;i<8;i++)if(white(i+2))quarters|=1<<i;
+              markers[p.c.id]=[(r>128)*4+(g>128)*2+(b>128),white(1),quarters,alpha];
+            }
+            const elapsed=performance.now()-begin;
+            samples.push([ui.seek,markers,Math.round(elapsed)]);
+            if(Object.keys(markers).length===4||!reviewWebKit()||samples.length>=7||elapsed>=120)break;
+            await new Promise(requestAnimationFrame);
           }
-          return [ui.seek,markers];
+          return samples;
         }""")
-        for cam, rgb in zip(CAMERAS, (4, 2, 1, 6)):
-            assert pixels[cam][:2] == [rgb, n>=2], pixels
-            frame_ms = pixels[cam][2]*250
-            goal_ms = cursor-starts[n][cam]
-            assert abs(frame_ms+125-goal_ms) < (850 if playing else 425), (cam, frame_ms, goal_ms)
-        return cursor
+        for cursor, pixels, elapsed in samples:
+            for cam, rgb in zip(CAMERAS, (4, 2, 1, 6)):
+                if cam not in pixels:
+                    continue
+                assert pixels[cam][3] == 255 and pixels[cam][:2] == [rgb, n>=2], pixels
+                frame_ms = pixels[cam][2]*250
+                goal_ms = cursor-starts[n][cam]
+                assert abs(frame_ms+125-goal_ms) < (850 if playing else 425), (cam, frame_ms, goal_ms)
+        assert set(samples[-1][1]) == set(CAMERAS), samples
+        if len(samples)>1:
+            assert samples[-1][2]<=120, samples
+            print('Initial empty canvas, complete picture after (ms)', samples[-1][2], flush=True)
+        return samples[-1][0]
 
     try:
         page.evaluate('ms=>goTo(ms,false)', target)

@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from nvr import api, bookmarks, common as C, monitor, supervisor, updater
+from nvr import api, bookmarks, common as C, monitor, screens, supervisor, updater
 from testlab import test_api
 
 
@@ -16,6 +16,26 @@ class Monitoring(unittest.TestCase):
         self.handler.path = '/api/settings'
         self.handler.body_json = lambda: fields
         return self.handler.do_PATCH()
+
+    def test_home_name_is_shared_with_linked_screens_but_not_editable_there(self):
+        self.assertEqual(monitor.preferences()['home_name'], '')
+        text = 'Pine & Hill <West> 🏡'
+        self.assertEqual(self.change(home_name='  '+text+'  ')[1]['home_name'], text)
+        C.close_db()
+        self.addCleanup(C.close_db)
+        self.assertEqual(screens.public_state(api.full_state())['settings']['home_name'], text)
+        with patch.object(self.handler, 'session', return_value={'user':'screen', 'viewer':True}):
+            self.handler.command = 'PATCH'
+            self.assertEqual(self.change(home_name='Unexpected')[0], 403)
+        self.assertEqual(monitor.preferences()['home_name'], text)
+        self.assertEqual(self.change(home_name='  ')[1]['home_name'], '')
+
+    def test_invalid_home_name_does_not_change_settings(self):
+        self.assertEqual(self.change(home_name='Hill')[0], 200)
+        for value in [False, None, 2, [], {}, 'A'*49, 'A\nB', 'A\x00', '\ud800', '\u202er', '\u200b']:
+            self.assertEqual(self.change(home_name=value)[0], 400)
+        self.assertEqual(self.change(home_name='Elsewhere', alert_delay=1)[0], 400)
+        self.assertEqual(monitor.preferences()['home_name'], 'Hill')
 
     def test_clock_and_fallback_survive_database_reopen(self):
         self.assertEqual(self.change(time_format='12', display_zone='America/Puerto_Rico',

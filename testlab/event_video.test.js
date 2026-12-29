@@ -21,6 +21,51 @@ const roi=[.25,.5,.0625,8/72];
 const subject=frame(32,36,8,8);
 const blank=frame();
 
+test('activity pictures retry busy slots and recent footage only for a bounded time',()=>{
+  assert.equal(app.photoDelay(100,0,100),1000);
+  assert.equal(app.photoDelay(100,1,200000),3000);
+  assert.equal(app.photoDelay(100,2,200000),null);
+  assert.equal(app.photoDelay(100,5,78000),30000);
+  assert.equal(app.photoDelay(100,6,78000),null);
+  assert.equal(app.photoDelay(100,2,99),null);
+  assert.equal(app.photoDelay(100,NaN,100),null);
+});
+
+test('a late retry never replaces a new camera, a loaded picture or a detached card',()=>{
+  const jobs=[];
+  const ctx=vm.createContext({now:()=>1000,setTimeout:fn=>jobs.push(fn)});
+  vm.runInContext(readFileSync(join(__dirname,'../web/event-video.js'),'utf8'),ctx);
+  const target='/api/thumb/5.jpg?v=100&cam=wall&start=100';
+  const img={dataset:{},src:target,isConnected:true,naturalWidth:0,getAttribute(k){return this[k];}};
+  let active=true;
+  const wait=()=>assert.ok(ctx.retryEventPhoto(img,100,()=>active));
+  wait();
+  jobs.shift()();
+  assert.equal(img.src,target+'&retry=1');
+  wait();
+  img.src=target.replace('wall','door');
+  jobs.shift()();
+  assert.equal(img.src,target.replace('wall','door'));
+  img.src=target;
+  wait();
+  img.naturalWidth=320;
+  jobs.shift()();
+  assert.equal(img.src,target);
+  img.naturalWidth=0;
+  wait();
+  img.isConnected=false;
+  jobs.shift()();
+  assert.equal(img.src,target);
+  img.isConnected=true;
+  wait();
+  active=false;
+  jobs.shift()();
+  assert.equal(img.src,target);
+  img.src='/api/snapshot/door.jpg';
+  assert.equal(ctx.retryEventPhoto(img,100,()=>true),false);
+  assert.equal(jobs.length,0);
+});
+
 test('wait only for recent footage and stop even when the grid keeps advancing',()=>{
   const recent=app.canAwaitRecording;
   assert.equal(recent(100000,0,100200,60),true);
@@ -125,7 +170,12 @@ for(const reviewScale of [1,2])test('pause, replay and match use source time at 
   const video={isConnected:true,readyState:4,reviewScale,requestVideoFrameCallback(fn){tick=fn;},
     closest:()=>({classList:{remove(){}}}),addEventListener(){},removeEventListener(){},
     play(){this.paused=false;return Promise.resolve();},pause(){this.paused=true;}};
+  c.video=video;
+  vm.runInContext('eventStart.set(video,100)',c);
   c.compareEvent(video,photo,{region:roi},{focus_ms:5000,start_ms:3000},replay,{});
+  // A queued frame after a seek is outside the search interval and
+  // would otherwise end the search before the matching picture arrives.
+  tick(110,{mediaTime:27/reviewScale,expectedDisplayTime:90});
   for(let i=0;i<28;i++){
     data=i===0?subject:i===1?frame(32,36,8,8,248):blank;
     tick(0,{mediaTime:(1.5+i*.12)/reviewScale});

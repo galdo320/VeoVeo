@@ -37,8 +37,8 @@ _THRESHOLD = 0.40
 def smeared(gray, *, thumbnail=False):
     """Look for a lost slice that repeats a textured line down to the bottom.
 
-    The motion and AI paths sample 160 columns by 90 rows. Thumbnails
-    retain more rows to detect short bands after scaling.
+    Check all 180 rows for motion and retain small bands in previews.
+    A 90-row reference is still used for tracking.
     """
     pixels = gray.astype(np.int16, copy=False)
     vertical = np.abs(np.diff(pixels, axis=0))
@@ -260,7 +260,8 @@ class Vision:
         cv = self.cv
         small = cv.resize(frame, (160, 90), interpolation=cv.INTER_AREA)
         gray = cv.cvtColor(small, cv.COLOR_BGR2GRAY)
-        if smeared(gray):
+        detail = cv.resize(frame, (160, min(180, frame.shape[0])), interpolation=cv.INTER_AREA)
+        if smeared(cv.cvtColor(detail, cv.COLOR_BGR2GRAY), thumbnail=True):
             raise ValueError('incomplete picture')
         objects = self._objects(frame)
         if self.paint:

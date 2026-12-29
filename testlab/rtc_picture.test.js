@@ -284,6 +284,115 @@ test('only a live recovery gets extra startup time and a seek cancels recording 
   assert.equal(p.stopPicture,null);
 });
 
+test('a resumed live decoder must deliver independent pictures or sustain progress',async()=>{
+  for(const mode of ['keyframe','no counter','interrupted','expired','resume','fresh','eof','cancel','hidden','offscreen','reordered']){
+    let now=325,send,end,active,note,polls=0,removed=0;
+    const timers=new Map(),created=[];
+    const rect={width:300,height:180,left:0,top:0,bottom:180,right:300};
+    const media={append(el){note=el;},insertBefore(img){active=img;}};
+    const video={paused:false,parentNode:media,isConnected:true,requestVideoFrameCallback(){},
+      videoWidth:2688,videoHeight:1520,getBoundingClientRect:()=>rect};
+    const stats=mode==='no counter'?{}:{keyFramesDecoded:10};
+    const p={video,media,frameAt:100,ice:{video:stats},sampleRTC(){polls++;}};
+    const document={hidden:false,createElement:()=>({remove(){note=null;}}),addEventListener(){},removeEventListener(){}};
+    const ctx=vm.createContext({document,innerWidth:800,innerHeight:600,AbortController,Blob,t:x=>x,
+      performance:{now:()=>now},setTimeout(fn,ms){timers.set(ms,fn);return ms;},clearTimeout:ms=>timers.delete(ms),
+      URL:{createObjectURL:()=> 'blob:test',revokeObjectURL(){removed++;}},
+      Image:class{constructor(){created.push(this);this.naturalWidth=2688;this.naturalHeight=1520;}
+        remove(){if(active===this)active=null;}},
+      async fetch(url,init){
+        return {ok:true,headers:{get:()=> 'application/octet-stream'},body:{getReader:()=>({
+          read:()=>new Promise(resolve=>{
+            send=()=>resolve({value:new Uint8Array(pack)});
+            end=init.signal.onabort=()=>resolve({done:true});
+          })
+        })}};
+      }});
+    vm.runInContext(script,ctx);
+    const tick=()=>new Promise(resolve=>setImmediate(resolve));
+    async function picture(at){
+      now=at;
+      send();await tick();
+      created.at(-1).onload();
+      assert.equal(active,created.at(-1));
+      assert.equal(p.livePictureAt,at);
+    }
+    function present(stamp){now=stamp;p.primaryDuringRecovery(stamp);p.frameAt=stamp;}
+    ctx.recoverPicture(p,'cameras/gate/webrtc','lease');
+    await tick();
+    for(const stamp of [400,820,1240,1660])await picture(stamp);
+    present(1800);
+    assert.ok(active);
+    assert.equal(p.livePictureAt,1660);
+    await picture(1850);
+    present(1950);
+    assert.ok(active);
+    if(mode==='no counter'){
+      for(let at=2050;at<2950;at+=100){
+        present(at);
+        if(at<2630)await picture(at+5);
+        else{send();await tick();assert.equal(p.livePictureAt,2555);}
+      }
+      present(2950);
+    }else if(['expired','resume','fresh','eof','cancel'].includes(mode)){
+      if(mode==='eof'){end();await tick();}
+      assert.equal(note.className,'pictureNotice');
+      now=2400;
+      timers.get(550)();
+      assert.equal(active,null);
+      assert.equal(p.livePictureAt,null);
+      assert.equal(created.length,removed);
+      assert.equal(note.className,'picturePending');
+      assert.deepEqual([...timers.keys()],[1650]);
+      if(mode==='expired')timers.get(1650)();
+      else if(mode==='cancel')p.stopPicture();
+      else{
+        if(mode==='fresh'){
+          await picture(2500);
+          assert.equal(note.className,'pictureNotice');
+          assert.deepEqual([...timers.keys()],[550]);
+        }
+        stats.keyFramesDecoded=11;
+        present(2600);
+        assert.ok(p.stopPicture);
+        present(2700);
+        assert.ok(p.stopPicture);
+        present(2820);
+      }
+    }
+    else if(mode==='hidden'){document.hidden=true;present(2000);}
+    else if(mode==='offscreen'){rect.left=900;present(2000);}
+    else if(mode==='reordered')present(1930);
+    else{
+      stats.keyFramesDecoded=11;
+      present(2000);
+      present(2100);
+      assert.ok(active);
+      if(mode==='interrupted'){
+        await picture(2320);
+        present(2350);
+        assert.ok(active);
+        present(2500);
+        assert.ok(active);
+        present(2650);
+      }else{
+        send();await tick();
+        assert.equal(p.livePictureAt,1850);
+        present(2150);
+        assert.ok(active);
+        present(2200);
+      }
+    }
+    assert.equal(active,null,mode);
+    assert.equal(note,null,mode);
+    assert.equal(p.stopPicture,null,mode);
+    assert.equal(p.livePictureAt,null);
+    assert.equal(created.length,removed);
+    assert.ok(polls>0&&polls<=14);
+    assert.equal(timers.size,0);
+  }
+});
+
 test('a queued burst preserves live or recorded assistance only within its original deadline',async()=>{
   for(const recording of [false,true])for(const scenario of ['stalls','burst','steady','late','offscreen','hidden','paused','detached','pip','abandoned']){
     const created=[],inserted=[],calls=[],revoked=[],listeners=new Map(),timers=new Map();

@@ -7,21 +7,24 @@ Neither path can open a camera, write a movie, or replace the user's audio.
 from collections import deque
 from contextlib import closing
 import os
+from pathlib import Path
 import re
 import select
 import socket
+import sqlite3
 import stat
 import struct
 import subprocess
 import threading
 import time
 
-from . import common as C, realtime
+from . import common as C, realtime, record_health
 from .live_tap import recovery_path, MAX_GOP_AGE, MAX_PENDING
 
 
 MAX_FRAME = 1536 * 1024
 MAX_DECODERS = 2
+MAX_LIVE_GROUP = 4
 LIFETIME = 5
 _guard = threading.Lock()
 _workers = {}
@@ -163,10 +166,12 @@ def _decode(command, needed, *, stdin=subprocess.DEVNULL, fd=None):
 
 
 class _Decoder(threading.Thread):
-    def __init__(self, cid):
+    def __init__(self, cid, owner=None):
         super().__init__(name='live-recovery', daemon=True)
         self.cid = cid
-        self.until = time.monotonic() + LIFETIME
+        self.owner = owner
+        self.started_at = time.monotonic()
+        self.until = self.started_at + LIFETIME
         self.readers = set()
         self.changed = threading.Condition()
         self.done = False
@@ -213,34 +218,83 @@ class _Decoder(threading.Thread):
             return self.latest
 
 
-def _available(cid):
+def _available(cid, limit=MAX_DECODERS):
     # Call under _guard. Failed requests do not get an unlimited retry loop.
     now = time.monotonic()
     for name, ready in list(_next_start.items()):
         if ready <= now:
             del _next_start[name]
-    if len(_workers) + len(_playing) >= MAX_DECODERS or cid in _next_start:
+    if len(_workers) + len(_playing) >= limit or cid in _next_start:
         return False
     _next_start[cid] = now + 1.4
     return True
 
 
-def _subscribe(cid, key):
-    with _guard:
-        worker = _workers.get(cid)
-        if not worker:
-            if not _available(cid):
-                return None
-            worker = _Decoder(cid)
-            try:
-                worker.start()
-            except RuntimeError:
-                return None
-            _workers[cid] = worker
-        if key in worker.readers or worker.done:
+def _group_burst(session):
+    # Under _guard. Only extend an ongoing burst for the same linked
+    # screen. Other viewers and playback keep the ordinary limit.
+    now = time.monotonic()
+    return (session is not None and not _playing and
+            MAX_DECODERS <= len(_workers) < MAX_LIVE_GROUP and
+            all(worker.owner is session and worker.readers and not worker.done
+                and now - worker.started_at < 1.4 for worker in _workers.values()))
+
+
+def _group_headroom(cid):
+    # Optional low-priority decoders yield to the recording. Respect
+    # the memory floor for local analysis and the container's CPU quota.
+    from .ai_worker import reserve
+    try:
+        cores = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count()
+        if not cores or cores < MAX_LIVE_GROUP or reserve() < (1 << 30):
+            return False
+        root = Path('/sys/fs/cgroup')
+        if (root / 'cpu.max').is_file():
+            quota, period = (root / 'cpu.max').read_text().split()
+            if quota != 'max' and int(quota) < MAX_LIVE_GROUP * int(period):
+                return False
+        elif (root / 'cpu/cpu.cfs_quota_us').is_file():
+            quota = int((root / 'cpu/cpu.cfs_quota_us').read_text())
+            if quota > 0 and quota < MAX_LIVE_GROUP * int((root / 'cpu/cpu.cfs_period_us').read_text()):
+                return False
+        status = record_health.read(cid)
+        return not status['active'] or (status['valid'] and 0 <= C.now_ms() - status['last_write_ms'] <= 6000)
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+        return False
+
+
+def _attach(cid, key, session, grouped=False):
+    # Under _guard. A shared camera still costs just one decoder.
+    worker = _workers.get(cid)
+    if not worker:
+        if not _available(cid, MAX_LIVE_GROUP if grouped else MAX_DECODERS):
             return None
-        worker.readers.add(key)
-        return worker
+        worker = _Decoder(cid, session)
+        if grouped:
+            worker.until = worker.started_at + 3
+        try:
+            worker.start()
+        except RuntimeError:
+            return None
+        _workers[cid] = worker
+    if key in worker.readers or worker.done:
+        return None
+    worker.readers.add(key)
+    return worker
+
+
+def _subscribe(cid, key, session=None):
+    with _guard:
+        if cid in _workers or not _group_burst(session):
+            return _attach(cid, key, session)
+        if _next_start.get(cid, 0) > time.monotonic():
+            return None
+    # Never hold the decoder pool lock across filesystem or database reads.
+    extra = _group_headroom(cid)
+    if not _owns(cid, session, key):
+        return None
+    with _guard:
+        return _attach(cid, key, session, extra and _group_burst(session))
 
 
 def _headers(handler):
@@ -258,7 +312,7 @@ def _headers(handler):
 def serve(handler, cid, session, key):
     if not _owns(cid, session, key):
         return handler.send_error_json(404, 'Live view ended.')
-    worker = _subscribe(cid, key)
+    worker = _subscribe(cid, key, session)
     if not worker:
         return handler.send_error_json(503, 'Busy.')
     try:

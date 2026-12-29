@@ -89,13 +89,16 @@ function setViewerPanels(wall,hideSide) {
     hideSide?'panel-right-open':'panel-right-close',hideSide);
   moveCursor(ui.seek??now());
 }
+function recordingCount(){
+  const count=cams().filter(c=>c.recording).length;
+  return dot(count?'red':'off')+count+'/'+cams().length+' '+t('recording','grabando');
+}
 function liveView() {
-  const online=cams().filter(c=>c.recording).length;
   const single=ui.mode==='single';
   const layouts=[['grid','layout-grid',t('Grid','Cuadrícula')],['focus','focusGrid',t('Focus','Enfoque')],['single','square',t('Single','Una cámara')]];
   $('main').innerHTML=`<div class="toolbar liveToolbar">
-    <div class="row heading"><h1>${playbackTitle()}</h1>
-    ${cams().length?`<span class="status">${dot(online===cams().length?'green':'red')}${online}/${cams().length} ${t('recording','grabando')}</span>`:''}</div>
+    <div class="row heading"><h1 class="homeTitle"></h1>
+    ${cams().length?`<span class="status">${recordingCount()}</span>`:''}</div>
     ${cameraPager()}
     ${cams().length?`<div class="row tools">
       ${single ? cameraSelect('singleCam',ui.primary,false):''}
@@ -110,6 +113,7 @@ function liveView() {
        <div class="monitor"><div id="grid"></div><section id="timeline" class="card"></section></div>
        <aside><section id="activity" class="card"></section><section id="health" class="card"></section></aside>
     </div>`}`;
+  refreshHomeTitle();
   if(!cams().length)return;
   setViewerPanels(ui.wall,ui.hideSide);
   if(single) $('#singleCam').onchange=e=>{ui.primary=e.target.value;ui.sound='';drawGrid();updateTimeline();};
@@ -291,13 +295,14 @@ function qualityControl(c) {
 }
 function liveBadge(c) {
   const quality=c.streams?.main?.height||c.height;
-  if(c.recording)return dot('red')+'REC'+(quality?'<span class="recSize">'+Number(quality)+'p</span>':'');
-  if(c.recording_enabled)return dot('red')+'<span>'+cameraStatus(c)+'</span>';
+  if(c.enabled===false)return '';
+  if(c.recording)return cameraStatusDot(c)+'REC'+(quality?'<span class="recSize">'+Number(quality)+'p</span>':'');
+  if(c.recording_enabled)return cameraStatusDot(c)+'<span>'+cameraStatus(c)+'</span>';
   return c.live.main||c.live.sub?dot('green')+t('LIVE','VIVO'):'';
 }
 function refreshFeeds() {
-  const status=$('.liveToolbar .status'), count=cams().filter(c=>c.recording).length;
-  if(status)status.innerHTML=dot(count===cams().length?'green':'red')+count+'/'+cams().length+' '+t('recording','grabando');
+  const status=$('.liveToolbar .status');
+  if(status)status.innerHTML=recordingCount();
   if(ui.seek!==null)return;
   for(const p of [...players]){
     const c=cam(p.c.id), tile=p.media.parentNode;
@@ -342,13 +347,16 @@ function replaceFeed(p,quality,recovery,peer) {
 }
 // Four of the last five intervals must be short. One delayed callback
 // should not hide a broken keyframe. Start over after an actual stall.
-function steadyLiveFrames(p,stamp){
+function steadyLiveFrames(p,stamp,delayedTimer=false){
   const interval=stamp-(p.frameAt??p.previewAt);
   const recent=p.liveIntervals??=[];
   // A queued presentation can cancel the 225 ms timer before WebKit
   // delivers it. Allow one such gap after a run of fast frames. A second
   // gap, a discontinuity or a low frame rate must establish cadence again.
-  if(!(interval>0&&interval<450)||
+  // If the short watchdog is still pending, JS itself could not run.
+  // Allow that single late callback to be the last good frame before a
+  // loss, without accepting a slow cadence or extending a rate limit.
+  if(!(interval>0&&interval<(delayedTimer?850:450))||
      (interval>=225&&(recent.length<4||recent.slice(-4).some(ms=>ms>130)))){
     recent.length=0;
     return false;
@@ -598,22 +606,36 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
   }
 
   let progress=performance.now(),position=0,blocked=false;
+  let shortWatch=null;
   function watchPicture(stamp,steady) {
     // An adopted tap may stall before its first *visible* callback.
     // Use that decoder's own cadence without advancing playback stats.
     clearTimeout(p.pictureTimer);
+    shortWatch=null;
     if(!steady)return;
     // A short interruption can use the previous slot. If the last good
     // frame arrives during the cooldown, no later frame will arm a timer.
     // Keep the rate limit, and cancel the deferred check on any new frame.
-    const wait=Math.max(225,Math.ceil((p.nextPicture||0)-performance.now()));
-    p.pictureTimer=setTimeout(()=>{
+    const started=performance.now();
+    const wait=Math.max(225,Math.ceil((p.nextPicture||0)-started));
+    if(wait===225)shortWatch=stamp;
+    function check(retry){
+      const now=performance.now();
       if(!active()||(!p.ready&&p.frameAt!=null)||document.hidden||blocked||p.queued||video.paused||
-          (p.frameAt??p.previewAt)!==stamp||(p.resumedAt||0)>stamp||performance.now()-stamp>Math.max(850,wait+160)||
+          (p.frameAt??p.previewAt)!==stamp||(p.resumedAt||0)>stamp||now-stamp>Math.max(850,wait+160)||
           !['connected','completed'].includes(p.ice?.state))return;
-      p.nextPicture=performance.now()+1450;
+      // A busy main thread can queue the watchdog ahead of a new frame on
+      // every tile. Give those presentations one short turn before using
+      // the decoder and the next recovery slot. A real stall still fires.
+      if(!retry&&now-started>wait+55){
+        p.pictureTimer=setTimeout(()=>check(true),50);
+        return;
+      }
+      shortWatch=null;
+      p.nextPicture=now+1450;
       p.recoverPicture();
-    },wait);
+    }
+    p.pictureTimer=setTimeout(()=>check(false),wait);
   }
   function measuredFrame(stamp) {
     if(!active())return;
@@ -632,9 +654,15 @@ function mountVideo(media,c,quality,recovery={passes:{},tries:0,holdUntil:0},con
     if(p.delivery==='rtc'&&p.ice?.source==='tap'&&p.recoverPicture){
       // Time this from the last actual presentation. Waiting for the next
       // status poll can add another 250 ms. Never arm on a low-rate feed.
-      watchPicture(stamp,steadyLiveFrames(p,stamp));
+      const delayed=shortWatch!=null&&shortWatch===p.frameAt&&shortWatch>=(p.resumedAt||0);
+      watchPicture(stamp,steadyLiveFrames(p,stamp,delayed));
     }
     p.frameAt=stamp;
+    // After a busy main thread, the wall timer can run just before a
+    // queued presentation. Recheck its warning on the first new visible
+    // picture. A recovery still may be covering the decoder until then.
+    if(p.checkOnPicture&&p.livePictureAt==null&&!document.hidden)
+      alignLiveWall(players,performance.now(),p);
     if(!p.lastSample||stamp-p.lastSample>500){
       p.lastSample=stamp;
       const ranges=video.buffered;
@@ -1606,7 +1634,7 @@ function collectSample(p,at){
   if(v.sampleAt!==at||Math.abs(reviewSeconds(v)-offset)>.032){
     v.sampleAt=at;
     v.sampleSince=performance.now();
-    v.sampleRetry=false;
+    v.sampleRetryAt=null;
     v.staleFrameAt=null;
     v.staleSeenAt=null;
     if(Math.abs(reviewSeconds(v)-offset)>.001){
@@ -1622,11 +1650,12 @@ function collectSample(p,at){
      Math.abs(p.lastPicture-offset)>Math.max(.102,1/(Number(p.c?.fps)||12)+.015)&&
      !coversReviewTime(v.reviewCopies?.frames,p.lastPicture,offset)){
     v.staleFrameAt=at;
-    v.staleSeenAt??=performance.now();
+    const stamp=performance.now();
+    v.staleSeenAt??=stamp;
     // A slow fragmented seek can finish immediately before the compositor
     // callback. Give it one paint before asking for a second seek.
-    if(!v.sampleRetry&&performance.now()-v.sampleSince>75&&v.staleSeenAt!=null&&performance.now()-v.staleSeenAt>=28){
-      v.sampleRetry=true;
+    if(v.sampleRetryAt==null&&stamp-v.sampleSince>75&&stamp-v.staleSeenAt>=28){
+      v.sampleRetryAt=stamp;
       if(offset+.001<v.duration*reviewScale(v))v.currentTime=(offset+.001)/reviewScale(v);
     }
     return null;
@@ -1683,18 +1712,23 @@ function advanceScan(current,stamp){
   if(at>scan.origin+Math.round((stamp-scan.began)*scan.rate))return;
   const images=current.map(p=>collectSample(p,at));
   const count=images.filter(Boolean).length;
-  // At a new edit WebKit may hold the first image even after seeked.
-  // Retry the full wall at one new instant. Keep the old sheet on
-  // screen until every decoder returns, without extending the deadline.
-  if(count<images.length&&scan.painted&&!scan.refreshed&&stamp-scan.since>=60&&
-     stamp-scan.since<250&&current.some(p=>p.smoothWindow&&p.video.staleFrameAt===at)){
+  // WebKit may signal seeked one paint before the picture arrives.
+  // Give the individual retry time to present before redirecting every
+  // decoder. Never reset the wall deadline or discard a near-ready sheet.
+  if(count<images.length&&scan.painted&&!scan.refreshed&&stamp-scan.since<210&&
+     current.some(({smoothWindow,video:v})=>smoothWindow&&v.staleFrameAt===at&&
+       !v.seeking&&v.sampleRetryAt!=null&&stamp-v.sampleRetryAt>=40)){
     scan.target=scan.origin+Math.round((stamp-scan.began)*scan.rate);
     scan.refreshed=true;
     return;
   }
   const waiting=players.some(p=>!p.ready&&!p.error&&!p.dead&&!p.finished);
-  // Give a dense, high-speed wall one bounded extra decode window.
-  const patience=scan.rate>4&&current.length>4 ? 490:370;
+  // Two decoders still seeking this same sample can reflect a busy
+  // WebKit process. Let both finish within one bounded window, even
+  // after the first returns. A lone stuck camera gets no extra time.
+  if(stamp-scan.since>=240&&count+2<=images.length&&current.filter(p=>
+     p.smoothWindow&&p.video.sampleAt===at&&p.video.seeking).length>=2)scan.busyAt=at;
+  const patience=scan.rate>4&&current.length>4 ? 490 : scan.busyAt===at ? 450 : 370;
   if((count<images.length||waiting)&&stamp-scan.since<patience)return;
   const stalled=!count && current.some(p=>p.base<=at&&at<p.end);
   if(stalled&&stamp-scan.since<550)return;
@@ -1966,10 +2000,12 @@ function wallStillLimit(p){
 // Per visible wall, independent of camera order, ID or count. Never compare
 // RTP or media clocks across peers. Presentation delay is measured on this
 // screen. A frozen, delayed or segmented feed cannot hold back the group.
-function alignLiveWall(group,stamp){
+function alignLiveWall(group,stamp,presented=null){
   const live=group.filter(p=>p.base===null&&!p.dead&&!p.error&&p.media?.isConnected);
   const grouped=live.length>1;
-  alignPlaylists(live,stamp);
+  // A presentation only refreshes that tile. Keep playlist corrections,
+  // audio playout targets and the other tiles on the normal timer.
+  if(!presented)alignPlaylists(live,stamp);
   let low=Infinity, direct=false;
   for(const p of live){
     const wire=p.delivery==='rtc'&&p.ice?.source!=='recorder';
@@ -1979,12 +2015,13 @@ function alignLiveWall(group,stamp){
       if(Number.isFinite(p.wallDelay))low=Math.min(low,p.wallDelay);
     }
     const target=grouped&&wire?160:0;
-    if(p.liveTarget!==target){
+    if(!presented&&p.liveTarget!==target){
       p.liveTarget=target;
       p.setPlayout?.(target);
     }
   }
   for(const p of live){
+    if(presented&&p!==presented)continue;
     const wire=p.delivery==='rtc'&&p.ice?.source!=='recorder';
     const since=Math.max(p.frameAt??p.started,p.resumedAt||0);
     const held=stamp-since;
@@ -1992,13 +2029,14 @@ function alignLiveWall(group,stamp){
     const stopped=stamp-Math.max(since,p.livePictureAt||0)>=limit;
     const fallback=!wire&&(direct||p.playlistLate||p.unverifiedTime);
     const late=wire&&(p.wallDelay>Math.min(420,low+130)||p.recentBufferMs>=500);
+    p.checkOnPicture=p.ready&&held>=limit;
     if(!p.ready||(!stopped&&(!grouped||(!fallback&&!late&&held<limit)))){
       p.behindSince=null;
       p.showSync?.(false);
       continue;
     }
     p.behindSince??=stamp;
-    p.showSync?.(fallback||held>=limit||stamp-p.behindSince>=600,stopped);
+    p.showSync?.(fallback||held>=limit||p===presented||stamp-p.behindSince>=600,stopped);
   }
 }
 function tick() {
@@ -2451,7 +2489,6 @@ function goTo(ms,play=ui.seek===null?!!ui.sound:ui.playing,retain=false) {
   ui.end=ui.seek===null?null:retain&&ui.seek>=anchor-ui.span&&ui.seek<=anchor?
     anchor:Math.min(now(),ui.seek+ui.span*.55);
   if(!$('#timeline'))return;
-  $('h1').textContent=playbackTitle();
   syncPlaybackNav();
   $('[data-do="fullscreen"]')?.replaceWith(document.createRange().createContextualFragment(wallButton()));
   drawGrid(); timelineControls(); updateTimeline();

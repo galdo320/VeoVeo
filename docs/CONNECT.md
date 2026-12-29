@@ -10,9 +10,15 @@ Open VeoVeo on the recorder first. On Synology, choose **Package Center → VeoV
 | Mac app | Select **Other recorder**, choose the recorder you recognize and click **Connect**. You can also enter the NAS address. |
 | Apple TV with the separate test build | Choose your recorder with the remote. If it does not appear, search again or enter its address and select **Get code**. |
 
-The Apple TV test app and native mobile apps are separate from the recorder downloads. Use Safari on iPhone and iPad to access a recorder today.
+On iPhone and iPad, open the recorder in Safari. Testers with the native viewer can select a discovered recorder or enter its address, then approve the screen as described below. The iPhone, iPad and Apple TV test builds are separate from the recorder downloads.
 
 If several recorders appear, compare the address with the one in **Settings → Link a device**. If discovery fails, enter that full address, including any custom port. The short name requires Bonjour support, an available name and the default port. Away from home, use the private HTTPS address from [remote access](TAILSCALE.md).
+
+## Name your home
+
+In Live, select the pencil beside **My home** or open **Settings → Home name**. Save a name to show on this recorder and its linked screens. Clear the field and save to return to the default in each screen’s language. Linked viewers can read the name but cannot change it.
+
+A red dot marks a camera that is recording. The count shows how many cameras are currently recording.
 
 ## Approve a viewer
 

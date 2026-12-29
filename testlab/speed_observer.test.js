@@ -7,9 +7,13 @@ const {join}=require('node:path');
 const vm=require('node:vm');
 const source=readFileSync(join(__dirname,'browser_speed.py'),'utf8');
 const code=source.slice(source.indexOf('function checkPlayback('),source.indexOf('function sample(){'));
-const check=vm.runInNewContext('('+code+')',{
-  ui:{playing:true},rate:4,batch:false,reviewScale:v=>v.scale,reviewSeconds:v=>v.currentTime*v.scale
-});
+function observer(speed=4,sound='other',requested=speed){
+  return vm.runInNewContext('('+code+')',{
+    ui:{playing:true,speed:requested,sound},rate:speed,batch:false,
+    reviewScale:v=>v.scale,reviewSeconds:v=>v.currentTime*v.scale
+  });
+}
+const check=observer();
 function transition(change=()=>{}){
   const state={wrong:0};
   const old={scale:1,paused:true,ended:true,playbackRate:4,currentTime:12.008};
@@ -45,4 +49,33 @@ test('accept only a completed transition to the prepared file at the correct spe
   };
   for(const [failure,change] of Object.entries(failures))
     assert.ok(transition(change)>0,failure);
+});
+
+test('accept only short, discrete corrections on moving, muted secondary cameras',()=>{
+  function probe({rate=2.5,delta=.025,selected='other',requested=rate,elapsed=320,change=()=>{}}={}){
+    const poll=observer(rate,selected,requested);
+    const state={wrong:0,adjustments:0,longest:0};
+    const p={c:{id:'gate'},trimming:true,joinedWall:true,base:0,end:45000,
+             video:{scale:1,paused:false,muted:true,playbackRate:rate*(1+delta),currentTime:5}};
+    change(p);
+    poll(state,p,0);
+    poll(state,p,elapsed);
+    p.trimming=false;
+    p.video.playbackRate=rate;
+    poll(state,p,elapsed+20);
+    assert.equal(state.correction,null);
+    return state;
+  }
+  for(const delta of [-.10,-.055,-.025,.025,.055,.10]){
+    const result=probe({delta});
+    assert.equal(result.wrong,0);
+    assert.equal(result.adjustments,2);
+    assert.equal(result.longest,320);
+  }
+  for(const failure of [
+    {selected:'gate'}, {delta:.033}, {elapsed:1601}, {requested:2}, {rate:1}, {rate:8},
+    {change:p=>p.video.muted=false}, {change:p=>p.video.paused=true},
+    {change:p=>p.joinedWall=false}, {change:p=>p.trimming=false},
+    {change:p=>p.nativeWebKit=true}, {change:p=>p.smoothWindow=true}
+  ])assert.ok(probe(failure).wrong>0,JSON.stringify(failure));
 });

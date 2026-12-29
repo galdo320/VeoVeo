@@ -42,6 +42,91 @@ test('source times, speed, pause and pitch are consistent for all clock scales',
   }
 });
 
+test('Activity reads the displayed picture at 16× and skips from it without changing the wall',()=>{
+  const events={},frames=new Map(),cancelled=[];
+  let index=0;
+  const video={reviewScale:8,playbackRate:2,readyState:4,duration:30,currentTime:6,
+    paused:false,seeking:false,ended:false,closest:()=>null,
+    addEventListener(k,f){events[k]=f;},
+    requestVideoFrameCallback(cb){frames.set(++index,cb);return index;},
+    cancelVideoFrameCallback(id){cancelled.push(id);}};
+  const clock={hidden:true};
+  const env=vm.createContext({AbortController,modal:{},$:()=>video,timeOf:ms=>ms,performance:{now:()=>75}});
+  vm.runInContext(source,env);
+  const position=vm.runInContext('reviewSeconds',env);
+  env.eventReview(video,'clip',{start_ms:10000,dur_ms:240000},{value:'16'},clock,()=>true,()=>assert.fail());
+  events.playing();
+  events.timeupdate();
+  assert.equal(index,1);
+  frames.get(1)(0,{mediaTime:5.7});
+  assert.equal(clock.textContent,55600);
+  assert.equal(clock.hidden,false);
+  events.timeupdate();
+  assert.equal(clock.textContent,55600);
+  assert.equal(position(video),45.6);
+  assert.equal(position({...video}),48);
+  env.skipInClip(10);
+  assert.equal(video.currentTime,55.6/8);
+  video.seeking=true;
+  events.seeking();
+  assert.equal(position(video),55.6);
+  video.seeking=false;
+  events.seeked();
+  assert.deepEqual(cancelled,[2]);
+  frames.get(2)(1,{mediaTime:5.75});
+  assert.equal(position(video),55.6);
+  frames.get(3)(2,{mediaTime:7.25});
+  assert.equal(position(video),58);
+  video.paused=true;
+  events.pause();
+  assert.equal(position(video),55.6);
+  video.paused=false;
+  events.playing();
+  video.cancelReview();
+  frames.get(5)(3,{mediaTime:12});
+  assert.equal(position(video),55.6);
+  assert.deepEqual(cancelled,[2,4,5]);
+  assert.equal(index,5);
+});
+
+test('Activity ignores pre-seek reports even when the browser dispatches them after play',()=>{
+  let tick,now=100;
+  const ctx=vm.createContext({AbortController,timeOf:ms=>ms,performance:{now:()=>now}});
+  vm.runInContext(source,ctx);
+  const events={},clock={},position=vm.runInContext('reviewSeconds',ctx);
+  const video={reviewScale:8,readyState:3,currentTime:.375,paused:false,
+    addEventListener(k,f){events[k]=f;},
+    requestVideoFrameCallback(cb){tick=cb;return 7;},cancelVideoFrameCallback(){}};
+  ctx.eventReview(video,'clip',{start_ms:1000,dur_ms:45000},{value:'16'},clock,()=>true,()=>assert.fail());
+  events.seeking();
+  now=150;
+  events.play();
+  events.playing();
+  tick(159,{expectedDisplayTime:121,mediaTime:2.34});
+  assert.equal(position(video),3);
+  assert.equal(clock.textContent,4000);
+  tick(176,{expectedDisplayTime:158,mediaTime:.4});
+  assert.equal(position(video),3.2);
+  tick(191,{expectedDisplayTime:122,mediaTime:2.36});
+  assert.equal(position(video),3.2);
+  assert.equal(clock.textContent,4000);
+  video.cancelReview();
+});
+
+test('Activity falls back to the clip clock without a presentation callback',()=>{
+  const events={},clock={hidden:true};
+  const v={addEventListener(k,f){events[k]=f;},readyState:2,currentTime:2.5,reviewScale:2};
+  const env=vm.createContext({AbortController,timeOf:ms=>ms});
+  vm.runInContext(source,env);
+  env.eventReview(v,'clip',{start_ms:1000,dur_ms:20000},{value:'4'},clock,()=>true,()=>assert.fail());
+  events.timeupdate();
+  assert.equal(clock.textContent,6000);
+  v.currentTime=4;
+  events.timeupdate();
+  assert.equal(clock.textContent,9000);
+  v.cancelReview();
+});
+
 test('an event remembers the selected sound across both silent rates',()=>{
   const env=vm.createContext({AbortController,navigator:{userAgent:'AppleWebKit Chrome/1'}});
   vm.runInContext(source,env);
@@ -216,6 +301,23 @@ test('a quiet player rejoins without a second seek or changing the selected voic
   a.video.currentTime=11.004;
   context.syncPlayback(a);
   assert.equal(a.video.playbackRate,2);
+  // A small adjustment at 2.5× must not follow the sound device or
+  // survive convergence. Keep the selected review rate unchanged.
+  ui.speed=2.5;
+  a.paintRate=b.paintRate=2.5;
+  a.video.currentTime=b.video.currentTime=10.96;
+  context.syncPlayback(a);
+  context.syncPlayback(b);
+  assert.equal(a.video.playbackRate,2.5625);
+  assert.equal(a.trimming,true);
+  assert.equal(b.video.playbackRate,2.5);
+  assert.equal(b.trimming,false);
+  a.video.currentTime=10.996;
+  context.syncPlayback(a);
+  assert.equal(a.video.playbackRate,2.5);
+  assert.equal(a.trimming,false);
+  assert.equal(ui.speed,2.5);
+  ui.speed=a.paintRate=b.paintRate=2;
   a.video.currentTime=10.88;
   a.smoothWindow=true;
   assert.equal(context.alignRecording(a,11,1050),1);
@@ -438,6 +540,96 @@ test('a fast mosaic commits one source instant, hides a late feed and never brid
   players.splice(1);
   assert.equal(context.sampleGrid(),false);
 });
+test('a delayed WebKit paint does not redirect the whole camera group',()=>{
+  const live=readFileSync(join(__dirname,'../web/live.js'),'utf8');
+  const ui={speed:16,playing:true,seek:12000},players=[];
+  const document={createElement(){
+    return {setAttribute(){},remove(){},getContext(){return {drawImage(){}};}};
+  }};
+  let now=0;
+  const context=vm.createContext({ui,players,document,performance:{now:()=>now}});
+  vm.runInContext(source,context);
+  vm.runInContext(live.slice(live.indexOf('function alignRecording('),live.indexOf('function restartRecording(')),context);
+  for(let i=0;i<4;i++)players.push({ready:true,smoothWindow:true,base:10000,end:60000,
+    c:{fps:20},lastPicture:2,media:{appendChild(){}},
+    video:{currentTime:2,duration:50,paused:true,readyState:4,videoWidth:2688,
+      videoHeight:1520,style:{},requestVideoFrameCallback(){}}});
+  const step=time=>context.advanceScan(players,now=time);
+  const last=players.at(-1);
+  const present=(picture,tiles=players)=>tiles.forEach(p=>p.lastPicture=picture);
+  step(100);
+  step(140);
+  present(2.64,players.slice(0,3));
+  step(240); // The last seek completed, but its picture arrives one paint later.
+  assert.ok(players.every(p=>p.scannedAt===12000));
+  last.lastPicture=2.64;
+  step(280);
+  assert.ok(players.every(p=>p.scannedAt===12640&&p.video.currentTime===2.64));
+
+  step(320);
+  present(5.52,players.slice(0,3));
+  step(400);
+  step(440); // Only the late decoder retries.
+  assert.ok(Math.abs(last.video.currentTime-5.521)<.0001);
+  last.video.seeking=true;
+  step(480);
+  assert.ok(players.slice(0,3).every(p=>p.video.currentTime===5.52));
+  last.video.seeking=false;
+  last.lastPicture=5.52;
+  step(520);
+  assert.ok(players.every(p=>p.scannedAt===15520));
+
+  // A genuinely stale result after the retry gets one fresh group target.
+  step(560);
+  present(9.36,players.slice(0,3));
+  step(640);
+  step(680);
+  step(720);
+  step(760);
+  assert.ok(players.every(p=>p.scannedAt===15520&&p.video.currentTime===11.92));
+  present(11.92);
+  step(800);
+  assert.ok(players.every(p=>p.scannedAt===21920));
+
+  // Two active decodes may finish a few milliseconds apart on a busy
+  // system. Do not blank the last tile as soon as the first completes.
+  step(840);
+  const slow=players.slice(2);
+  present(13.84,players.slice(0,2));
+  slow.forEach(p=>p.video.seeking=true);
+  step(1110);
+  slow[0].video.seeking=false;
+  slow[0].lastPicture=13.84;
+  step(1230);
+  assert.ok(players.every(p=>p.scannedAt===21920));
+  last.video.seeking=false;
+  last.lastPicture=13.84;
+  step(1260);
+  assert.ok(players.every(p=>p.scannedAt===23840));
+
+  // A single stalled decoder still leaves the wall at the original deadline.
+  step(1300);
+  present(21.2,players.slice(0,3));
+  last.video.seeking=true;
+  step(1690);
+  assert.equal(ui.seek,31200);
+  assert.equal(last.scanCanvas,null);
+  last.video.seeking=false;
+  step(1730);
+  present(28.08);
+  step(1770);
+  assert.ok(players.every(p=>p.scannedAt===38080));
+
+  // Two unresponsive decoders cannot hold the group indefinitely.
+  step(1810);
+  present(29.36,players.slice(0,2));
+  slow.forEach(p=>p.video.seeking=true);
+  step(2060);
+  step(2270);
+  assert.equal(ui.seek,39360);
+  assert.ok(slow.every(p=>!p.scanCanvas&&p.scanHidden));
+});
+
 test('a seek completion cannot commit a stale decoded image to a new wall time',()=>{
   const live=readFileSync(join(__dirname,'../web/live.js'),'utf8');
   let now=0;

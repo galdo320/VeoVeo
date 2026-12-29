@@ -55,6 +55,11 @@ def _inbox(create):
 _checks = OrderedDict()
 _check_lock = threading.Lock()
 _preview_slots = threading.BoundedSemaphore(2)
+_repair_slot = threading.BoundedSemaphore(1)
+
+
+class PictureBusy(Exception):
+    """A decoder is already busy. The event may still have a valid picture."""
 
 
 def _intact(data):
@@ -65,6 +70,21 @@ def _intact(data):
         if digest in _checks:
             _checks.move_to_end(digest)
             return _checks[digest]
+    # Cached verdicts and playback thumbnails never wait for an archive repair.
+    if not _preview_slots.acquire(timeout=2):
+        raise PictureBusy
+    try:
+        valid = _check_picture(data, ai_vision, np)
+    finally:
+        _preview_slots.release()
+    with _check_lock:
+        _checks[digest] = valid
+        while len(_checks) > 512:
+            _checks.popitem(last=False)
+    return valid
+
+
+def _check_picture(data, ai_vision, np):
     try:
         width, height = ai_vision.jpeg_size(data)
     except ValueError:
@@ -84,46 +104,70 @@ def _intact(data):
     valid = (not result.returncode and len(result.stdout) == 160 * rows and
              not ai_vision.smeared(np.frombuffer(result.stdout, np.uint8).reshape(rows, 160),
                                    thumbnail=True))
-    with _check_lock:
-        _checks[digest] = valid
-        while len(_checks) > 512:
-            _checks.popitem(last=False)
     return valid
+
+
+def _stored_picture(path):
+    if path is None:
+        return None
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, 'rb') as src:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError('Invalid picture file')
+        if not 0 < info.st_size <= _MAX_FRAME:
+            return None
+        data = src.read(_MAX_FRAME + 1)
+    return data if len(data) == info.st_size and _intact(data) else None
+
+
+def _repair(event):
+    from . import filmstrip
+    start, end, cam = event['start_ms'], event['end_ms'], event['cam']
+    if not end or end <= start or not C.SAFE_ID.fullmatch(cam):
+        return None
+    focus = min(end - 1, max(start, event['seen_ms'] or start))
+    selected = filmstrip._segment(cam, focus)
+    if not selected:
+        return None
+    row, floor = selected
+    # Preserve the exact focus. Only try a nearby sample on the same side of
+    # every gap, in this specific closed file and inside the actual event.
+    following = C.db().execute('SELECT start_ms FROM gaps WHERE cam=? AND start_ms>? '
+                               'ORDER BY start_ms LIMIT 1', (cam, focus)).fetchone()
+    limit = min(end, row['start_ms'] + row['dur_ms'], following[0] if following else end)
+    lower = max(start, floor)
+    alternate = min(limit - 1, focus + 250) if limit - focus > 250 else max(lower, focus - 250)
+    for at in dict.fromkeys((focus, alternate)):
+        if not lower <= at < limit:
+            continue
+        try:
+            data = filmstrip._frame(row, at, event=True, until=limit)
+        except ValueError:
+            continue
+        if data and _intact(data):
+            return data
+    return None
 
 
 def preview(path, event=None):
     """Serve intact pictures unchanged. Recover only within the same event."""
-    from . import filmstrip
-    if not _preview_slots.acquire(timeout=3):
-        return None
     try:
-        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-        with os.fdopen(os.open(path, flags), 'rb') as src:
-            info = os.fstat(src.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > _MAX_FRAME:
-                return None
-            data = src.read(_MAX_FRAME + 1)
-        if len(data) == info.st_size and _intact(data):
+        data = _stored_picture(path)
+        if data or event is None:
             return data
-        if event is None:
-            return None
-        start, end, cam = event['start_ms'], event['end_ms'], event['cam']
-        if not end or end <= start or not C.SAFE_ID.fullmatch(cam):
-            return None
-        focus = min(end - 1, max(start, event['seen_ms'] or start))
-        # Recover from the closed file at the actual focus millisecond.
-        # Do not round to the filmstrip's earlier whole second, cross a
-        # hole or substitute a current camera view for an old event.
-        selected = filmstrip._segment(cam, focus)
-        if selected:
-            data = filmstrip._frame(selected[0], focus, event=True)
-            if data and _intact(data):
-                return data
+        if not _repair_slot.acquire(timeout=2):
+            raise PictureBusy
+        try:
+            return _repair(event)
+        finally:
+            _repair_slot.release()
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
-    finally:
-        _preview_slots.release()
-    return None
 
 
 def offer_reference(key, frame, seen_ms, box):

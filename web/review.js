@@ -75,10 +75,27 @@ function skipInClip(seconds){
   if(!video||!reviewJumps.includes(Math.abs(seconds))||!Number.isFinite(video.duration)||
      video.readyState<1||video.closest('.showPhoto'))return;
   video.cancelPhotoSearch?.();
-  video.currentTime=Math.max(0,Math.min(video.duration,video.currentTime+seconds/reviewScale(video)));
+  const target=(reviewSeconds(video)+seconds)/reviewScale(video);
+  video.currentTime=Math.max(0,Math.min(video.duration,target));
 }
 const reviewScale=video=>video.reviewScale||1;
-const reviewSeconds=video=>video.currentTime*reviewScale(video);
+// In Activity, at 16× the decoder clock can run several source seconds
+// ahead of the picture. Use the same position for the label, jumps and
+// preview swaps. Mosaic players keep their own independent timing logic.
+const eventFrames=new WeakMap();
+const eventStart=new WeakMap();
+// WebKit may dispatch an already submitted picture after a new seek or
+// play. Its timestamp is from the previous position even when drawImage
+// already returns the new pixels. Only accept new presentations.
+function currentEventFrame(video,frame){
+  return !video.seeking&&Number.isFinite(frame.mediaTime)&&frame.mediaTime>=0&&
+    !(frame.expectedDisplayTime<eventStart.get(video));
+}
+const reviewSeconds=video=>{
+  const shown=eventFrames.get(video);
+  if(shown!=null&&!video.seeking&&!video.ended&&!video.paused)return shown;
+  return video.currentTime*reviewScale(video);
+};
 const reviewWebKit=()=>/AppleWebKit/.test(navigator.userAgent)&&!/(Chrome|Chromium|Edg|OPR)\//.test(navigator.userAgent);
 function rateLabel(speed){
   return speed.toLocaleString(lang==='es'?'es-PR':'en-US',{maximumFractionDigits:1})+'×';
@@ -364,9 +381,36 @@ function eventReview(video,href,plan,picker,clock,active,unavailable){
   video.addEventListener('volumechange',()=>{
     if(valid()&&beforeScan!==undefined&&!video.muted)video.muted=true;
   });
-  video.cancelReview=()=>{request.abort();copies=null;};
+  let pendingFrame,clockSecond;
+  function clearPicture(){
+    eventFrames.delete(video);
+    if(pendingFrame!=null)video.cancelVideoFrameCallback?.(pendingFrame);
+    pendingFrame=null;
+  }
+  function newPosition(){
+    clearPicture();
+    eventStart.set(video,performance.now());
+  }
+  function followPicture(){
+    if(!clock||!video.requestVideoFrameCallback||pendingFrame!=null||
+       !valid()||loading||video.paused||video.seeking||video.ended)return;
+    const scale=reviewScale(video);
+    const id=video.requestVideoFrameCallback((_,frame)=>{
+      if(id!==pendingFrame)return;
+      pendingFrame=null;
+      if(!valid()||loading||video.paused||video.seeking||video.ended||scale!==reviewScale(video))return;
+      if(currentEventFrame(video,frame)){
+        eventFrames.set(video,frame.mediaTime*scale);
+        updateClock();
+      }
+      followPicture();
+    });
+    pendingFrame=id;
+  }
+  video.cancelReview=()=>{request.abort();copies=null;clearPicture();eventStart.delete(video);};
   function swap(fast){
     loading??={at:reviewSeconds(video),play:!video.paused&&!video.ended};
+    newPosition();
     video.autoplay=false;
     const rate=Number(picker.value),scale=fast?previewClock(rate):1;
     video.defaultPlaybackRate=rate/scale;
@@ -411,8 +455,12 @@ function eventReview(video,href,plan,picker,clock,active,unavailable){
   }
   function updateClock(){
     if(!valid()||loading||!clock||video.readyState<1)return;
+    const position=plan.start_ms+Math.round(reviewSeconds(video)*1000);
+    const second=Math.floor(position/1000);
+    if(!Number.isFinite(second)||clockSecond===second)return;
+    clockSecond=second;
     clock.hidden=false;
-    clock.textContent=timeOf(plan.start_ms+Math.round(reviewSeconds(video)*1000),true);
+    clock.textContent=timeOf(position,true);
   }
   picker.onchange=()=>{
     const rate=Number(picker.value);
@@ -447,5 +495,9 @@ function eventReview(video,href,plan,picker,clock,active,unavailable){
       soundForRate(rate);
     }
   });
-  video.addEventListener('timeupdate',updateClock);
+  for(const type of ['play','seeking','emptied'])video.addEventListener(type,newPosition);
+  for(const type of ['pause','ended','error'])
+    video.addEventListener(type,clearPicture);
+  for(const type of ['playing','seeked','timeupdate'])
+    video.addEventListener(type,()=>{updateClock();followPicture();});
 }

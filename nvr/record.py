@@ -1393,7 +1393,9 @@ class Indexer(threading.Thread):
                     storage.remember_file(path)
                     if observed or start != original:
                         db.execute('INSERT INTO recording_clock VALUES(?,?,?)', (row.lastrowid, original, raw or dur))
-            if row.rowcount and input_phase is not None and start == (anchor or original):
+            # A late FIFO reading cannot define the next input clock edge.
+            if (row.rowcount and input_phase is not None and start == (anchor or original)
+                    and (anchor is None or phase is input_phase)):
                 input_clock.committed(input_phase, original, start)
         except FileNotFoundError:
             pass

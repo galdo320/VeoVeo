@@ -108,7 +108,9 @@ const cam = id => cams().find(c=>c.id === id);
 const camName = c => c ? esc(c.name || samples()[c.sample]) : '—';
 const isLocked = ev => ev.protected_until_ms > now();
 const thumb = ev => demo ? photo(cam(ev.cam)?.sample) :
-  ev.thumb ? '/api/thumb/'+ev.id+'.jpg?v='+(ev.frame_ms||ev.start_ms) : '';
+  ev.thumb ? '/api/thumb/'+ev.id+'.jpg?'+new URLSearchParams({
+    v:ev.frame_ms||ev.start_ms,cam:ev.cam,start:ev.start_ms
+  }) : '';
 const snap = c => demo ? photo(c.sample) : '/api/snapshot/'+c.id+'.jpg?t='+Date.now();
 const clip = (id, ms, duration = 180000, download = false) =>
   '/api/clip.mp4?' + new URLSearchParams({cam:id,start:Math.round(ms),dur:Math.round(duration),clock:'review',...(download ? {download:1} : {})});
@@ -128,7 +130,7 @@ function seedDemo() {
     ({entrance:'person',drive:'vehicle',patio:'pet',side:'motion'})[id],
     start_ms:base-minutes[i]*60000-(9*i%50)*1000,dur:8+(i*13)%35,thumb:true,
     protected_until_ms:i===3?base+59*day:0}));
-  state = {cameras,version:'0.9.20',storage:{
+  state = {cameras,version:'0.9.21',storage:{
     available:true,total:55.8*1024*GiB,free:43.2*1024*GiB,recordings:10.9*1024*GiB,other:1.7*1024*GiB,
     per_day:243*GiB,oldest_ms:base-45*day,root:'/recordings'},
     settings:{retention_mode:'free',retention_days:30,retention_free_gb:500,root:'/recordings',roots:['/recordings']},
@@ -245,7 +247,7 @@ function refreshShortcuts() {
     const name=c.name||samples()[c.sample], status=cameraStatus(c);
     const selected=c.id===current?' current':'';
     return btn('quick:'+c.id,name+' · '+status,'video','shortcut'+selected,
-        `<span>${esc(name)}</span>${dot(c.status==='online'?'green':'red')}`,17);
+        `<span>${esc(name)}</span>${cameraStatusDot(c)}`,17);
   }).join('');
   const html=(favorites?`<h3>${t('Saved layouts','Vistas guardadas')}</h3>${favorites}`:'')+
     (cameras?`<h3>${t('Quick view','Vista rápida')}</h3>${cameras}`:'');
@@ -268,7 +270,20 @@ function setSidebar(collapsed) {
 const narrowSidebar=matchMedia('(max-width: 1259px)');
 const sidebarState=()=>pref('sidebar')!=='open';
 narrowSidebar.addEventListener('change',()=>{if($('header'))setSidebar(sidebarState());});
-const playbackTitle=()=>ui.seek===null?t('My home','Mi casa'):t('Recordings','Grabaciones');
+const playbackTitle=()=>ui.seek===null?(state?.settings?.home_name||t('My home','Mi casa')):t('Recordings','Grabaciones');
+function refreshHomeTitle(){
+  if(ui.page!=='live')return;
+  const title=playbackTitle(), heading=$('.liveToolbar .homeTitle');
+  if(document.title!=='VeoVeo · '+title)document.title='VeoVeo · '+title;
+  if(!heading)return;
+  const editable=ui.seek===null&&!state?.viewer;
+  if(heading.dataset.name===title&&!!$('button',heading)===editable)return;
+  heading.dataset.name=title;
+  heading.title=title;
+  const label=`<span dir="auto">${esc(title)}</span>`;
+  heading.innerHTML=editable?btn('renameHome',t('Edit home name','Editar nombre de la casa')+' · '+title,
+    '', 'editHome',label+icon('pencil',15)):label;
+}
 function syncPlaybackNav(){
   const past=ui.page==='live'&&ui.seek!==null;
   for(const button of $$('nav [data-do="nav:live"],nav [data-do="recordings"]')){
@@ -277,7 +292,7 @@ function syncPlaybackNav(){
     if(active)button.setAttribute('aria-current','page');
     else button.removeAttribute('aria-current');
   }
-  if(ui.page==='live')document.title='VeoVeo · '+playbackTitle();
+  refreshHomeTitle();
 }
 function shell() {
   document.documentElement.lang=lang;
@@ -416,6 +431,7 @@ async function refresh(full=false) {
       renderHealth(); updateTimeline();
     } else if(ui.page==='events') renderEventList();
     else if(ui.page==='storage') storageStats();
+    if(!rebuild)refreshHomeTitle();
     if(!demo){
       if(full&&!state.viewer)offerPendingScreen();
       if(!rebuild)refreshUpdateNotice();
