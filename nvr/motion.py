@@ -186,6 +186,7 @@ class MotionWorker(threading.Thread):
         self.analysis_marker()
         size = W * H
         bg = None
+        background_rows = 0
         mask, mask_key = None, None
         in_event = False
         cand_since = None
@@ -225,33 +226,32 @@ class MotionWorker(threading.Thread):
                 C.log(cam['name'], 'Preview unchanged for two minutes' if same else
                       'Preview frames changing again', '', 'warn' if same else 'info')
             frame = np.frombuffer(buf, dtype=np.uint8).reshape(H, W).astype(np.float32)
-            if ai_vision.smeared(frame[:, ::2], thumbnail=True):
-                # Never seed the background or start a new event from a
-                # repeated slice. Let an existing event close normally.
-                if in_event and now - last_motion > END_GAP:
-                    self.close_event(cam, event_start, int(last_motion * 1000), peak)
-                    in_event, cand_since, peak = False, None, 0.0
-                    cooldown_until = now + max(0, cam['cooldown'])
-                if not in_event:
-                    cand_since = None
-                continue
+            # A strip at the bottom must not suppress motion elsewhere.
+            # Exclude the affected blocks and one block at the seam.
+            bad = ai_vision.smear_start(frame[:, ::2], thumbnail=True)
+            rows = H if bad is None else max(0, bad // 4 * 4 - 4)
             if bg is None:
-                bg = frame.copy()
+                bg = np.zeros_like(frame)
                 C.set_worker_state(self.cam_id, self.role, 'running', 'analysing %dx%d @ %d fps' % (W, H, FPS))
-                continue
+            # Newly visible rows need a clean baseline. Do not treat the
+            # removal of a damaged strip as a moving object.
+            if rows > background_rows:
+                bg[background_rows:rows] = frame[background_rows:rows]
+            background_rows = rows
             if not cam['motion_enabled'] and not in_event:
-                bg = frame.copy()
+                bg[:rows] = frame[:rows]
                 cand_since = None
                 continue
             diff = np.abs(frame - bg)
             pix_thr, area_thr = thresholds(cam['sensitivity'])
             changed = (diff > pix_thr) & mask
+            changed[rows:] = False
             # 4x4 block vote: ignores single-pixel sensor noise
             blocks = changed.reshape(H // 4, 4, W // 4, 4).sum(axis=(1, 3))
             ratio = float((blocks >= 6).sum()) / blocks.size
             moving = cam['motion_enabled'] and ratio > area_thr and now > cooldown_until
             # adapt the background slowly, and much more slowly while something moves
-            bg += (frame - bg) * (0.01 if (moving or in_event) else 0.06)
+            bg[:rows] += (frame[:rows] - bg[:rows]) * (0.01 if (moving or in_event) else 0.06)
 
             if moving:
                 last_motion = now

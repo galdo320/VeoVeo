@@ -2,14 +2,14 @@
 
 [VeoVeo](../README.md) · [Downloads](../README.md#downloads) · [Releases](https://github.com/galdo320/VeoVeo/releases)
 
-These views show the 0.9.21 offline demo with sample cameras and simulated activity.
+These views show the 0.9.22 offline demo with sample cameras and simulated activity.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="screenshots/light.jpg">
   <img alt="VeoVeo live view with four sample cameras, recent activity and a recording timeline" src="screenshots/live.jpg" width="100%">
 </picture>
 
-**Try it without cameras.** [Download the demo HTML file](https://github.com/galdo320/VeoVeo/releases/download/v0.9.21/VeoVeo-Demo.html) and open it in a browser. Switch layouts, scrub the timeline and change themes offline. The screenshots and demo use sample pictures and simulated detections. Only an installed recorder can run [local AI](LOCAL-AI.md).
+**Try it without cameras.** [Download the demo HTML file](https://github.com/galdo320/VeoVeo/releases/download/v0.9.22/VeoVeo-Demo.html) and open it in a browser. Switch layouts, scrub the timeline and change themes offline. The screenshots and demo use sample pictures and simulated detections. Only an installed recorder can run [local AI](LOCAL-AI.md).
 
 - **Reorder cameras** in **Live view** or **Cameras**. Drag a camera or use the arrows and select **Save order**. The grid, timeline, camera list and shortcuts follow your order in this browser.
 - **Review events** grouped by camera and hour. Expand a group to play or protect individual clips.

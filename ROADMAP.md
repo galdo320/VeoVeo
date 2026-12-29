@@ -4,15 +4,19 @@ VeoVeo is in preview. [Downloads](https://github.com/galdo320/VeoVeo/releases) l
 
 ## Current preview
 
-**0.9.21 · Recording accuracy and mobile viewing**
+**0.9.22 · Recording accuracy, motion alerts and mobile viewing**
 
-The recorder keeps a shared timeline through brief transport delays. Activity can recover a damaged picture from the matching event when footage is available. The native iPhone and iPad project has simulator coverage for live audio, synchronized review and clip export. It is a separate test build. Use Safari on your phone or tablet for the public preview.
+The recorder checks video arrival times against file boundaries so a slow write does not shift an entire minute. Motion detection can use the clear part of a picture above damaged rows. Activity can recover a picture from the matching event when footage is available.
+
+The separate iPhone and iPad project has simulator coverage for live audio, synchronized review and clip export. Use Safari on your phone or tablet for the public preview.
+
+The 0.9.21 source tag remains available for developers. Its recorder installers were held back for additional timing and motion fixes. If you use 0.9.20, update directly to 0.9.22. The Apple TV preview built with 0.9.21 is compatible.
 
 ## Planned
 
 | Milestone | Focus | How we will check it |
 | --- | --- | --- |
-| **0.9.22** | Notifications, widgets and family access | Verify per-camera permissions, revocation and what appears on a locked screen. |
+| **Next feature preview** | Notifications, widgets and family access | Verify per-camera permissions, revocation and what appears on a locked screen. |
 | **0.9.23** | Mac performance | Compare recording continuity, CPU and memory on Intel and Apple silicon hardware. |
 | **0.9.24** | Security, recovery and extended testing | Exercise updates, restarts, interrupted connections, low disk space and backup restoration. |
 | **1.0** | First stable release | Publish a supported device matrix after extended tests with multiple camera brands, accessibility checks and independent review. |

@@ -23,6 +23,49 @@ class MotionFallbackTests(unittest.TestCase):
         for path in (self.main, self.picture):
             path.parent.mkdir(parents=True)
 
+    def _motion_events(self, frames, zones='[]'):
+        worker = motion.MotionWorker(self.cam)
+        cam = dict(self.cam, motion_enabled=True, min_duration=1, cooldown=0, zones=zones)
+        source = iter([f.tobytes() for f in frames] + [None])
+        with patch.object(worker, 'cam', return_value=cam), patch.object(C, 'set_worker_state'), \
+                patch.object(worker, 'read_exact', side_effect=source), \
+                patch.object(worker, 'analysis_marker'), patch.object(worker, 'save_thumb'), \
+                patch.object(worker, 'close_event') as close, patch.object(motion, 'time') as timer:
+            timer.monotonic.return_value = 20
+            timer.time.side_effect = [1000+i/4 for i in range(len(frames))]
+            worker.detect_loop()
+            return [call.args[1:3] for call in close.call_args_list]
+
+    def test_textured_lower_edge_does_not_hide_an_object_above_it(self):
+        import numpy as np
+        y,x = np.indices((motion.H,motion.W))
+        background = (30+195*((y//2)%2)).astype(np.uint8)
+        background[-4:] = (40+(37*(x//2))%161+2*(179-y))[-4:]
+        self.assertTrue(motion.ai_vision.smeared(background[:,::2], thumbnail=True))
+        subject = background.copy()
+        subject[50:110,90:230] = 125
+        frames = [background]*4 + [subject]*8 + [background]*12
+        self.assertEqual(self._motion_events(frames), [(1001000, 1002750)])
+        self.assertFalse(self._motion_events(frames, '[{"x":0.2,"y":0.2,"w":0.6,"h":0.6}]'))
+
+    def test_changing_damage_and_restored_rows_do_not_trigger_motion(self):
+        import numpy as np
+        rng = np.random.default_rng(36)
+        original = rng.integers(20,232,size=(motion.H,motion.W),dtype=np.uint8)
+        restored = original.copy()
+        restored[-80:] = 255 - restored[-80:]
+        strips = []
+        for height in (8, 80, 32, 80, 80, 80, 80, 80, 80, 80):
+            frame = original.copy()
+            frame[-height:] = rng.integers(20,232,size=motion.W,dtype=np.uint8)
+            self.assertTrue(motion.ai_vision.smeared(frame[:,::2], thumbnail=True))
+            strips.append(frame)
+        self.assertFalse(self._motion_events([original]*4 + strips + [restored]*12))
+        subject = strips[-1].copy()
+        subject[20:84,90:230] = 20
+        self.assertEqual(self._motion_events([original]*4 + [subject]*8 + strips),
+                         [(1001000, 1002750)])
+
     def test_only_fresh_compatible_playlists(self):
         self.assertIsNone(self.worker.local_playlist(self.cam))
         self.picture.touch()

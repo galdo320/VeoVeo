@@ -244,18 +244,22 @@ class Phase:
         # the normal oscillator drift. Reject a large phase change rather
         # than progressively moving the entire recording onto a late feed.
         queue = prev.queue
-        if abs(step) >= 100:
+        limit = max(6, duration // 2000)
+        # A proven long queue can drain by less than 100 ms between
+        # files. Do not move the capture clock by the size of the whole
+        # queue when the change falls between jitter and a larger step.
+        extending = prev.queue > 1200 and -prev.queue - 90 <= step < 100
+        if abs(step) >= 100 or (extending and abs(step) > limit):
             queue = max(0, queue + step)
+        if extending and abs(self.measured - prev.offset) <= 85:
+            queue = 0
         # A larger queue needs a verified transition inside a segment.
         # Retain it only while stable, or when its known delay drains.
         # No special treatment for an unidentified jump at a file boundary.
-        extending = (prev.queue > 1200
-                     and (abs(step) <= 85 or -prev.queue - 90 <= step <= -100))
         ceiling = 2250 if witnessed or extending else 1200
         if queue > ceiling or abs(step) > ceiling:
             return observed
         expected = original + prev.offset
-        limit = max(6, duration // 2000)
         corrected = max(expected-limit, min(expected+limit, observed-queue))
         close_limit = min(2800, max(2500, queue+550)) if ceiling > 1200 else 2500
         if (abs(corrected-original) > 5500 or not -300 <= closed-corrected-duration <= close_limit
@@ -640,7 +644,11 @@ def _measure(live, recorded, original, duration, closed, *, ingress, phase):
     if abs(anchor-original) > 5500 or not -300 <= closed-anchor-duration <= 1300:
         return None
     if ingress and phase is not None:
-        witnessed = witnessed and -100 <= closed-anchor-duration <= 550
+        # A mixed minute has no single arrival time. If the close does
+        # not corroborate the delayed portion, reject the observation
+        # before lock() can seed the following file with the late time.
+        if witnessed and not -100 <= closed-anchor-duration <= 550:
+            return None
         return phase.lock(anchor, original, duration, closed, witnessed=witnessed)
     return anchor
 

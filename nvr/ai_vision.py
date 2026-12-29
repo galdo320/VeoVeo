@@ -35,21 +35,25 @@ _THRESHOLD = 0.40
 
 
 def smeared(gray, *, thumbnail=False):
+    return smear_start(gray, thumbnail=thumbnail) is not None
+
+
+def smear_start(gray, *, thumbnail=False):
     """Look for a lost slice that repeats a textured line down to the bottom.
 
-    Check all 180 rows for motion and retain small bands in previews.
-    A 90-row reference is still used for tracking.
+    Return the first suspect row or None. Motion detection can still
+    use the rows above the damage. Pictures used as evidence cannot.
     """
     pixels = gray.astype(np.int16, copy=False)
     vertical = np.abs(np.diff(pixels, axis=0))
     varied = np.flatnonzero((vertical > 3).mean(axis=1) > .045)
     if not len(varied):
-        return False
+        return None
     start = int(varied[-1]) + 1
     row = pixels[-1]
     contrast = np.abs(np.diff(row))
     if np.count_nonzero(contrast > 5) < 12:
-        return False
+        return None
     repeated = (start >= 3 and len(pixels) - start >= (3 if thumbnail else 6)
                 and np.count_nonzero(np.ptp(pixels[start:], axis=0) > 6) <= 8
                 and np.mean(vertical[max(0, start-10):start] > 4) >= .08)
@@ -60,12 +64,15 @@ def smeared(gray, *, thumbnail=False):
         noise = vertical[-3:].mean()
         above = vertical[-13:-3].mean()
         repeated = noise <= 3.5 and noise < above * .28 and contrast.mean() > 5 * noise
+        start = min(start, len(pixels) - 4)
     if not repeated:
-        return False
+        return None
     # A fence or grille can repeat the same pattern in both directions.
     # Only check horizontal periodicity for suspected damage.
-    return not any(np.mean(np.abs(row[step:] - row[:-step])) <= 1.5
-                   for step in range(2, min(25, len(row) // 2)))
+    if any(np.mean(np.abs(row[step:] - row[:-step])) <= 1.5
+           for step in range(2, min(25, len(row) // 2))):
+        return None
+    return start
 
 
 def jpeg_size(data):

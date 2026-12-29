@@ -1,6 +1,14 @@
 # VeoVeo preview validation
 
-## 0.9.21 Camera timing, activity pictures and mobile viewing
+## 0.9.22 Camera timing, motion alerts and mobile viewing
+
+This preview includes the changes from the 0.9.21 source tag. Use the 0.9.20 recorder as the previous published version for upgrade and rollback tests.
+
+- Check the indexed start and the next file after a late close. Simulate two regular minutes followed by 15 on-time keyframes and 15 delayed by 1.8 seconds. Add 800 ms at file close. Verify that the late group does not set the clock. Repeat with a known delay that drains by 85 to 100 ms between short files.
+- Run `python3 -m unittest testlab.test_motion_fallback`. Check a moving object above four low-contrast rows, changes confined to a damaged strip, recovery of the strip and an excluded motion zone. A damaged picture can be unsuitable as a thumbnail while still containing useful motion above the damaged area.
+- With four synthetic senders, start video and audio clocks near their wrap points and compare the recorded pictures, audio and segment boundaries on both sides. Keep packet cadence unchanged and use a different tone for each source.
+
+### Recorder and viewer checks
 
 Use generated sources with visible frame numbers and a different test tone per camera. A small gap between files does not prove that the cameras captured the same instant.
 

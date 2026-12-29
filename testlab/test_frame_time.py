@@ -633,6 +633,48 @@ class FrameTime(unittest.TestCase):
             clock.committed(phase,original,start)
             self.assertEqual(start-original,(-40,-80,-80)[i-1])
 
+    def test_mixed_minute_with_uncertain_close_never_moves_its_neighbor(self):
+        for tail in (-101, -100, 40, 550, 551, 800, 1300):
+            for delay in (1300, 1800, 1990):
+                clock = frame_time.SourceClock()
+                for number, offsets in enumerate(([0]*30, [0]*30, [0]*15+[delay]*15, [0]*30)):
+                    label = 1798457000000 + number*60000
+                    frames = [(i, i*2000) for i in range(30)]
+                    live = [(i, label+t+offsets[i]) for i,t in frames]
+                    phase = clock.follow(number, label, 60000)
+                    close = label + 60000 + offsets[-1] + (tail if number == 2 else 40)
+                    at = frame_time.estimate(live, frames, label, 60000, close,
+                                             ingress=True, phase=phase)
+                    with self.subTest(tail=tail, delay=delay, number=number):
+                        if number == 2 and not -100 <= tail <= 550:
+                            self.assertIsNone(at)
+                            self.assertIsNone(phase.measured)
+                            self.assertIsNone(phase.offset)
+                        else:
+                            self.assertEqual(at, label)
+                        start = label if at is None else phase.place(label, at)
+                        self.assertEqual(start, label)
+                        clock.committed(phase, label, start)
+
+    def test_partial_drain_of_a_proven_queue_does_not_advance_a_camera(self):
+        for step in (85, 86, 90, 99, 100, 150):
+            reduced = 1800 - step
+            clock = frame_time.SourceClock()
+            for number, offsets in enumerate(([0]*4, [0]*4, [0,0,1800,1800],
+                    [reduced]*4, [reduced, reduced*2//3, reduced//3, 0], [0]*4)):
+                label = 1798457000000 + number*4000
+                frames = [(i,i*1000) for i in range(4)]
+                live = [(i,label+t+offsets[i]) for i,t in frames]
+                phase = clock.follow(number,label,4000)
+                at = frame_time.estimate(live,frames,label,4000,label+4040+offsets[-1],
+                                         ingress=True,phase=phase)
+                with self.subTest(step=step, number=number):
+                    self.assertEqual(at, label)
+                    self.assertEqual(phase.queue, offsets[-1])
+                    start = phase.place(label,at)
+                    self.assertEqual(start, label)
+                    clock.committed(phase,label,start)
+
     def test_unproven_long_queue_cannot_inherit_a_clock(self):
         for delay in (1300, 1490, 1710, 2060, 2240):
             initial = -150
