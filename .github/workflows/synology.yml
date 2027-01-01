@@ -32,6 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -42,6 +43,7 @@ jobs:
           set -euo pipefail
           version=$(python3 -B -c 'from tools.downloads import INSTALLER_VERSION; print(INSTALLER_VERSION)')
           build=$(python3 -B -c 'from tools.downloads import INSTALLER_BUILD; print(INSTALLER_BUILD)')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[0-9]{4}$ ]] || exit 1
           cd "$RUNNER_TEMP"
           package="VeoVeo-$version-$build-x86_64.spk"
           pub="VeoVeo-App-$version.pub.pem"
@@ -51,9 +53,30 @@ jobs:
           echo "cba60f9dbf626463dd968e754eaaa20691e325cf6bab7219b836c2c65e4a17c5  $pub" | sha256sum -c -
           openssl dgst -sha256 -verify "$pub" -signature "$package.sig" "$package"
           echo "SPK_FILE=$RUNNER_TEMP/$package" >> "$GITHUB_ENV"
+          echo "SPK_VERSION=$version" >> "$GITHUB_ENV"
+          echo "SPK_BUILD=$build" >> "$GITHUB_ENV"
+      - name: Match the signed installer to its own release source
+        run: |
+          set -euo pipefail
+          # A recorder-only update can be newer than the first-install kits.
+          # The SPK test checks every bundled app file against its checkout.
+          revision=$(git rev-parse --verify "refs/tags/v$SPK_VERSION^{commit}")
+          git merge-base --is-ancestor "$revision" HEAD
+          src=$(mktemp -d "$RUNNER_TEMP/veoveo-source.XXXXXXXX")
+          git archive --format=tar "$revision" | tar -xf - -C "$src"
+          cd "$src"
+          expected=$(python3 -B -c 'from tools import synology_spk as s; print(s.VERSION, s.BUILD)')
+          if [[ "$expected" != "$SPK_VERSION $SPK_BUILD" ]]; then
+            echo "The installer release tag does not match the selected version and build." >&2
+            exit 1
+          fi
+          echo "Testing installer $SPK_VERSION-$SPK_BUILD from $revision"
+          echo "SPK_SOURCE=$src" >> "$GITHUB_ENV"
       - name: Test enrollment, readiness and restart with the bundled images
         env:
           VEO_CI_RUNNER: ${{ runner.environment }}
         run: |
+          set -euo pipefail
           python3 -IB tools/privacy_guard.py assets "$SPK_FILE"
+          cd "$SPK_SOURCE"
           bash testlab/spk_smoke.sh "$SPK_FILE"
