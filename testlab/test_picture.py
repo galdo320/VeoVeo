@@ -84,7 +84,11 @@ class PictureTests(unittest.TestCase):
                         str(source)], check=True, timeout=15)
         cam = dict(self.cam, url_main=str(source), audio_codec='pcm_mulaw')
         cmd = record.Recorder(cam).build_cmd(cam, recording=False)
-        subprocess.run(cmd, check=True, capture_output=True, timeout=15)
+        # The preview FIFO intentionally drops packets on overflow. Feed the
+        # fixture at camera speed so this checks the timestamp gap without
+        # racing the HLS writer. Keep the original input timestamps and FIFO.
+        cmd.insert(cmd.index('-i'), '-re')
+        subprocess.run(cmd, check=True, capture_output=True, timeout=30)
         chunks = sorted(self.picture.glob('*.ts'))
         self.assertEqual(len(chunks), 5)
         for chunk in chunks:
