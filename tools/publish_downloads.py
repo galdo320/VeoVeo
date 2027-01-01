@@ -10,12 +10,12 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools import publish_release as gate
-from tools.downloads import asset_label
+from tools.downloads import INSTALLER_BUILD, INSTALLER_VERSION, asset_label
 
 REPO = gate.REPO
 URL = f'https://github.com/{REPO}'
 API = f'repos/{REPO}'
-VERSION = gate.release.VERSION
+VERSION = INSTALLER_VERSION
 TAG = f'v{VERSION}-downloads'
 SOURCE = f'v{VERSION}'
 TITLE = f'VeoVeo {VERSION} · Downloads'
@@ -23,7 +23,7 @@ TITLE = f'VeoVeo {VERSION} · Downloads'
 
 def installers():
     """The first name is used by the signed distribution. The second is the user download."""
-    spk = gate.inventory()[2]
+    spk = f'VeoVeo-{VERSION}-{INSTALLER_BUILD}-x86_64.spk'
     return (
         ('Synology', spk, f'VeoVeo-{VERSION}-Synology.spk', 'x86-64 NAS with Container Manager'),
         ('Mac', f'VeoVeo-{VERSION}-macOS-universal.zip', f'VeoVeo-{VERSION}-macOS.zip', 'Intel or Apple silicon'),
@@ -66,7 +66,7 @@ def prepare(assets, stage):
     # Use the original names for the platform-specific archive checks.
     gate.check_assets([notes, *(stage / name for name in hashes)])
     spk = rows[0][1]
-    pem = gate.inventory()[3]
+    pem = gate.asset_names(VERSION)[2]
     require(gate._snapshot(assets / pem, stage / pem) == gate.PIN, 'Unexpected signing key.')
     gate._snapshot(assets / (spk + '.sig'), stage / (spk + '.sig'))
     gate._run('openssl', 'dgst', '-sha256', '-verify', pem, '-signature', spk + '.sig', spk, cwd=stage)

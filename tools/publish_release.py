@@ -15,10 +15,11 @@ if not __package__:
     sys.path.insert(0, str(ROOT))
 
 from nvr.ai_assets import _RUNNER as GEMMA_RUNTIME
+from nvr import release_feed
 from nvr.release_feed import asset_names
-from nvr.writer_assets import PINS as WRITER_PINS, asset as writer_name, expand as verify_writer
-from tools import release, synology_spk
-from tools.downloads import asset_label, format_notes
+from nvr.writer_assets import PINS as WRITER_PINS, expand as verify_writer
+from tools import build_github_release, release, synology_spk
+from tools.downloads import INSTALLER_VERSION, asset_label, format_notes
 from tools.privacy_archives import MAX_CONTAINER
 from tools.privacy_git import check_history
 from tools.privacy_guard import check_assets
@@ -31,6 +32,13 @@ NOTES = 'notes.md'
 
 class Blocked(ValueError):
     """Fixed messages safe to display without leaking private input."""
+
+
+def writer_name(arch):
+    """Name in a full kit release, independent of the runtime's pinned download."""
+    if arch not in WRITER_PINS:
+        raise Blocked('Unknown writer architecture.')
+    return f'VeoVeo-Writer-{release.VERSION}-linux-{arch}.gz'
 
 
 def inventory():
@@ -122,7 +130,7 @@ def _verified_run(head):
         raise Blocked('The GitHub privacy check is missing or did not pass.')
 
 
-def _publish(stage, names):
+def _publish(stage, names, *, recorder_only=False):
     tag = 'v' + release.VERSION
     ref = 'refs/tags/' + tag
 
@@ -143,9 +151,61 @@ def _publish(stage, names):
     _verified_run(head.decode())
     # gh splits file#label locally. Keep the checked names for old updaters and direct URLs.
     uploads = [f'{name}#{asset_label(name, release.VERSION)}' for name in names]
+    title = 'Recorder update' if recorder_only else 'Release notes and update files'
     _run('gh', 'release', 'create', tag, '-R', REPO, '--verify-tag', '--prerelease',
-         '--latest=false', '--title', f'VeoVeo {release.VERSION} · Release notes and update files',
+         '--latest=false', '--title', f'VeoVeo {release.VERSION} · {title}',
          '--notes-file', NOTES, *uploads, cwd=stage)
+
+
+def verify_published_update():
+    """Check a published recorder using the updater's trust and extraction rules."""
+    version = release.VERSION
+    app, sig, _ = asset_names(version)
+    url = f'https://github.com/{REPO}/releases/download/v{version}/'
+    key = release_feed.check_key(REPO, PIN, version)
+    signature = release_feed._fetch(url + sig, 1024)
+    payload = release_feed._fetch(url + app, release_feed.MAX_ARCHIVE)
+    with TemporaryDirectory() as tmp:
+        stage = Path(tmp)
+        release_feed._verify(payload, signature, key, stage)
+        # Different build hosts may use different versions of zlib.
+        def files(data, directory):
+            release_feed.unpack(data, version, directory)
+            return {p.relative_to(directory): sha256(p.read_bytes()).digest()
+                    for p in directory.rglob('*') if p.is_file()}
+
+        if files(payload, stage / 'published') != files(build_github_release._package(ROOT, version), stage / 'source'):
+            raise Blocked('Published recorder differs from the release source.')
+    print(f'Verified signed VeoVeo {version} recorder files.')
+
+
+def review_update(assets, notes, *, publish=False):
+    """Only the three updater assets, signed from this exact source tree."""
+    names = asset_names(release.VERSION)
+    app, sig, pem = names
+    if assets.is_symlink() or not assets.is_dir() or sorted(p.name for p in assets.iterdir()) != sorted(names):
+        raise Blocked('Expected only the application, signature and public key.')
+    check_history('HEAD')
+    with TemporaryDirectory() as tmp:
+        stage = Path(tmp)
+        _snapshot(notes, stage / NOTES)
+        page = stage / NOTES
+        intro = ('**Existing recorders** · Open **Settings → Updates** in VeoVeo. '
+                 'Recording pauses briefly during installation.\n\n'
+                 f'**New recorder** · [Choose an installer](https://github.com/{REPO}/releases/tag/'
+                 f'v{INSTALLER_VERSION}-downloads). The files below are for the automatic updater.\n\n')
+        if page.stat().st_size + len(intro.encode()) > 125000:
+            raise Blocked('Release notes are too large.')
+        page.write_text(intro + page.read_text(encoding='utf-8'), encoding='utf-8', newline='\n')
+        hashes = {name: _snapshot(assets / name, stage / name) for name in names}
+        if hashes[pem] != PIN or (stage / sig).stat().st_size != 384:
+            raise Blocked('Unexpected signing key or signature size.')
+        _run('openssl', 'dgst', '-sha256', '-verify', pem, '-signature', sig, app, cwd=stage)
+        if hashes[app] != sha256(build_github_release._package(ROOT, release.VERSION)).hexdigest():
+            raise Blocked('Recorder package differs from the source tree.')
+        check_assets([stage / name for name in [NOTES, *names]])
+        if publish:
+            _publish(stage, names, recorder_only=True)
 
 
 def review(assets, notes, *, publish=False):
@@ -181,9 +241,11 @@ def main(argv=None):
     cli.add_argument('--assets', type=Path, required=True, help='Folder containing only the final release assets')
     cli.add_argument('--notes', type=Path, required=True, help='Public release notes outside the assets folder')
     cli.add_argument('--publish', action='store_true', help='Create a prerelease for the matching pushed tag')
+    cli.add_argument('--recorder-only', action='store_true', help='Review only a signed dashboard update')
     try:
         args = cli.parse_args(argv)
-        review(args.assets, args.notes, publish=args.publish)
+        action = review_update if args.recorder_only else review
+        action(args.assets, args.notes, publish=args.publish)
     except Blocked as exc:
         print('VeoVeo stopped:', exc, file=sys.stderr)
     except Exception:

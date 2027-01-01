@@ -1,6 +1,11 @@
 """User-facing GitHub labels. Stable URLs and signed file inventories use the original names."""
 import re
 
+# The three first-install kits move together. A signed dashboard update can
+# ship independently without creating new installer files or breaking links.
+INSTALLER_VERSION = '0.9.22'
+INSTALLER_BUILD = '0046'
+
 
 def asset_label(name, version):
     """Choose a single unambiguous label for every file in a recorder release."""

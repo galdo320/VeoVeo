@@ -17,7 +17,7 @@ from . import protection, storage, onboarding, update_client, monitor, bookmarks
 
 from . import bonjour, screens
 
-VERSION = '0.9.22'
+VERSION = '0.9.26'
 SESSIONS = {}
 SESSION_TTL = 30 * 86400
 _account_lock = threading.RLock()

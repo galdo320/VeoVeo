@@ -1,5 +1,14 @@
 # VeoVeo preview validation
 
+## 0.9.26 Joining a live camera
+
+Use the 0.9.22 dashboard for the upgrade and rollback check. The application update keeps the existing recorder base and dependencies.
+
+* Repeat cold starts and returns from the background. Time the first moving picture on each tile and the last tile to start. Measure receiver buffering separately. Neither measurement determines the time from a real-world event to its appearance on screen.
+* On the recorder, exercise clean groups larger than the normal queue, slow readers, stale data and damaged groups. Verify that the extra allowance ends when the initial queue drains.
+* For the separate Apple TV test build, use four 2688 × 1520 feeds with audio. Check single-camera and grid playback in Picture in Picture, including audio on the Home screen and the return to full screen. Watch for freezes, recovery notices, missing audio and incomplete frames.
+* Verify that a failed worker restores the previous application and that the administrator session, camera settings and recordings survive a manual rollback.
+
 ## 0.9.22 Camera timing, motion alerts and mobile viewing
 
 This preview includes the changes from the 0.9.21 source tag. Use the 0.9.20 recorder as the previous published version for upgrade and rollback tests.

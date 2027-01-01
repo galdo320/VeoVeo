@@ -57,7 +57,12 @@ TS = 188
 MAX_PENDING = 1024 * 1024
 MAX_READERS = 3  # Publishers are shared. Allow overlap while reconnecting.
 READ_SIZE = 65536
-MAX_GOP = MAX_PENDING - READ_SIZE  # Leave room for live data during a join.
+MAX_REPAIR_GOP = MAX_PENDING - READ_SIZE
+# At 6 Mbit/s, two seconds of video alone can exceed the normal reader
+# queue. A new publisher needs the entire clean group to open immediately.
+# Reserve room for live bytes while the socket drains. No time limit changes.
+MAX_JOIN_PENDING = 2 * MAX_PENDING
+MAX_GOP = MAX_JOIN_PENDING - 4 * READ_SIZE
 MAX_GOP_AGE = 2.5
 MAX_GOP_IDLE = .5
 
@@ -164,6 +169,7 @@ class LiveTap:
         self.read_fd = self.write_fd = None
         self.stopping = threading.Event()
         self.clients = {}
+        self.joining = set()
         self.tail = self.tables = b''
         self.gop = bytearray()
         self.gop_start = self.gop_end = 0
@@ -237,6 +243,7 @@ class LiveTap:
             pass
 
     def drop(self, client):
+        self.joining.discard(client)
         if client is self.recovery_reader:
             self.recovery_reader = None
         self.clients.pop(client, None)
@@ -270,7 +277,8 @@ class LiveTap:
             self.recovery_reader = client
             now = time.monotonic()
             group = self.gop or self.damaged
-            if not group or now - self.gop_end > MAX_GOP_IDLE or now - self.gop_start > MAX_GOP_AGE:
+            if (not group or len(group) > MAX_REPAIR_GOP or now - self.gop_end > MAX_GOP_IDLE
+                    or now - self.gop_start > MAX_GOP_AGE):
                 self.drop(client)
                 return
             # Give the software decoder one reference for concealment.
@@ -280,8 +288,13 @@ class LiveTap:
             if prev:
                 age += _reference_span(prev, group, self.gop_start - self.previous_start)
             self.send(client, struct.pack('!I', round(age*1000)) + _primer(prev) + group)
-        elif self.gop and time.monotonic() >= self.unsafe_until:
-            self.send(client, self.gop)
+        elif self.gop:
+            now = time.monotonic()
+            if (now >= self.unsafe_until and now - self.gop_end <= MAX_GOP_IDLE
+                    and now - self.gop_start <= MAX_GOP_AGE):
+                if len(self.gop) > MAX_REPAIR_GOP:
+                    self.joining.add(client)
+                self.send(client, self.gop)
 
     def send(self, client, data=b''):
         pending = self.clients[client]
@@ -290,6 +303,8 @@ class LiveTap:
         if pending:
             buf, deadline, draining = pending
             limit = MAX_PENDING * (2 if recovery else 1)
+            if client in self.joining:
+                limit = MAX_JOIN_PENDING
             # The poller can wake late with a writable publisher. Only a
             # successful nonblocking write earns a short drain window.
             # Bound it relative to the original deadline, once per queue.
@@ -317,6 +332,8 @@ class LiveTap:
             draining = True
             deadline += .25
         del buf[:sent]
+        if not buf:
+            self.joining.discard(client)
         if bool(buf) != bool(pending):
             self.poll.modify(client, selectors.EVENT_READ | (selectors.EVENT_WRITE if buf else 0))
         self.clients[client] = (buf, deadline, draining) if buf else ()
@@ -348,6 +365,12 @@ class LiveTap:
         if key:
             self.arrivals.append((key, wall))
 
+    def quarantine(self):
+        # Keep the repair decoder's old byte limit, including its one
+        # reference picture. A damaged group is never a startup source.
+        self.damaged = self.gop if len(self.gop) <= MAX_REPAIR_GOP else b''
+        self.gop = bytearray()
+
     def forward(self, chunk):
         data = self.tail + chunk
         end = len(data) // TS * TS
@@ -365,19 +388,22 @@ class LiveTap:
         if start or self.stamp_prefix:
             self.remember_picture(start, data, now, unsafe)
         if start:
-            self.previous, self.previous_start = self.gop or self.damaged, self.gop_start
+            previous = self.gop or self.damaged
+            self.previous = previous if len(previous) <= MAX_REPAIR_GOP else b''
+            self.previous_start = self.gop_start
             self.gop_start = self.gop_end = now
             group = bytearray(start) if len(start) <= MAX_GOP else bytearray()
             self.gop, self.damaged = (bytearray(), group) if unsafe else (group, b'')
         elif self.gop or self.damaged:
             group = self.gop or self.damaged
-            if len(group) + len(data) > MAX_GOP:
+            limit = MAX_GOP if self.gop else MAX_REPAIR_GOP
+            if len(group) + len(data) > limit:
                 group.clear()
             else:
                 group.extend(data)
                 self.gop_end = now
         if unsafe and self.gop:
-            self.damaged, self.gop = self.gop, bytearray()
+            self.quarantine()
         for client, pending in list(self.clients.items()):
             if pending is not None:
                 self.send(client, data)
@@ -393,7 +419,7 @@ class LiveTap:
                     self.gop.clear()
                     self.damaged = self.previous = b''
                 elif now < self.unsafe_until and self.gop:
-                    self.damaged, self.gop = self.gop, bytearray()
+                    self.quarantine()
                 for key, flags in events:
                     obj = key.fileobj
                     if obj == self.read_fd:

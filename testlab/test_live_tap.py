@@ -145,6 +145,139 @@ class TapTests(unittest.TestCase):
         with client.makefile('rb') as stream:
             self.assertEqual(stream.read(len(fresh)), fresh)
 
+    def full_rate_join(self):
+        feed = tap.LiveTap()
+        feed.poll = Mock()
+        feed.listener = Mock()
+        feed.recovery = Mock()
+        data = IDR + DELTA * 2700
+        self.assertLess(tap.MAX_PENDING, len(data))
+        for offset in range(0, len(data), tap.READ_SIZE):
+            feed.forward(data[offset:offset+tap.READ_SIZE])
+        self.assertEqual(len(feed.gop), len(data))
+        self.assertEqual(feed.gop, data)
+        return feed, data
+
+    def test_two_local_publishers_can_read_a_real_large_socket_join(self):
+        feed = self.launch()
+        # Tag every packet group, so omitting, duplicating or reordering
+        # any part of the join also fails the comparison.
+        group = IDR + b''.join(DELTA[:-2] + i.to_bytes(2, 'big') for i in range(2700))
+        self.assertGreater(len(group), tap.MAX_PENDING)
+        os.set_blocking(feed.write_fd, False)
+        view = memoryview(group)
+        end = time.monotonic() + 4
+        while view and time.monotonic() < end:
+            if select.select([], [feed.write_fd], [], .1)[1]:
+                view = view[os.write(feed.write_fd, view):]
+        self.assertFalse(len(view))
+        self.wait_for(lambda: len(feed.gop) == len(group))
+        first, second = self.connect(), self.connect()
+        remainder = {first: bytearray(), second: bytearray()}
+        end = time.monotonic() + 3
+        while remainder and time.monotonic() < end:
+            for client in select.select(list(remainder), [], [], .1)[0]:
+                payload = remainder[client]
+                chunk = client.recv(min(65536, len(group) - len(payload)))
+                self.assertTrue(chunk)
+                payload.extend(chunk)
+                if len(payload) == len(group):
+                    self.assertTrue(payload == group, 'Out-of-order or missing replay bytes')
+                    del remainder[client]
+        self.assertTrue(not remainder)
+        self.wait_for(lambda: not feed.joining)
+        # Neither reader may get a duplicated prefix when live data resumes.
+        self.assertEqual(os.write(feed.write_fd, DELTA), len(DELTA))
+        for client in (first, second):
+            with client.makefile('rb') as stream:
+                self.assertEqual(stream.read(len(DELTA)), DELTA)
+
+    def test_large_clean_join_preserves_order_and_releases_extra_room(self):
+        feed, group = self.full_rate_join()
+        client = Mock()
+        feed.listener.accept.return_value = (client, None)
+        sent = bytearray()
+        def consume(buf):
+            sent.extend(buf[:65536])
+            return min(len(buf), 65536)
+        client.send.side_effect = consume
+        feed.accept()
+        self.assertIn(client, feed.joining)
+        feed.forward(DELTA)
+        for _ in range(32):
+            if not feed.clients[client]:
+                break
+            feed.send(client)
+        self.assertEqual(sent, group + DELTA)
+        self.assertFalse(feed.joining)
+        self.assertFalse(feed.clients[client])
+        self.assertEqual(feed.gop, group + DELTA)
+        # A live reader must now obey the same limits as before.
+        client.send.side_effect = BlockingIOError()
+        feed.send(client, b'a' * tap.MAX_PENDING)
+        feed.send(client, b'b')
+        self.assertNotIn(client, feed.clients)
+
+    def test_large_join_cannot_extend_deadlines_or_back_up_a_reader(self):
+        for late in (False, True):
+            with self.subTest(late=late):
+                feed, _ = self.full_rate_join()
+                client = Mock()
+                feed.listener.accept.return_value = (client, None)
+                client.send.side_effect = BlockingIOError()
+                feed.accept()
+                self.assertIn(client, feed.joining)
+                pending, deadline, _ = feed.clients[client]
+                with patch.object(tap.time, 'monotonic', return_value=deadline + (.01 if late else -.01)):
+                    feed.send(client, b'' if late else b'x' * (tap.MAX_JOIN_PENDING-len(pending)+1))
+                client.close.assert_called_once()
+                self.assertNotIn(client, feed.clients)
+                self.assertFalse(feed.joining)
+
+    def test_large_join_does_not_expand_recovery_or_allow_damaged_data(self):
+        feed, _ = self.full_rate_join()
+        repair, client = Mock(), Mock()
+        feed.recovery.accept.return_value = (repair, None)
+        feed.accept(recovery=True)
+        repair.send.assert_not_called()
+        repair.close.assert_called_once()
+        self.assertIsNone(feed.recovery_reader)
+        feed.discontinuity()
+        feed.listener.accept.return_value = (client, None)
+        feed.accept()
+        feed.forward(DELTA)
+        self.assertFalse(feed.gop or feed.damaged or feed.joining)
+        client.send.assert_not_called()
+        feed.unsafe_until = 0
+        client.send.return_value = len(IDR)
+        feed.forward(IDR)
+        self.assertEqual(feed.clients[client], ())
+        self.assertFalse(feed.previous)
+
+    def test_large_group_never_serves_a_stale_or_truncated_start(self):
+        for kind in ('expired', 'idle', 'overflow', 'next'):
+            with self.subTest(kind=kind):
+                feed, _ = self.full_rate_join()
+                if kind == 'expired':
+                    feed.gop_start -= tap.MAX_GOP_AGE + .1
+                elif kind == 'idle':
+                    feed.gop_end -= tap.MAX_GOP_IDLE + .1
+                elif kind == 'overflow':
+                    for _ in range(30):
+                        feed.forward(DELTA * 100)
+                    self.assertFalse(feed.gop)
+                else:
+                    feed.forward(IDR)
+                    self.assertFalse(feed.previous)
+                    self.assertEqual(feed.gop, IDR)
+                    continue
+                client = Mock()
+                feed.listener.accept.return_value = (client, None)
+                feed.accept()
+                client.send.assert_not_called()
+                self.assertIsNone(feed.clients[client])
+                self.assertFalse(feed.joining)
+
     def test_long_or_large_gop_is_discarded_not_truncated(self):
         feed = self.launch()
         with patch.object(tap, 'MAX_GOP', len(IDR + DELTA)):

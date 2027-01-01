@@ -136,7 +136,7 @@ class Downloads(unittest.TestCase):
             stage.mkdir()
             for _, src, _, _ in self.files:
                 (assets / src).write_bytes(src.encode())
-            key = downloads.gate.inventory()[3]
+            key = f'VeoVeo-App-{downloads.VERSION}.pub.pem'
             (assets / key).write_bytes(b'wrong key')
             with patch.object(downloads.gate, 'check_assets') as scan, \
                  patch.object(downloads.gate, '_run') as run:

@@ -1,4 +1,4 @@
-name: Verify Synology installer
+name: Verify recorder and Synology installer
 
 on:
   workflow_dispatch:
@@ -10,6 +10,21 @@ permissions:
   contents: read
 
 jobs:
+  signed-recorder:
+    if: github.event_name == 'workflow_dispatch' || (startsWith(github.event.release.tag_name, 'v') && !endsWith(github.event.release.tag_name, '-downloads'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install PyYAML
+      - name: Verify the published update against the tagged application
+        run: python3 -B -c 'from tools.publish_release import verify_published_update; verify_published_update()'
+
   signed-package:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
@@ -25,8 +40,8 @@ jobs:
       - name: Download and verify the public SPK
         run: |
           set -euo pipefail
-          version=$(python3 -B -c 'from tools.synology_spk import VERSION; print(VERSION)')
-          build=$(python3 -B -c 'from tools.synology_spk import BUILD; print(BUILD)')
+          version=$(python3 -B -c 'from tools.downloads import INSTALLER_VERSION; print(INSTALLER_VERSION)')
+          build=$(python3 -B -c 'from tools.downloads import INSTALLER_BUILD; print(INSTALLER_BUILD)')
           cd "$RUNNER_TEMP"
           package="VeoVeo-$version-$build-x86_64.spk"
           pub="VeoVeo-App-$version.pub.pem"
